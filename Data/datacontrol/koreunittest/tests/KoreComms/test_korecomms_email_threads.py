@@ -24,6 +24,7 @@ from app import database
 from app import poller
 from app import server
 from app.email_contract import EmailSchemaError, build_email_received_event, build_email_send_command
+from app.email_processing import extract_latest_reply
 from app.interfaces.classic_email.adapter import ClassicEmailInterface
 from app.interfaces.gmail.adapter import GmailInterface
 
@@ -57,6 +58,30 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         message.set_content("<p>Please send details about Acme.</p>", subtype="html")
 
         self.assertEqual(ClassicEmailInterface._body(message), "Please send details about Acme.")
+
+    def test_latest_reply_excludes_quoted_history(self) -> None:
+        bodies = (
+            (
+                "The next step is a pilot.\n\n"
+                "On Tue, 2 Dec 2026, hello@example.com wrote:\n"
+                "> Here are the original details.\n> More quoted text.",
+                "The next step is a pilot.",
+            ),
+            (
+                "I agree.\n\n"
+                "-----Original Message-----\n"
+                "From: sender@example.com\n"
+                "Sent: Tuesday, December 2, 2026\n"
+                "To: receiver@example.com\n"
+                "Subject: Starting a business\n"
+                "Old message",
+                "I agree.",
+            ),
+            ("A standalone email stays intact.", "A standalone email stays intact."),
+        )
+        for body, expected in bodies:
+            with self.subTest(body=body):
+                self.assertEqual(extract_latest_reply(body), expected)
 
     def test_reply_reference_keeps_the_original_thread_identifier(self) -> None:
         raw = (
@@ -339,3 +364,159 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
             "And please include pricing.",
         ])
         self.assertEqual(appended[0]["tags"], ["newsletter_context"])
+
+    def test_email_reply_uses_existing_conversation_and_only_new_body(self) -> None:
+        interface_id = database.interface_create("classic_email", "Mail", {})
+        messages = [
+            build_email_received_event(
+                connection_id=interface_id,
+                connection_name="Mail",
+                connection_type="classic_email",
+                message={
+                    "external_message_id": "imap:1:original",
+                    "external_thread_id": "<original@example.com>",
+                    "reply_references": [],
+                    "sender": "Dave <dave@example.com>",
+                    "from": "Dave <dave@example.com>",
+                    "reply_to": None,
+                    "to": [],
+                    "cc": [],
+                    "subject": "Starting a business",
+                    "content": "Give me ten ideas.",
+                    "content_type": "text/plain",
+                    "headers": {"message_id": "<original@example.com>", "in_reply_to": None, "references": None, "date": None},
+                },
+            ),
+            build_email_received_event(
+                connection_id=interface_id,
+                connection_name="Mail",
+                connection_type="classic_email",
+                message={
+                    "external_message_id": "imap:1:reply",
+                    "external_thread_id": "<agent-reply@example.com>",
+                    "reply_references": ["<agent-reply@example.com>"],
+                    "sender": "Dave <dave@example.com>",
+                    "from": "Dave <dave@example.com>",
+                    "reply_to": None,
+                    "to": [],
+                    "cc": [],
+                    "subject": "Re: Starting a business",
+                    "content": "Focus on paid newsletters.\n\nOn Tue, 2 Dec 2026, agent@example.com wrote:\n> Give me ten ideas.",
+                    "content_type": "text/plain",
+                    "headers": {"message_id": "<reply@example.com>", "in_reply_to": "<agent-reply@example.com>", "references": "<agent-reply@example.com>", "date": None},
+                },
+            ),
+        ]
+        appended: list[dict] = []
+
+        def append_message(**kwargs):
+            appended.append(kwargs)
+            return {"id": len(appended)}
+
+        with patch.object(poller, "_resolve_kc_conversation", return_value={"id": 12}), \
+             patch.object(poller.kc_client, "append_message", side_effect=append_message):
+            for event in messages:
+                poller._forward_message({"id": interface_id, "type": "classic_email"}, event)
+
+        self.assertEqual([message["content"] for message in appended], [
+            "Give me ten ideas.",
+            "Focus on paid newsletters.",
+        ])
+        self.assertEqual([message["kc_conversation_id"] for message in appended], [12, 12])
+
+    def test_unrelated_email_with_same_subject_starts_a_new_conversation(self) -> None:
+        interface_id = database.interface_create("classic_email", "Mail", {})
+        messages = [
+            build_email_received_event(
+                connection_id=interface_id,
+                connection_name="Mail",
+                connection_type="classic_email",
+                message={
+                    "external_message_id": "imap:1:first",
+                    "external_thread_id": "<first@example.com>",
+                    "reply_references": [],
+                    "sender": "Dave <dave@example.com>",
+                    "from": "Dave <dave@example.com>",
+                    "reply_to": None,
+                    "to": [],
+                    "cc": [],
+                    "subject": "Starting a business",
+                    "content": "Give me ten ideas.",
+                    "content_type": "text/plain",
+                    "headers": {"message_id": "<first@example.com>", "in_reply_to": None, "references": None, "date": None},
+                },
+            ),
+            build_email_received_event(
+                connection_id=interface_id,
+                connection_name="Mail",
+                connection_type="classic_email",
+                message={
+                    "external_message_id": "imap:1:second",
+                    "external_thread_id": "<second@example.com>",
+                    "reply_references": [],
+                    "sender": "Dave <dave@example.com>",
+                    "from": "Dave <dave@example.com>",
+                    "reply_to": None,
+                    "to": [],
+                    "cc": [],
+                    "subject": "Starting a business",
+                    "content": "A separate question.",
+                    "content_type": "text/plain",
+                    "headers": {"message_id": "<second@example.com>", "in_reply_to": None, "references": None, "date": None},
+                },
+            ),
+        ]
+        appended: list[dict] = []
+
+        def append_message(**kwargs):
+            appended.append(kwargs)
+            return {"id": len(appended)}
+
+        with patch.object(poller, "_resolve_kc_conversation", side_effect=[{"id": 12}, {"id": 13}]), \
+             patch.object(poller.kc_client, "append_message", side_effect=append_message):
+            for event in messages:
+                poller._forward_message({"id": interface_id, "type": "classic_email"}, event)
+
+        first = database.conversation_get_by_external_thread("<first@example.com>")
+        second = database.conversation_get_by_external_thread("<second@example.com>")
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        assert first is not None and second is not None
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(
+            [message["kc_conversation_id"] for message in appended],
+            [12, 13],
+        )
+
+    def test_email_reply_fallback_prefers_references_then_latest_matching_thread(self) -> None:
+        interface_id = database.interface_create("classic_email", "Mail", {})
+        older_id = database.conversation_create(
+            interface_id,
+            external_thread_id="<older@example.com>",
+            korechat_id="Starting a business",
+        )
+        database.external_message_create(older_id, "imap:1:older", "inbound", "Dave <dave@example.com>")
+        newer_id = database.conversation_create(
+            interface_id,
+            external_thread_id="<newer@example.com>",
+            korechat_id="Re: Starting a business",
+        )
+        database.external_message_create(newer_id, "imap:1:newer", "inbound", "dave@example.com")
+
+        referenced = database.conversation_find_email_reply(
+            interface_id,
+            "Re: Starting a business",
+            "Dave <dave@example.com>",
+            ["<older@example.com>"],
+        )
+        recent = database.conversation_find_email_reply(
+            interface_id,
+            "Re: Starting a business",
+            "Dave <dave@example.com>",
+        )
+
+        self.assertIsNotNone(referenced)
+        self.assertIsNotNone(recent)
+        assert referenced is not None and recent is not None
+        self.assertEqual(referenced["id"], older_id)
+        self.assertEqual(recent["id"], newer_id)

@@ -74,6 +74,7 @@ from pathlib import Path
 from typing import Generator
 
 from app.config import cfg
+from app.email_processing import normalise_email_subject
 
 _DB_PATH: Path | None = None
 _SCHEMA_READY = False
@@ -449,6 +450,52 @@ def conversation_get_by_external_thread(external_thread_id: str) -> dict | None:
             (external_thread_id,),
         ).fetchone()
     return _row_to_dict(row)
+
+
+def conversation_find_email_reply(
+    interface_id: int,
+    subject: str,
+    sender: str,
+    reply_references: list[str] | None = None,
+) -> dict | None:
+    """Find an email conversation by reply references or its normalised subject and sender."""
+    subject_key = normalise_email_subject(subject)
+    sender_key = _normalise_email_address(sender)
+    if not subject_key or not sender_key:
+        return None
+
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT c.*, i.name AS interface_name, i.type AS interface_type, "
+            "em.sender_display, em.received_at "
+            "FROM conversations c "
+            "JOIN interfaces i ON i.id=c.interface_id "
+            "JOIN external_messages em ON em.conversation_id=c.id AND em.direction='inbound' "
+            "WHERE c.interface_id=? AND c.korechat_id IS NOT NULL "
+            "ORDER BY em.received_at DESC",
+            (interface_id,),
+        ).fetchall()
+
+    matches: dict[int, dict] = {}
+    for row in rows:
+        candidate = dict(row)
+        sender_display = candidate.pop("sender_display")
+        candidate.pop("received_at")
+        if (
+            normalise_email_subject(candidate["korechat_id"]) == subject_key
+            and _normalise_email_address(sender_display) == sender_key
+        ):
+            matches.setdefault(int(candidate["id"]), candidate)
+
+    reference_keys = {
+        _normalise_message_id(reference)
+        for reference in (reply_references or [])
+        if reference
+    }
+    for candidate in matches.values():
+        if _normalise_message_id(candidate.get("external_thread_id") or "") in reference_keys:
+            return candidate
+    return next(iter(matches.values()), None)
 
 
 def conversation_get_by_name(chat_name: str) -> dict | None:

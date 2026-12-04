@@ -192,6 +192,7 @@ outputs["html"] = "\n".join(out)
 '''
 
 _MEDIAWIKI_TO_JSON = r'''src = str(inputs.get("content") or "")
+import html
 
 def inline(source):
     nodes = []
@@ -199,7 +200,9 @@ def inline(source):
 
     def flush():
         if buffer:
-            nodes.append({"type": "text", "text": "".join(buffer)})
+            text = "".join(buffer)
+            if text:
+                nodes.append({"type": "text", "text": text})
             del buffer[:]
 
     token = re.compile(r"\[\[([^\]]+)\]\]|('{2,5})(.+?)\2")
@@ -245,11 +248,61 @@ def flush_list():
         del items[:]
     ordered = None
 
+def parse_table(source):
+    rows = []
+    row_pattern = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
+    cell_pattern = re.compile(r"<(th|td)\b([^>]*)>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
+    for row_match in row_pattern.finditer(source):
+        cells = []
+        for cell_match in cell_pattern.finditer(row_match.group(1)):
+            text = re.sub(r"<br\b[^>]*>", " ", cell_match.group(3), flags=re.IGNORECASE)
+            text = re.sub(r"</(?:p|div|li)\s*>", " ", text, flags=re.IGNORECASE)
+            text = re.sub(r"<[^>]*>", "", text)
+            text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+            cell = {
+                "header": cell_match.group(1).lower() == "th",
+                "content": inline(text),
+            }
+            for name in ("rowspan", "colspan"):
+                span_match = re.search(
+                    r"\b" + name + r"\s*=\s*(?:\"(\d+)\"|'(\d+)'|(\d+))",
+                    cell_match.group(2),
+                    re.IGNORECASE,
+                )
+                if span_match:
+                    span = int(next(value for value in span_match.groups() if value is not None))
+                    if span > 1:
+                        cell[name] = span
+            cells.append(cell)
+        if cells:
+            rows.append(cells)
+    if not rows:
+        raise ValueError("A marked MediaWiki table contained no rows")
+    return {"type": "table", "rows": rows}
+
+table_sources = []
+table_pattern = re.compile(r"<<<TABLE>>>(.*?)<<<ENDTABLE>>>", re.DOTALL)
+
+def replace_table(match):
+    table_sources.append(match.group(1))
+    return "\n__KORE_MEDIAWIKI_TABLE_" + str(len(table_sources) - 1) + "__\n"
+
+src = table_pattern.sub(replace_table, src)
+if "<<<TABLE>>>" in src or "<<<ENDTABLE>>>" in src:
+    raise ValueError("Unmatched MediaWiki table marker")
+
 for line in src.splitlines():
     stripped = line.strip()
     if not stripped:
         flush_paragraph()
         flush_list()
+        continue
+
+    table_match = re.fullmatch(r"__KORE_MEDIAWIKI_TABLE_(\d+)__", stripped)
+    if table_match:
+        flush_paragraph()
+        flush_list()
+        blocks.append(parse_table(table_sources[int(table_match.group(1))]))
         continue
 
     heading = re.match(r"^(={2,6})\s*(.*?)\s*\1$", stripped)
@@ -310,7 +363,7 @@ DEFAULT_TEMPLATES: list[dict] = [
     _seed("Write JSON file", "Write a value as JSON to the datauser folder", "python", [{"name": "value", "default": None}, {"name": "path", "default": ""}], ["path"], _WRITE_JSON),
     _seed("Write text file", "Write a string to the datauser folder", "python", [{"name": "text", "default": ""}, {"name": "path", "default": ""}], ["path"], _WRITE_TEXT),
     _seed("Markdown to HTML", "Basic Markdown to HTML conversion", "python", [{"name": "text", "default": ""}], ["html"], _MD_TO_HTML),
-    _seed("MediaWikiToJSON", "Convert basic MediaWiki markup into a structured document", "python", [{"name": "content", "default": ""}], ["document", "chars"], _MEDIAWIKI_TO_JSON),
+    _seed("MediaWikiToJSON", "Convert MediaWiki headings, lists, links, emphasis, and KoreReference tables into a structured document", "python", [{"name": "content", "default": ""}], ["document", "chars"], _MEDIAWIKI_TO_JSON),
     _seed("KoreComms send", "Send a subject and content through a named KoreComms connection", "python", [{"name": "subject", "default": ""}, {"name": "content", "default": ""}], ["result"], _COMMS_SEND),
     _seed("Summarise text", "LLM summary as bullet points", "llm", [{"name": "text"}], ["response"], "", {"prompt_template": "Summarise the following in a few concise bullet points:\n\n{text}", "model": ""}),
     _seed("Extract JSON", "LLM turns text into a JSON object (reply is text, parse it downstream)", "llm", [{"name": "text"}], ["response"], "", {"prompt_template": "Extract the key facts from the text below as a single JSON object. Reply with JSON only.\n\n{text}", "model": ""}),

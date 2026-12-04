@@ -46,6 +46,7 @@ from email.utils import parseaddr
 from app import database as db, kc_client
 from app.config import cfg
 from app.email_contract import validate_email_received
+from app.email_processing import extract_latest_reply, is_reply_subject
 from app.interfaces.common.registry import build_adapter
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,7 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
     """Store routing metadata locally and push the message to KoreChat."""
     if iface_row["type"] in {"classic_email", "gmail"}:
         msg = validate_email_received(msg)["message"]
+        msg["content"] = extract_latest_reply(msg.get("content", ""))
     ext_msg_id    = msg["external_message_id"]
     ext_thread_id = msg["external_thread_id"]
     delivery = db.email_delivery_find_by_references(
@@ -176,6 +178,17 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
     else:
         # Find or create the local routing entry for a non-newsletter email thread.
         local_conv = db.conversation_get_by_external_thread(ext_thread_id)
+        if (
+            local_conv is None
+            and iface_row["type"] in {"classic_email", "gmail"}
+            and (msg.get("reply_references") or is_reply_subject(msg.get("subject", "")))
+        ):
+            local_conv = db.conversation_find_email_reply(
+                iface_row["id"],
+                msg.get("subject", ""),
+                msg.get("sender", ""),
+                msg.get("reply_references"),
+            )
         if local_conv is None:
             local_conv_id = db.conversation_create(
                 interface_id       = iface_row["id"],

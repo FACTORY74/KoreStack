@@ -67,6 +67,9 @@
   <div class="panel-body kcui-panel-body" style="padding:0;">
     {% if entry.page_text %}
     <pre>{{ entry.page_text }}</pre>
+    {% elif entry.metadata and entry.metadata.summary %}
+    <p class="meta" style="padding:var(--kcui-gap-panel);">article page unavailable; showing the public RSS summary</p>
+    <pre>{{ entry.metadata.summary }}</pre>
     {% else %}
     <p class="meta" style="padding:var(--kcui-gap-panel);">no page content extracted</p>
     {% endif %}

@@ -552,7 +552,7 @@ def update_feed_status(
     error: Optional[str] = None,
     duration_s: Optional[float] = None,
     new_entries: Optional[int] = None,
-    content_status: Optional[str] = None,  # "good" | "poor" | "none"
+    content_status: Optional[str] = None,  # "good" | "summary" | "poor" | "none"
 ) -> None:
     """Persist the outcome of the most recent ingest attempt for a feed."""
     FEEDS_DIR.mkdir(exist_ok=True)

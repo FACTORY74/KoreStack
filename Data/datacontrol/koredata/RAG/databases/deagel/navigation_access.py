@@ -150,6 +150,34 @@ def get_category_items(category_id: str, db: str = "default") -> list[dict]:
             """.format(chunk_id_expr=chunk_id_expr),
             (category_id,),
         ).fetchall()
+
+        # Some databases were populated before d_category_items was introduced.
+        # The canonical item table still contains the category and group fields,
+        # so use it when the optional source-listing table has no rows.
+        if not rows:
+            rows = conn.execute(
+                """
+                SELECT i.item_id,
+                       i.page_code,
+                       i.anchor_id,
+                       {chunk_id_expr},
+                       i.title,
+                       i.item_url,
+                       i.group_name,
+                       NULL AS item_sort_order,
+                       i.status,
+                       i.origin_country,
+                       i.contractor,
+                       i.initial_operational_capability_text,
+                       i.first_flight_text,
+                       i.total_production_text,
+                       i.summary
+                FROM d_items i
+                WHERE i.category_id = ?
+                ORDER BY i.group_name, i.title
+                """.format(chunk_id_expr=chunk_id_expr),
+                (category_id,),
+            ).fetchall()
     return [dict(r) for r in rows]
 
 

@@ -38,6 +38,7 @@
               <td class="meta" data-col="content" style="font-size:11px;">
                 {% set cs = f.get('content_status', 'good') %}
                 {% if cs == 'poor' %}<span style="color:var(--amber);">Poor Content</span>
+                {% elif cs == 'summary' %}<span style="color:var(--amber);">RSS Summary</span>
                 {% elif cs == 'none' %}<span style="color:var(--red);">No Content Found</span>
                 {% else %}<span>Good Feed</span>
                 {% endif %}

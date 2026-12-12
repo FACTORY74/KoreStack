@@ -207,6 +207,7 @@
           <td class="meta" style="font-size:11px;">
             {% set cs = f.get("content_status", "good") %}
             {% if cs == "poor" %}<span style="color:var(--amber);">Poor Content</span>
+            {% elif cs == "summary" %}<span style="color:var(--amber);">RSS Summary</span>
             {% elif cs == "none" %}<span style="color:var(--red);">No Content Found</span>
             {% else %}<span class="meta">Good Feed</span>
             {% endif %}
@@ -365,6 +366,7 @@ function confirmDeleteDomain(form) {
   function contentCell(feed) {
     var cs = feed.content_status || 'good';
     if (cs === 'poor') return '<span style="color:var(--amber);">Poor Content</span>';
+    if (cs === 'summary') return '<span style="color:var(--amber);">RSS Summary</span>';
     if (cs === 'none') return '<span style="color:var(--red);">No Content Found</span>';
     return '<span class="meta">Good Feed</span>';
   }

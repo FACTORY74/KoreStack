@@ -27,6 +27,7 @@
 # - _set_runtime: Implements the  set runtime operation for this module.
 # - _age_seconds: Implements the  age seconds operation for this module.
 # - _normalise_feed_text: Implements the  normalise feed text operation for this module.
+# - _rss_entry_summary: Returns the public summary supplied by an RSS entry.
 # - _fetch_page_text: Implements the  fetch page text operation for this module.
 # - __init__: Implements the   init   operation for this module.
 # - hrefs: Implements the hrefs operation for this module.
@@ -193,6 +194,22 @@ def _normalise_feed_text(value: str) -> str:
     text = text.replace("\xa0", " ")
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def _rss_entry_summary(entry: dict) -> str:
+    """Return an RSS entry's public summary, including Atom content fallbacks."""
+    def clean(value: object) -> str:
+        return _normalise_feed_text(re.sub(r"<[^>]+>", " ", str(value or "")))
+
+    summary = clean(entry.get("summary", ""))
+    if summary:
+        return summary
+    for item in entry.get("content", []):
+        if isinstance(item, dict):
+            summary = clean(item.get("value", ""))
+            if summary:
+                return summary
+    return ""
 
 
 def _fetch_page_text(url: str) -> str:
@@ -407,8 +424,62 @@ def _try_json_listing(page_url: str) -> tuple[str, list[tuple[str, str, str]]]:
         return "", []
 
 
+def _assess_deagel_html(html: str, url: str) -> tuple[bool, str, str, str, dict] | None:
+    """Extract a Deagel release from its client-rendered page shell.
+
+    Deagel supplies the release in the initial document, but its Blazor markup
+    prevents generic extractors from associating the body with an article.
+    Keep this deliberately site-specific so a generic page with a short
+    Trafilatura result cannot be promoted accidentally.
+    """
+    host = urlparse(url).hostname or ""
+    if host.lower() not in {"deagel.com", "www.deagel.com"}:
+        return None
+
+    text = re.sub(
+        r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>",
+        " ",
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    text = _html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"\s+", " ", text).strip()
+    match = re.search(
+        r"\bReleased on (?P<date>[A-Za-z]+, [A-Za-z]+ \d{1,2}, \d{4})\s+"
+        r"(?P<body>.*?)(?=\s+(?:Source:\s+https?://|Resources\b)|$)",
+        text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    title = text[:match.start()].rsplit("Confirm", 1)[-1].strip()
+    title_words = title.split()
+    half         = len(title_words) // 2
+    if len(title_words) % 2 == 0 and title_words[:half] == title_words[half:]:
+        title = " ".join(title_words[:half])
+
+    body       = match.group("body").strip()
+    word_count = len(body.split())
+    if not title or word_count < 40:
+        return None
+    try:
+        published = datetime.strptime(
+            match.group("date"),
+            "%A, %B %d, %Y",
+        ).strftime("%Y-%m-%d 00:00:00")
+    except ValueError:
+        published = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    return True, title, body, published, {
+        "author":     "",
+        "tags":       [],
+        "summary":    body[:300],
+        "word_count": word_count,
+    }
+
+
 def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
-    """Returns (is_article, title, page_text, published, metadata)."""
+    """Return whether *html* is an article and the content suitable for storage."""
     result = trafilatura.bare_extraction(
         html, url=url, include_comments=False, include_tables=True, as_dict=True
     )
@@ -441,7 +512,9 @@ def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
         "summary": text[:300] if text else "",
         "word_count": word_count,
     }
-    return word_count >= _MIN_ARTICLE_WORDS, title, text, published, metadata
+    if word_count >= _MIN_ARTICLE_WORDS:
+        return True, title, text, published, metadata
+    return _assess_deagel_html(html, url) or (False, title, text, published, metadata)
 
 
 def ingest_web_feed(feed: dict) -> None:
@@ -654,9 +727,11 @@ def ingest_feed(feed: dict) -> None:
         new_entries = 0
         entries_processed = 0
         pages_with_content = 0
+        summaries_with_content = 0
         for entry in parsed.entries:
             headline = _normalise_feed_text(entry.get("title", ""))
             url      = str(entry.get("link", "") or "").strip()
+            summary  = _rss_entry_summary(entry)
             pub_parsed = entry.get("published_parsed") or entry.get("updated_parsed")
             if pub_parsed:
                 pub_dt = datetime(*pub_parsed[:6])
@@ -671,11 +746,17 @@ def ingest_feed(feed: dict) -> None:
             metadata = {
                 "author":  _normalise_feed_text(entry.get("author", "")),
                 "tags":    [_normalise_feed_text(t.get("term", "")) for t in entry.get("tags", [])],
-                "summary": _normalise_feed_text(entry.get("summary", "")),
+                "summary": summary,
             }
             page_text = _fetch_page_text(url) if url else ""
             if page_text:
                 pages_with_content += 1
+            elif summary:
+                # Preserve the source-provided public summary when the article
+                # page is blocked or unavailable.  This is not full text, so
+                # the feed remains visibly labelled as summary-only.
+                page_text = summary
+                summaries_with_content += 1
             inserted = _feed_is_current(feed) and insert_entry(
                 domain=feed["domain"],
                 feed_name=feed["name"],
@@ -698,6 +779,8 @@ def ingest_feed(feed: dict) -> None:
         content_status = "none"
     elif pages_with_content > 0:
         content_status = "good"
+    elif summaries_with_content > 0:
+        content_status = "summary"
     else:
         content_status = "poor"
 

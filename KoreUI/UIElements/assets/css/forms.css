@@ -195,7 +195,7 @@ a.kcui-btn,
   margin: 0;
   padding: 0;
   border: 1px solid currentColor;
-  border-radius: 2px;
+  border-radius: var(--kcui-radius-sm);
   background: transparent;
   color: var(--kcui-icon-button-color);
   cursor: pointer;

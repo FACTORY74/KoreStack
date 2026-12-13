@@ -39,7 +39,6 @@ hr { margin: 24px 0; }
 .sleeping, .pending { color: #639fea; }
 .paused, .blocked { color: #da982f; }
 .failed, #error { color: #e27474; }
-.kcui-btn { border-radius: 999px; }
 #controls { display: flex; gap: 8px; flex-wrap: wrap; }
 progress { width: 100%; accent-color: #40be97; }
 @media (max-width: 780px) {

@@ -190,18 +190,14 @@ updateTag(tag, { color: 'dim', active: false });
 | `kcui-tag--danger` | Red (#ff5f5f) |
 | `kcui-tag--info` | Blue (#6eb5ff) |
 | `kcui-tag--dim` | Muted (#4e5466) |
-| `kcui-tag--pill` | Rounded ends (border-radius: 999px) |
+| `kcui-tag--pill` | Optional for passive labels; never rounds a button |
 | `kcui-tag--filled` | 12% background tint from current color |
 | `is-on` | 14% background tint — active state for button tags |
 | `is-off` | Resets to dim + transparent |
 
-**Shape choice by app:**
-
-| App | Shape |
-|---|---|
-| KoreChat | Pill (`--pill`) |
-| KoreComms | Square (no modifier) |
-| KoreAgent | Square (no modifier) |
+**Suite-wide shape rule:** Passive status labels have rounded pill ends.
+Buttons, including toggle tags, icon buttons and links styled as buttons,
+have square ends. Do not override button radii in application styles.
 
 ---
 

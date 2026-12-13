@@ -43,9 +43,8 @@
 }
 
 /* Shape rule: labels are rounded, interactive controls stay square. */
-.kcui-tag:not(button):not(a) {
+:is(.kcui-tag, .tag, .kcui-tag--pill):not(button):not(a):not([role="button"]) {
   border-radius: 999px;
-  padding:       2 8px;
 }
 
 button.kcui-tag,
@@ -73,13 +72,6 @@ a.kcui-tag {
   font-size:   11px;
   line-height: 1.35;
   padding:     1px 6px;
-}
-
-/* ─── Shape variant ─────────────────────────────────────────────────── */
-
-.kcui-tag--pill {
-  border-radius: 999px;
-  padding:       2 8px;
 }
 
 /* ─── Filled ────────────────────────────────────────────────────────── */

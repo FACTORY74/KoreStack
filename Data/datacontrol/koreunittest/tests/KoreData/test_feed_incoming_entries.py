@@ -83,6 +83,21 @@ class IncomingEntryLedgerTests(unittest.TestCase):
         self.assertFalse(save("Even more searchable complete text. " * 200))
         self.assertEqual(sum(r["domain"] == domain for r in get_incoming_entries()), 1)
 
+    def test_clean_body_can_replace_longer_page_with_comments(self):
+        domain = f"clean-{uuid.uuid4().hex}"
+        body = " ".join(f"Article paragraph number {i}." for i in range(80))
+        def save(text, method):
+            return insert_entry(domain, "feed", "Article", "https://example.test/story", "",
+                                {"extraction_method": method}, text)
+        noisy = body + " Related articles Leave a reply " + "readercomment " * 200
+        self.assertTrue(save(noisy, "semantic"))
+        self.assertFalse(save("Unrelated article. " * 125, "embedded"))
+        self.assertFalse(save(body, "article_body"))
+        with feed_database.db_connection(domain) as db:
+            self.assertEqual(db.execute("SELECT page_text FROM entries").fetchone()[0], body)
+            self.assertIsNone(db.execute("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'readercomment'").fetchone())
+        self.assertEqual(sum(r["domain"] == domain for r in get_incoming_entries()), 1)
+
     def test_receipt_ledger_keeps_only_its_newest_entries(self) -> None:
         domain = f"ledger-cap-{uuid.uuid4().hex}"
         with patch.object(feed_database, "_MAX_INCOMING_ENTRIES", 2):

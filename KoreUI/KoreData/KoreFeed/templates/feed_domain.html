@@ -29,7 +29,9 @@
           </thead>
           <tbody id="feeds-tbody">
             {% for f in feeds %}
-            <tr data-feed-id="{{ f.id }}" style="cursor:pointer;" onclick="editFeed('{{ f.id }}','{{ f.name | replace("'","\\'") }}','{{ f.url }}','{{ f.get("type","rss") }}',{{ f.update_rate }})">
+            <tr data-feed-id="{{ f.id }}"
+                data-quality="{% if f.diagnostics %}{{ f.diagnostics.average_quality }} / 1 — {{ f.diagnostics.assessed }} assessed, {{ f.diagnostics.empty }} without article, {{ f.diagnostics.summaries }} summaries, {{ f.diagnostics.duplicates }} duplicates{% endif %}"
+                style="cursor:pointer;" onclick="editFeed(this,'{{ f.name | replace("'","\\'") }}','{{ f.url }}','{{ f.get("type","rss") }}',{{ f.update_rate }})">
               <td>
                 {{ f.name }}
                 {% if f.get('type') == 'web' %}<span class="meta" style="font-size:10px; margin-left:0.4rem; border:1px solid var(--border); border-radius:3px; padding:0 3px;">WEB</span>{% endif %}
@@ -42,9 +44,6 @@
                 {% elif cs == 'none' %}<span style="color:var(--red);">No Content Found</span>
                 {% else %}<span>Good Feed</span>
                 {% endif %}
-                {% if f.diagnostics %}<br>Quality {{ f.diagnostics.average_quality }} / 1
-                <br>{{ f.diagnostics.assessed }} assessed, {{ f.diagnostics.empty }} without article,
-                {{ f.diagnostics.summaries }} summaries, {{ f.diagnostics.duplicates }} duplicates{% endif %}
               </td>
               <td data-col="entries" style="text-align:center;">
                 {% set cnt = feed_counts.get(f.name, 0) %}
@@ -208,6 +207,10 @@
               </div>
             </div>
           </div>
+          <div>
+            <label for="edit-quality">Feed quality</label>
+            <output id="edit-quality" class="meta"></output>
+          </div>
         </form>
 
         <!-- Action row -->
@@ -314,14 +317,21 @@ function syncTypeLabel(prefix) {
   if (urlInput) urlInput.placeholder = isWeb ? 'https://example.com/news/' : 'https://.../feed';
 }
 
-function editFeed(id, name, url, type, rate) {
+function showFeedQuality(row) {
+  document.getElementById('edit-quality').textContent = row.dataset.quality || 'Not assessed yet';
+}
+
+function editFeed(row, name, url, type, rate) {
+  const id = row.dataset.feedId;
   document.getElementById('form-add').style.display = 'none';
   const form = document.getElementById('form-edit');
+  form.dataset.feedId = id;
   form.action = `/ui/feeds/{{ domain }}/feeds/${id}/update`;
   form.style.display = '';
   document.getElementById('edit-name').value = name;
   document.getElementById('edit-url').value = url;
   document.getElementById('edit-update_rate').value = rate;
+  showFeedQuality(row);
   const typeSelect = document.getElementById('edit-feed_type');
   typeSelect.value = type || 'rss';
   syncTypeLabel('edit');
@@ -331,7 +341,7 @@ function editFeed(id, name, url, type, rate) {
   document.getElementById('btn-cancel-edit').style.display = '';
   // highlight selected row
   document.querySelectorAll('#feeds-tbody tr').forEach(r => r.style.background = '');
-  event.currentTarget.style.background = 'rgba(74,247,122,0.06)';
+  row.style.background = 'rgba(74,247,122,0.06)';
 }
 
 function cancelEdit() {
@@ -602,6 +612,8 @@ function cancelAgeGate() {
       document.querySelectorAll('#feeds-tbody tr[data-feed-id]').forEach(function (row) {
         var freshRow = freshFeeds.get(row.dataset.feedId);
         if (!freshRow) return;
+        row.dataset.quality = freshRow.dataset.quality || '';
+        if (document.getElementById('form-edit').dataset.feedId === row.dataset.feedId) showFeedQuality(row);
         ['content', 'entries', 'next'].forEach(function (column) {
           var currentCell = row.querySelector('[data-col="' + column + '"]');
           var freshCell = freshRow.querySelector('[data-col="' + column + '"]');

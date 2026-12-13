@@ -84,6 +84,31 @@ class DeagelIngestTests(unittest.TestCase):
         self.assertEqual(text, body.strip())
         self.assertEqual(meta["extraction_method"], "json_ld")
 
+    def test_article_body_excludes_comments_ads_and_sharing(self):
+        body = " ".join(f"Useful story paragraph number {i}." for i in range(48))
+        for selector in ('class="entry-content"', 'itemprop="articleBody"', 'class="td-post-content"'):
+            html = f"""<article><header>Author links</header><div {selector}>
+                <p>{body}</p><div class="ad-slot">Banner</div><div class="social-share">Share</div>
+                <p>Closing <strong>statement</strong> here.</p></div>
+                <section id="comments">Leave a reply {"reader discussion " * 300}</section>
+                <div class="related-posts">Extra links</div></article>"""
+            with self.subTest(selector=selector), patch.object(ingest.trafilatura, "bare_extraction", return_value=None):
+                accepted, _, text, _, meta = ingest._assess_html(html, "https://example.test/story")
+                self.assertTrue(accepted)
+                self.assertEqual(meta["extraction_method"], "article_body")
+                self.assertEqual(text, body + "\n\nClosing statement here.")
+
+    def test_clean_rss_beats_longer_noisy_page_but_not_when_only_a_teaser(self):
+        body = " ".join(f"Full story paragraph number {i}." for i in range(55))
+        entry = {"content": [{"type": "text/html", "value": (
+            f'<p>{body}</p><aside>More links</aside>The post <a>Story</a> first appeared on <a>News</a>.'
+        )}]}
+        embedded = ingest._embedded_body(entry)
+        self.assertEqual(embedded, body)
+        noisy = body + " Related articles Leave a reply " + "reader discussion " * 150
+        self.assertEqual(ingest.best_text([("semantic", noisy), ("embedded", embedded)])[1], body)
+        self.assertEqual(ingest.best_text([("embedded", "Teaser"), ("trafilatura", body)])[1], body)
+
     def test_embedded_body_survives_short_summary(self):
         entry = {"summary":"Teaser", "content":[{"value":"short"}, {"value":"<p>Long article body</p>"}]}
         self.assertEqual(ingest._rss_entry_summary(entry), "Teaser")

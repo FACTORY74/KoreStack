@@ -64,7 +64,7 @@ import threading
 import feedparser
 import httpx
 import trafilatura
-from KoreCommon.article_text import article_quality, best_text, extract_article
+from KoreCommon.article_text import article_quality, best_text, embedded_text, extract_article
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -199,7 +199,7 @@ def _normalise_feed_text(value: str) -> str:
 
 def _embedded_body(entry: dict) -> str:
     return max((
-        _normalise_feed_text(re.sub(r"<[^>]+>", " ", str(item.get("value") or "")))
+        embedded_text(str(item.get("value") or ""))
         for item in entry.get("content") or [] if isinstance(item, dict)
         and item.get("type", "text/plain") in ("text/html", "text/plain", "application/xhtml+xml")
     ), key=len, default="")
@@ -773,7 +773,10 @@ def ingest_feed(feed: dict) -> None:
             }
             page = _fetch_page_text(url) if url else ("missing_url", "")
             embedded = _embedded_body(entry)
-            method, page_text = best_text([page, ("embedded", embedded), ("summary", summary)], headline)
+            candidates = [page, ("summary", summary)]
+            if embedded:
+                candidates.insert(0, ("embedded", embedded))
+            method, page_text = best_text(candidates, headline)
             metadata["extraction_method"] = method
             scores.append(article_quality(page_text, headline, published, method)["quality"])
             if page_text and method == "summary":

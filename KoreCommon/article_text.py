@@ -6,6 +6,38 @@ from bs4 import BeautifulSoup
 import trafilatura
 
 
+_BODY = (
+    '[itemprop~="articleBody"], .article-body, .article__body, .article-content, '
+    '.entry-content, .post-content, .td-post-content, .story-body, .story-content'
+)
+_CLUTTER = (
+    'nav, aside, footer, form, noscript, iframe, button, [role="navigation"], '
+    '#comments, #respond, .comments, .comment-list, .comments-area, .comment-respond, '
+    '.related, .related-posts, .related-articles, .recommended-articles, .read-more, '
+    '.share-buttons, .social-share, .sharedaddy, .post-sharing, .addtoany_share_save_container, '
+    '.ad, .ads, .ad-slot, .advert, .advertisement, .adsbygoogle, .newsletter-signup, .cookie-banner'
+)
+_RSS_FOOTER = re.compile(r"(?:^|\n)The post [^\n]+ (?:first appeared on|appeared first on) [^\n]+$", re.I)
+
+
+def _body_text(container) -> str:
+    for block in container.select("p, h2, h3, h4, h5, h6, li, blockquote, br, div, tr"):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    lines = (" ".join(line.split()) for line in container.get_text(" ").splitlines())
+    return "\n\n".join(line for line in lines if line)
+
+
+def embedded_text(value: str) -> str:
+    if not re.search(r"</?[a-zA-Z][^>]*>", value):
+        return value.strip()
+    soup = BeautifulSoup(value, "html.parser")
+    for tag in soup.select(_CLUTTER + ", script, style"):
+        tag.decompose()
+    text = _body_text(soup)
+    return _RSS_FOOTER.sub("", text).strip()
+
+
 def _article_bodies(node):
     if isinstance(node, list):
         for child in node:
@@ -19,16 +51,27 @@ def _article_bodies(node):
 
 
 def best_text(candidates: list[tuple[str, str]], title: str = "") -> tuple[str, str]:
-    return max(candidates, key=lambda item: (
-        article_quality(item[1], title, source=item[0])["quality"], len(item[1].split())
-    ))
+    def rank(item):
+        method, text = item
+        stats = article_quality(text, title, source=method)
+        score = stats["quality"]
+        # Prefer a publisher's body over a similarly scored page, but not a teaser.
+        if (method in ("article_body", "json_ld", "embedded") and stats["word_count"] >= 200
+                and "boilerplate" not in stats["quality_reasons"]):
+            score += .08
+        return score, stats["word_count"]
+
+    return max(candidates, key=rank)
 
 
 def extract_article(html: str, url: str = "", *, formatted: str = "", title: str = "") -> dict:
-    result = trafilatura.bare_extraction(
-        html, url=url or None, include_comments=False, include_tables=True, as_dict=True
-    ) or {}
     soup = BeautifulSoup(html, "html.parser")
+    clutter = soup.select(_CLUTTER)
+    for tag in clutter:
+        tag.decompose()
+    result = trafilatura.bare_extraction(
+        str(soup) if clutter else html, url=url or None, include_comments=False, include_tables=True, as_dict=True
+    ) or {}
     heading = soup.select_one("h1, title")
     title = result.get("title") or title or (heading.get_text(" ", strip=True) if heading else "")
     candidates = [("trafilatura", result.get("text") or "")]
@@ -40,11 +83,14 @@ def extract_article(html: str, url: str = "", *, formatted: str = "", title: str
         except json.JSONDecodeError:
             continue
         candidates.extend(("json_ld", body.strip()) for body in _article_bodies(data))
-    for tag in soup.select("nav, aside, footer, script, style, form, noscript"):
+    for tag in soup.select("script, style"):
         tag.decompose()
-    container = soup.find("article") or soup.select_one("main, [role=main]")
-    if container:
-        candidates.append(("semantic", container.get_text(" ", strip=True)))
+    bodies = [_body_text(body) for body in soup.select(_BODY)]
+    candidates.extend(("article_body", body) for body in bodies if body)
+    if not any(len(body.split()) >= 200 for body in bodies):
+        container = soup.find("article") or soup.select_one("main, [role=main]")
+        if container:
+            candidates.append(("semantic", _body_text(container)))
     method, text = best_text(candidates, title)
     return {**result, "title": title, "text": text, "extraction_method": method}
 
@@ -54,9 +100,13 @@ def article_quality(text: str, title: str = "", published: str = "", source: str
     count = len(words)
     unique = set(words)
     terms = {w for w in re.findall(r"\w+", (title or "").casefold()) if len(w) > 3}
-    boilerplate = sum((text or "").lower().count(p) for p in (
-        "accept cookies", "privacy policy", "sign in", "subscribe now", "enable javascript",
+    lowered = (text or "").casefold()
+    boilerplate = sum(p in lowered for p in (
+        "accept cookies", "privacy policy", "subscribe now", "enable javascript",
+        "leave a reply", "related articles", "related posts", "previous article", "next article",
+        "share on facebook", "share on twitter", "cookie settings", "post a comment",
     ))
+    boilerplate += bool(re.search(r"\bsign in\b", lowered))
     reasons = []
     if count < 50:
         reasons.append("short" if count else "empty")
@@ -76,5 +126,8 @@ def article_quality(text: str, title: str = "", published: str = "", source: str
         + .10 * bool(published)
         + .05 * (source not in ("", "summary"))
     )
-    return {"quality": round(min(score, count / 100, .45 if source == "summary" else 1), 3),
+    # Long comment threads can otherwise earn maximum length and vocabulary scores.
+    if boilerplate >= 2:
+        score -= .15
+    return {"quality": round(max(0, min(score, count / 100, .45 if source == "summary" else 1)), 3),
             "word_count": count, "quality_reasons": reasons, "extraction_method": source}

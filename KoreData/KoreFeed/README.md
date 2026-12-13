@@ -29,7 +29,8 @@ On startup the scheduler respects each feed's last-fetched timestamp, so a resta
 
 #### Feeds panel
 
-The last poll reports mean article quality (0–1), assessed items, missing articles,
+Select a row to see **Feed quality** in the Edit Feed panel. The last poll
+reports mean article quality (0–1), assessed items, missing articles,
 RSS summaries and duplicate URLs (including content upgrades). Failed page reads
 without fallback content score zero. A mean of at least 0.5 earns Good Feed.
 Article metadata records the extraction method, word count and quality reasons.
@@ -144,8 +145,8 @@ Search uses SQLite FTS5 with a `unicode61` tokenizer and BM25 ranking — result
 2. The job calls `_enqueue()` which reloads the feed from disk and checks `last_fetched_at`. If the feed was fetched recently (within its rate window), it is skipped with a log message.
 3. A single background worker thread drains the queue one feed at a time via `feedparser`.
 4. Each entry's publication date is checked against the domain's **Entry Age Category** gate — out-of-range entries are discarded before any HTTP request is made for the page.
-5. Full page text is extracted with **trafilatura** and stored alongside the headline, URL, metadata, and published date.
-6. Entries are deduplicated by URL (`INSERT OR IGNORE`).
+5. KoreFeed filters navigation, advertising, sharing controls, related links and comments. It compares dedicated article bodies, structured JSON-LD, Trafilatura and semantic HTML with embedded RSS content and summaries. Substantial publisher text gets preference over similarly scored generic page text. The chosen method and quality are stored with the article.
+6. Entries are deduplicated by URL. A better extraction can refresh the existing record and search index without creating another receipt. A shorter replacement must match a substantial body inside the old page followed directly by a recognised comments or related-links section.
 7. On success, `last_fetched_at` is written to the feed JSON file — this gate survives server restarts.
 
 ---

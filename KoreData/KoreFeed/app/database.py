@@ -347,6 +347,20 @@ def _prune_incoming_entries(conn: sqlite3.Connection, *, maximum_entries: int = 
     )
 
 
+def _cleaner_body(old_text: str, previous: dict, text: str, metadata: dict) -> bool:
+    """Allow a shorter replacement only when it isolates a body already in a noisy page."""
+    if (metadata["extraction_method"] not in {"article_body", "embedded", "json_ld"}
+            or metadata["word_count"] < 200 or "boilerplate" in metadata["quality_reasons"]
+            or "boilerplate" not in previous["quality_reasons"]):
+        return False
+    body = " ".join(text.split())
+    _, found, after = " ".join(old_text.split()).partition(body)
+    return bool(found and re.match(
+        r"(?:related (?:articles|posts)|leave a reply|post a comment|next article|previous article)\b",
+        after.lstrip(), re.I,
+    ))
+
+
 def insert_entry(
     domain: str,
     feed_name: str,
@@ -389,7 +403,10 @@ def insert_entry(
                 old = json.loads(prior["metadata"] or "{}")
                 previous = article_quality(prior["page_text"], prior["headline"], prior["published"],
                                            old.get("extraction_method", ""))
-                if metadata["quality"] > previous["quality"] and metadata["word_count"] >= previous["word_count"]:
+                if metadata["quality"] > previous["quality"] and (
+                    metadata["word_count"] >= previous["word_count"]
+                    or _cleaner_body(prior["page_text"], previous, page_text, metadata)
+                ):
                     conn.execute("UPDATE entries SET page_text=?, metadata=? WHERE id=?",
                                  (page_text, json.dumps({**old, **metadata}), prior["id"]))
                     conn.execute("INSERT OR REPLACE INTO entries_fts(rowid,headline,page_text) VALUES (?,?,?)",

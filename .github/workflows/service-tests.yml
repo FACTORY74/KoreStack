@@ -1,0 +1,27 @@
+name: Focused service tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  service-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python-version: ["3.15", "3.x"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: python -m pip install --require-hashes -r requirements.txt
+      - name: Test KoreLiveWeb service boundary
+        run: python -m KoreUnitTest.run_file Data/datacontrol/koreunittest/tests/KoreLiveWeb/test_web_fetch_result.py
+      - name: Test KoreCron service boundary
+        run: python -m KoreUnitTest.run_file Data/datacontrol/koreunittest/tests/KoreCron/test_api.py

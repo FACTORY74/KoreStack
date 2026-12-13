@@ -32,10 +32,14 @@
 # ====================================================================================================
 # MARK: IMPORTS
 # ====================================================================================================
+import http.client
 import sys
 import urllib.error
 import urllib.parse
+import zlib
 from pathlib import Path
+from typing import Literal
+from typing import TypedDict
 
 # KoreLiveWeb owns the web logic, but query-focused extraction still reuses the
 # agent LLM adapter and scratchpad-compatible behavior during the transition.
@@ -60,6 +64,23 @@ QUERY_WORDS_CAP   = 10000  # query-mode - inner LLM handles it, main context onl
 DEFAULT_MAX_WORDS = 2000
 DEFAULT_TIMEOUT   = 15
 QUERY_FALLBACK_MIN_WORDS = 2500
+
+
+class FetchPageSuccess(TypedDict):
+    status: Literal["ok"]
+    requested_url: str
+    final_url: str
+    title: str
+    content: str
+
+
+class FetchPageFailure(TypedDict):
+    status: Literal["error"]
+    requested_url: str
+    error: dict[str, str]
+
+
+FetchPageResult = FetchPageSuccess | FetchPageFailure
 
 
 # ====================================================================================================
@@ -144,6 +165,14 @@ def _extract_query_from_text(page_title: str, body: str, max_words: int, query: 
         return query_fallback
 
 
+def _fetch_failure(url: str, code: str, message: str) -> FetchPageFailure:
+    return {
+        "status": "error",
+        "requested_url": url,
+        "error": {"code": code, "message": message},
+    }
+
+
 # ====================================================================================================
 # MARK: PUBLIC SKILL API
 # ====================================================================================================
@@ -152,25 +181,35 @@ def fetch_page_text(
     max_words: int = DEFAULT_MAX_WORDS,
     timeout_seconds: int = DEFAULT_TIMEOUT,
     query: str | None = None,
-) -> str:
+) -> FetchPageResult:
     """Fetch a web page and return its clean readable text, stripped of all HTML markup.
 
     Removes navigation, scripts, advertisements, and other non-content elements.
     Returns up to max_words words of body prose suitable for LLM consumption.
-    Returns a descriptive error string on network/parse failure - never raises.
+    Returns a structured success or error result.
 
     When query is provided, the full page text is passed through an isolated LLM call that
     extracts only the information relevant to the query. The returned answer is compact and
     does not burden the caller's context window with raw page content.
     """
     if not url or not url.strip():
-        return "Error: url cannot be empty."
+        return _fetch_failure(str(url or ""), "invalid_url", "url cannot be empty")
 
     clean_url = url.strip()
 
-    parsed = urllib.parse.urlparse(clean_url)
+    try:
+        parsed = urllib.parse.urlparse(clean_url)
+        parsed.port
+    except ValueError as exc:
+        return _fetch_failure(clean_url, "invalid_url", str(exc))
     if parsed.scheme not in ("http", "https"):
-        return f"Error: unsupported URL scheme '{parsed.scheme}'. Only http and https are supported."
+        return _fetch_failure(
+            clean_url,
+            "unsupported_scheme",
+            f"Only http and https are supported; received '{parsed.scheme}'",
+        )
+    if not parsed.netloc:
+        return _fetch_failure(clean_url, "invalid_url", "URL must include a host")
 
     # When extracting for a specific query, fetch a larger cap so the inner LLM has
     # maximum material - complete list pages can be long. For raw return, respect the
@@ -179,18 +218,27 @@ def fetch_page_text(
     timeout_seconds = max(5,  min(int(timeout_seconds), 60))
 
     try:
-        html_text, _ = _fetch_html(clean_url, timeout=float(timeout_seconds))
+        html_text, final_url = _fetch_html(clean_url, timeout=float(timeout_seconds))
     except urllib.error.HTTPError as exc:
-        return f"Error fetching page: HTTP {exc.code} - {clean_url}"
+        return _fetch_failure(clean_url, "http_error", f"HTTP {exc.code}")
     except urllib.error.URLError as exc:
-        return f"Error fetching page: {exc.reason} - {clean_url}"
-    except Exception as exc:
-        return f"Error fetching page: {exc} - {clean_url}"
+        return _fetch_failure(clean_url, "network_error", str(exc.reason))
+    except (http.client.HTTPException, OSError) as exc:
+        return _fetch_failure(clean_url, "network_error", str(exc))
+    except (EOFError, ValueError, zlib.error) as exc:
+        return _fetch_failure(clean_url, "fetch_error", str(exc))
 
     page_title, body = _extract_content(html_text)
 
     if not body.strip():
-        return f"Could not extract readable text from: {clean_url}"
+        return _fetch_failure(clean_url, "extraction_error", "No readable text could be extracted")
 
     body = _truncate_to_words(body, fetch_words)
-    return _extract_query_from_text(page_title, body, max_words, query)
+    content = _extract_query_from_text(page_title, body, max_words, query)
+    return {
+        "status": "ok",
+        "requested_url": clean_url,
+        "final_url": final_url,
+        "title": page_title,
+        "content": content,
+    }

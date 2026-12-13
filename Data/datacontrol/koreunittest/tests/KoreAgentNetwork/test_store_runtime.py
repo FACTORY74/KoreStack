@@ -125,11 +125,14 @@ class KoreAgentNetworkTests(unittest.TestCase):
         self.assertEqual(judge.call_args.args[1], {"prompt": "Capital of France?", "response": "Paris"})
 
     def test_python_block_helpers_can_call_llm_and_judge(self) -> None:
+        requests: list[dict] = []
+
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 packet = json.loads(body["json_text"])
+                requests.append(packet)
                 if packet.get("route") == "system_one":
                     payload = {"response": json.dumps({"verdict": {"noul": 0.85}}), "model": "clef", "prompt_tokens": 1, "completion_tokens": 1, "tokens_per_second": 0}
                 else:
@@ -151,8 +154,12 @@ class KoreAgentNetworkTests(unittest.TestCase):
             "id": "helpers",
             "kind": "python",
             "inputs": [{"name": "prompt"}, {"name": "response"}],
-            "outputs": [{"name": "answer"}, {"name": "score"}],
-            "code": "outputs['answer'] = llm(inputs['prompt'])\noutputs['score'] = judge('Does the response answer the prompt?', {'prompt': inputs['prompt'], 'response': inputs['response']})",
+            "outputs": [{"name": "answer"}, {"name": "score"}, {"name": "default_score"}],
+            "code": (
+                "outputs['answer'] = llm(inputs['prompt'])\n"
+                "outputs['score'] = judge('Does the response answer the prompt?', {'prompt': inputs['prompt'], 'response': inputs['response']})\n"
+                "outputs['default_score'] = judge('Is the answer useful?')"
+            ),
         }
         try:
             with patch.object(runtime, "suite_services", return_value={"koreagent": f"http://127.0.0.1:{server.server_port}"}):
@@ -164,6 +171,13 @@ class KoreAgentNetworkTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["outputs"]["answer"], "stubbed response")
         self.assertEqual(result["outputs"]["score"], 0.85)
+        self.assertEqual(result["outputs"]["default_score"], 0.85)
+        default_judge_packet = next(
+            packet for packet in requests
+            if packet.get("route") == "system_one"
+            and packet["questions"]["verdict"]["instructions"] == "Is the answer useful?"
+        )
+        self.assertEqual(default_judge_packet["state"], {})
 
     def test_python_block_file_helpers_use_datauser_root(self) -> None:
         with TemporaryDirectory() as root:

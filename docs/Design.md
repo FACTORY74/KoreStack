@@ -65,10 +65,19 @@ Persistent state is separated into:
 - `<dataroot>/datacontrol/` for service-owned databases, schedules, logs, caches,
   test state, and operational metadata.
 
-Each service owns its schema, migrations, retention rules, and backup/restore
-procedure. Services exchange data through documented HTTP, MCP, or native
-skill-registration contracts; they do not depend on another service's private
-database schema.
+Each service owns its schema, migrations, and service-specific retention rules.
+The suite backup utility snapshots and restores the complete `datacontrol` tree
+while services are stopped; user-owned `datauser` files remain under the
+operator's external backup process. Services exchange data through documented
+HTTP, MCP, or native skill-registration contracts; they do not depend on another
+service's private database schema.
+
+SQLite databases record their schema version in `PRAGMA user_version`. Each
+database advances through contiguous, transactional migrations; unversioned
+legacy databases are adopted by migration 1. New schema changes append a
+migration rather than running per-column checks during normal startup. A failed
+migration rolls back and fails visibly, and a database newer than the running
+code is rejected. See [ADR 0003](adr/0003-sqlite-schema-migrations.md).
 
 ### Execution plane
 
@@ -159,7 +168,12 @@ The target delivery pipeline validates:
 5. dependency vulnerability and secret scanning; and
 6. local-first and egress-boundary regression tests.
 
-Dependencies must be reproducible from locked production and development inputs.
+The supported runtime floor is Python 3.15 on Windows, macOS, and Linux. CI
+tests this floor and the latest stable Python 3 release on all three platforms.
+`requirements.txt` is the generated, hash-pinned dependency lock; update its
+source ranges in `requirements.in` and regenerate it with the documented
+`uv pip compile` command when dependencies or the supported Python release
+change.
 
 ## Architecture Decision Records
 

@@ -233,6 +233,15 @@ a { color: inherit; }
   border-left-color: var(--stack-warn);
 }
 
+.service-card.degraded,
+.service-card.reachable {
+  border-left-color: var(--stack-warn);
+}
+
+.service-card.unready {
+  border-left-color: var(--stack-danger);
+}
+
 .service-card.down {
   border-left-color: var(--stack-danger);
 }
@@ -275,10 +284,23 @@ a { color: inherit; }
   box-shadow: 0 0 5px var(--stack-warn);
 }
 
+.service-badge--degraded,
+.service-badge--reachable {
+  color: var(--stack-warn);
+}
+
+.service-badge--degraded .dot,
+.service-badge--reachable .dot {
+  background: var(--stack-warn);
+  box-shadow: 0 0 5px var(--stack-warn);
+}
+
+.service-badge--unready,
 .service-badge--down {
   color: var(--stack-danger);
 }
 
+.service-badge--unready .dot,
 .service-badge--down .dot {
   background: var(--stack-danger);
   box-shadow: 0 0 5px var(--stack-danger);

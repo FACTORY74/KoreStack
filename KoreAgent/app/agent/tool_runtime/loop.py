@@ -254,6 +254,10 @@ def run_tool_loop(
                 current_tool_defs = []
                 synthesis_instruction = (
                     "This is the final response turn. Do not call any more tools. "
+                    "Follow the exact output format or schema requested in the original user prompt. "
+                    "For persistent-task checkpoints, return the required JSON fields; if work remains, "
+                    "use status=continue with a specific next_action, and never claim completion unless "
+                    "all criteria are verified. "
                     "Use the successful tool results already gathered to answer the user's request directly, "
                     "including relevant caveats from those results. Do not describe the tool process or dump raw tool output."
                 )
@@ -375,6 +379,11 @@ def run_tool_loop(
                     break
                 else:
                     final_response = candidate
+                    if not final_response and tool_outputs:
+                        final_response = build_fallback_answer(user_prompt, tool_outputs)
+                        _log_file_only(
+                            "[warn] Final model response was empty; returning a fallback from completed tool results."
+                        )
                     run_success = bool(final_response)
                     _log(final_response)
                     _log_file_only(f"[progress] Round {round_num}: model gave final answer.")

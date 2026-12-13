@@ -122,7 +122,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreAgent",
         "script": "main.py",
         "url_suffix": "/",
-        "health_suffix": "/",
+        "health_suffix": "/health/ready",
         "port_arg": "--agentport",
         "description": "KoreAgent web UI and orchestration surface.",
     },
@@ -131,7 +131,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreChat",
         "script": "main.py",
         "url_suffix": "/ui",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "description": "Shared conversation-state service for agent and comms flows.",
     },
     "koredatagateway": {
@@ -139,7 +139,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreData",
         "script": "main.py",
         "url_suffix": "/",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "description": "KoreData gateway with the feed, library, reference, and RAG services behind it.",
     },
     "koredocs": {
@@ -147,7 +147,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreDocs",
         "script": "main.py",
         "url_suffix": "/ui",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "port_arg": "--port",
         "description": "KoreDocs file manager plus the doc, sheet, and diagram editors.",
     },
@@ -156,7 +156,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreCode",
         "script": "main.py",
         "url_suffix": "/ui",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "port_arg": "--port",
         "description": "KoreCode lightweight code editor rooted at the KoreStack workspace.",
     },
@@ -165,7 +165,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreComms",
         "script": "main.py",
         "url_suffix": "/",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "description": "KoreComms UI and API for conversation and activity flows.",
     },
     "koreliveweb": {
@@ -173,21 +173,21 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "cwd": SUITE_ROOT / "KoreLiveWeb",
         "script": "main.py",
         "url_suffix": "/",
-        "health_suffix": "/status",
+        "health_suffix": "/health/ready",
         "port_arg": "--port",
         "description": "Standalone live web skill service for search, fetch, navigation, research, and Wikipedia lookup.",
     },
     "korecron": {
-        "label": "KoreCron", "cwd": SUITE_ROOT / "KoreCron", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/status", "description": "Schedules that trigger system tests, unit tests, or a named KoreAgentNetwork network.",
+        "label": "KoreCron", "cwd": SUITE_ROOT / "KoreCron", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/health/ready", "description": "Schedules that trigger system tests, unit tests, or a named KoreAgentNetwork network.",
     },
     "koretest2": {
-        "label": "KoreTest2", "cwd": SUITE_ROOT / "KoreTest2", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/status", "description": "Incremental build-keyed prompt testing, results, and analysis logs.",
+        "label": "KoreTest2", "cwd": SUITE_ROOT / "KoreTest2", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/health/ready", "description": "Incremental build-keyed prompt testing, results, and analysis logs.",
     },
     "koreunittest": {
-        "label": "KoreUnitTest", "cwd": SUITE_ROOT / "KoreUnitTest", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/status", "description": "Build-keyed unit tests, one Python file per test, with results and output logs.",
+        "label": "KoreUnitTest", "cwd": SUITE_ROOT / "KoreUnitTest", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/health/ready", "description": "Build-keyed unit tests, one Python file per test, with results and output logs.",
     },
     "koreagentnetwork": {
-        "label": "KoreAgentNetwork", "cwd": SUITE_ROOT / "KoreAgentNetwork", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/status", "description": "Visual processing networks with named data ports and bounded Python execution.",
+        "label": "KoreAgentNetwork", "cwd": SUITE_ROOT / "KoreAgentNetwork", "script": "main.py", "url_suffix": "/ui", "health_suffix": "/health/ready", "description": "Visual processing networks with named data ports and bounded Python execution.",
     },
 }
 
@@ -324,6 +324,7 @@ def build_child_env(config: dict) -> dict[str, str]:
         env["KORECOMMS_HOST"] = str(network["host"])
 
     _network_host = str(network.get("host") or "127.0.0.1")
+    env["KOREAGENT_HOST"] = _service_host(config, "koreagent")
 
     if connections.get("korechat"):
         env["KORECOMMS_KORECHAT_URL"] = str(connections["korechat"])
@@ -452,16 +453,60 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
     return [services[name] for name in selected]
 
 
-def probe_http(url: str, timeout: float = 1.5) -> tuple[bool, str]:
+def _classify_readiness(payload: object, status_code: int) -> str:
+    if not 200 <= status_code < 300:
+        if isinstance(payload, dict) and str(payload.get("status") or "").lower() == "starting":
+            return "starting"
+        return "unready"
+    if not isinstance(payload, dict):
+        return "reachable"
+
+    status = str(payload.get("status") or "").strip().lower()
+    if status == "degraded":
+        return "degraded"
+    if status in {"starting", "pending"}:
+        return "starting"
+    if status in {"unready", "unavailable", "failed", "error"}:
+        return "unready"
+    if payload.get("ready") is False or payload.get("available") is False:
+        return "unready"
+    if (
+        status in {"ready", "ok"}
+        or payload.get("ready") is True
+        or payload.get("available") is True
+        or payload.get("ok") is True
+    ):
+        return "ready"
+    return "reachable"
+
+
+def probe_service_health(url: str, timeout: float = 1.5) -> tuple[bool, str, str]:
+    """Return HTTP reachability, readiness state, and a concise probe detail."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
-            return True, f"HTTP {response.status}"
+            status_code = response.status
+            body = response.read(65536)
     except urllib.error.HTTPError as exc:
-        if 200 <= exc.code < 500:
-            return True, f"HTTP {exc.code}"
-        return False, f"HTTP {exc.code}"
+        status_code = exc.code
+        body = exc.read(65536)
     except Exception as exc:
-        return False, exc.__class__.__name__
+        return False, "unreachable", exc.__class__.__name__
+
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = None
+
+    readiness = _classify_readiness(payload, status_code)
+    detail = f"HTTP {status_code}"
+    if isinstance(payload, dict) and payload.get("message"):
+        detail += f": {payload['message']}"
+    return True, readiness, detail
+
+
+def probe_http(url: str, timeout: float = 1.5) -> tuple[bool, str]:
+    reachable, _, detail = probe_service_health(url, timeout=timeout)
+    return reachable, detail
 
 
 def service_health_timeout(spec: ServiceSpec) -> float:
@@ -766,6 +811,7 @@ class StackManager:
                 "cwd": str(spec.cwd.relative_to(SUITE_ROOT)),
                 "running": False,
                 "reachable": False,
+                "readiness": "unknown",
                 "status": "awaiting background probe",
                 "pid": None,
                 "returncode": None,
@@ -778,6 +824,8 @@ class StackManager:
     def _snapshot_payload(self, entries: list[dict[str, object]]) -> dict[str, object]:
         running_count = sum(1 for entry in entries if entry["running"])
         reachable_count = sum(1 for entry in entries if entry["reachable"])
+        ready_count = sum(1 for entry in entries if entry.get("readiness") == "ready")
+        degraded_count = sum(1 for entry in entries if entry.get("readiness") == "degraded")
         return {
             "stack": {
                 "label": "KoreStack",
@@ -789,6 +837,8 @@ class StackManager:
                     "selected": len(entries),
                     "running": running_count,
                     "reachable": reachable_count,
+                    "ready": ready_count,
+                    "degraded": degraded_count,
                 },
                 "paths": {k: str(self._stack_paths[k]) for k in ("path config", "dataroot", "datacontrol", "datauser")},
             },
@@ -800,19 +850,25 @@ class StackManager:
         with self._lock:
             processes = dict(self._processes)
 
-        def _probe_one(spec: ServiceSpec) -> tuple[str, bool, str]:
-            reachable, detail = probe_http(spec.health_url, timeout=service_health_timeout(spec))
-            return spec.slug, reachable, detail
+        def _probe_one(spec: ServiceSpec) -> tuple[str, bool, str, str]:
+            reachable, readiness, detail = probe_service_health(
+                spec.health_url,
+                timeout=service_health_timeout(spec),
+            )
+            return spec.slug, reachable, readiness, detail
 
         with ThreadPoolExecutor(max_workers=len(self._services) or 1) as pool:
-            probe_results: dict[str, tuple[bool, str]] = {}
-            for slug, reachable, detail in pool.map(_probe_one, self._services):
-                probe_results[slug] = (reachable, detail)
+            probe_results: dict[str, tuple[bool, str, str]] = {}
+            for slug, reachable, readiness, detail in pool.map(_probe_one, self._services):
+                probe_results[slug] = (reachable, readiness, detail)
 
         for spec in self._services:
             proc = processes.get(spec.slug)
             running = proc is not None and proc.poll() is None
-            reachable, detail = probe_results.get(spec.slug, (False, "unknown"))
+            reachable, readiness, detail = probe_results.get(
+                spec.slug,
+                (False, "unreachable", "unknown"),
+            )
             parsed = urllib.parse.urlparse(spec.url)
             started_at = self._started_at.get(spec.slug)
             entries.append(
@@ -828,6 +884,7 @@ class StackManager:
                     "cwd": str(spec.cwd.relative_to(SUITE_ROOT)),
                     "running": running,
                     "reachable": reachable,
+                    "readiness": readiness,
                     "status": detail,
                     "pid": proc.pid if running else None,
                     "returncode": None if proc is None or running else proc.returncode,
@@ -841,7 +898,7 @@ class StackManager:
 def print_snapshot(snapshot: dict[str, object]) -> None:
     print("KoreStack status")
     for service in snapshot["services"]:
-        state = "up" if service["reachable"] else "starting" if service["running"] else "down"
+        state = str(service.get("readiness") or ("starting" if service["running"] else "unreachable"))
         print(f"  {service['label']:<6} {state:<8} pid={service['pid'] or '-':<6} probe={service['status']:<16} url={service['url']}")
 
 

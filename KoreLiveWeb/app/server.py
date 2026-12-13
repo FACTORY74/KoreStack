@@ -65,6 +65,7 @@ from KoreCommon.suite_paths import get_suite_urls_map
 from .activity_log    import append_activity
 from .activity_log    import list_activity
 from .config          import cfg
+from .web_fetch       import FetchPageResult
 from .web_fetch       import fetch_page_text
 from .web_navigate    import get_page_links
 from .web_navigate    import get_page_links_text
@@ -246,7 +247,7 @@ def _build_tool_rows() -> list[dict]:
         },
         {
             "name":        "fetch_page_text",
-            "summary":     "Fetch a page and return cleaned readable text for evidence-bearing factual synthesis.",
+            "summary":     "Fetch a page and return structured status, source details, and readable content or a typed error.",
             "requestType": "url",
         },
         {
@@ -329,8 +330,8 @@ def fetch_page_text_skill(
     max_words      : int = 2000,
     timeout_seconds: int = 15,
     query          : str | None = None,
-) -> str:
-    """Fetch a web page and return clean readable text or a query-focused extract.
+) -> FetchPageResult:
+    """Fetch a page and return structured content or an explicit typed error.
 
     This is an evidence-bearing retrieval tool and should be preferred over search snippets
     when synthesizing factual answers from the web.

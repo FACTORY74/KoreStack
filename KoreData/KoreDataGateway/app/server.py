@@ -337,6 +337,20 @@ def _get_gateway_startup_snapshot() -> dict[str, Any]:
         }
 
 
+def _gateway_readiness() -> dict[str, Any]:
+    startup = _get_gateway_startup_snapshot()
+    status = str(startup.get("status") or "starting")
+    if status == "ok":
+        status = "ready"
+    if status not in {"ready", "degraded", "starting", "unready"}:
+        status = "unready"
+    return {
+        "status": status,
+        "message": startup.get("message", ""),
+        "dependencies": startup.get("children") or {},
+    }
+
+
 async def _wait_for_children_ready() -> None:
     checks = [
         ("KoreFeed",      _feed_client,   60.0),
@@ -632,6 +646,7 @@ register_suite_shell_routes(
     service_key            = "koredatagateway",
     service_label          = "KoreDataGateway",
     ui_elements_assets_dir = _UI_ELEMENTS_ASSETS,
+    readiness_getter       = _gateway_readiness,
 )
 
 

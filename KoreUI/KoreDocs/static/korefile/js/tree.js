@@ -509,9 +509,9 @@ export async function refresh() {
 
 export function select(folderId) {
   _selected = folderId;
-  _folderSelection = new Set(folderId === 1 ? [] : [folderId]);
+  _folderSelection = new Set(folderId == null || folderId === 1 ? [] : [folderId]);
   _folderAnchor = folderId;
-  _folderActionCurrentId = folderId === 1 ? null : folderId;
+  _folderActionCurrentId = folderId == null || folderId === 1 ? null : folderId;
   if (_folders.length) _render(_folders);
 }
 

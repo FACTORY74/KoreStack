@@ -1,0 +1,35 @@
+# Direct dependency ranges. Compile a universal, hash-pinned lock with:
+# uv pip compile --universal --python-version 3.15 --generate-hashes requirements.in -o requirements.txt
+# Add --upgrade to refresh all resolved packages when intentionally updating the lock.
+
+# Core web framework (all services)
+fastapi>=0.111
+uvicorn[standard]>=0.29.0
+python-dotenv>=1.0
+jsonschema>=4.22.0
+
+# HTTP and templates
+httpx>=0.27.0
+jinja2>=3.1.0
+python-multipart>=0.0.9
+
+# Web scraping and content extraction
+beautifulsoup4>=4.12.0
+trafilatura>=1.9.0
+markdownify>=0.12.0
+markdown>=3.6
+feedparser>=6.0.0
+
+# Scheduling
+apscheduler>=3.10.4
+
+# System metrics
+psutil>=5.9
+certifi>=2024.0
+
+# Google and auth (KoreComms)
+cryptography>=42.0.0
+paramiko>=5.0.0
+google-auth>=2.29.0
+google-auth-oauthlib>=1.2.0
+google-api-python-client>=2.126.0

@@ -84,6 +84,16 @@ class KoreFileMetadataTests(unittest.TestCase):
 
         self.assertEqual(names, ["note.koredoc"])
 
+    def test_html_files_are_listed_as_text_files(self) -> None:
+        content = "<!doctype html><title>Example</title>"
+        created = korefile.create_file(1, "example.html", content)
+
+        files = korefile.list_files()
+        document = korefile.get_file(created["id"])
+
+        self.assertEqual([file["name"] for file in files], ["example.html"])
+        self.assertEqual(document["content"], content)
+
     def test_metadata_inventory_reports_nested_paths_and_values(self) -> None:
         korefile.create_file(1, "one.koredoc", "# One", {"artefact_type": "brief", "producer": {"service": "KoreAgent"}})
         korefile.create_file(1, "two.koredoc", "# Two", {"artifact_type": "brief", "producer": {"service": "KoreDocs"}})

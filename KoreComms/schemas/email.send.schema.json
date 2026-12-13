@@ -1,15 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://schemas.korestack.local/korecomms/email.send/1.0.0",
+  "$id": "https://schemas.korestack.local/korecomms/email.send",
   "title": "KoreComms email.send command",
   "type": "object",
-  "required": ["event_type", "schema_version", "message"],
+  "required": ["event_type", "message"],
   "properties": {
     "event_type": {
       "const": "email.send"
-    },
-    "schema_version": {
-      "const": "1.0.0"
     },
     "message": {
       "type": "object",

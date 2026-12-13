@@ -14,7 +14,7 @@ KoreStack needs native tools for prose, tables, and diagrams that remain local, 
 | `KoreSheet` | Sparse-cell spreadsheets and model sheets | `.koresheet` |
 | `KoreDiag` | Diagram and 2D vector editing, with SVG interchange | `.korediag` |
 
-KoreSheet opens `.csv` files directly for review. Use **Convert to KoreSheet** in the CSV toolbar to create a separate, editable `.koresheet` copy in the same folder; the source CSV remains unchanged.
+KoreSheet opens `.csv` files directly for review. Use **Convert to KoreSheet** in the CSV toolbar to create a separate, editable `.koresheet` copy in the same folder; the source CSV remains unchanged. KoreFile also lists `.html` files and opens them as text rather than rendering them.
 
 ## Role in the suite
 
@@ -79,6 +79,7 @@ operators, plus `$and`, `$or`, and `$not`. File history is available through
 ## New user notes
 
 - Start with the UI if you want to inspect files and formats interactively
+- Use **All files** in KoreFile to list supported files recursively across the shared `datauser` tree; folder views remain scoped to their selected folder.
 - In KoreFile, use Ctrl/Cmd-click to toggle file or folder selections and Shift-click for a range.
   Selection toolbars support bulk move, copy, and delete. Folder copies include the full subtree
   and use a “(copy)” suffix when a destination name already exists.

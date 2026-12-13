@@ -11,11 +11,32 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 from prompt_builder import build_system_message
+from agent.orchestration.engine import _requested_koredata_tools
 from agent.orchestration.engine import _should_activate_python_for_tabular_task
 from system_skills.CodeExecute.code_execute_skill import python_execute
 
 
 class DeterministicMicrotaskTests(unittest.TestCase):
+    def test_named_saved_search_activates_saved_search_tools_not_content_search(self) -> None:
+        tools = _requested_koredata_tools(
+            'Use the KoreData Saved Search "AINews" as a starting point.'
+        )
+
+        self.assertEqual(
+            ["koredata_savedsearch_run", "koredata_savedsearch_list"],
+            tools,
+        )
+
+    def test_generic_koredata_search_routing_is_preserved(self) -> None:
+        self.assertEqual(
+            ["koredata_search"],
+            _requested_koredata_tools("Search KoreData feeds for AI industry news."),
+        )
+        self.assertEqual(
+            ["koredata_search", "koredata_search_recent"],
+            _requested_koredata_tools("Search KoreData feeds from the last 48 hours."),
+        )
+
     def test_tabular_analysis_activates_python_but_plain_creation_does_not(self) -> None:
         self.assertTrue(
             _should_activate_python_for_tabular_task(

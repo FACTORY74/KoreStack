@@ -70,7 +70,6 @@ from tool_loop import _extract_graph_connection_batch_from_text
 from tool_result import ToolCallResult
 from input_layer import server as api_module
 from input_layer import slash_command_handlers_sessions as session_handlers_module
-from input_layer.routes_sessions import _runtime_config_for_prompt
 from input_layer.slash_command_handlers_testing import _result_counts
 from testing import test_wrapper as test_wrapper_module
 from utils import workspace_utils as workspace_utils_module
@@ -197,6 +196,95 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(calls[0][0], 'graph_connection_create_many')
         self.assertEqual(calls[0][1], {'connections': [{'start': 'A', 'connection': 'reports_to', 'end': 'B'}]})
 
+    def test_tool_limit_synthesis_preserves_requested_json_schema(self) -> None:
+        class _DummyLogger:
+
+            def log(self, _message: str='') -> None:
+                pass
+
+            def log_file_only(self, _message: str='') -> None:
+                pass
+
+            def log_section(self, _title: str) -> None:
+                pass
+
+            def log_section_file_only(self, _title: str) -> None:
+                pass
+
+        class _FakeResult:
+
+            def __init__(self, response: str, tool_calls: list | None=None) -> None:
+                self.response = response
+                self.message = {'content': response}
+                self.finish_reason = 'tool_calls' if tool_calls else 'stop'
+                self.prompt_tokens = 10
+                self.completion_tokens = 5
+                self.tokens_per_second = 1.0
+                self.tool_calls = tool_calls or []
+
+        tool_call = {
+            'id': 'call-1',
+            'type': 'function',
+            'function': {'name': 'probe_tool', 'arguments': '{}'},
+        }
+        responses = [
+            _FakeResult('', [tool_call]),
+            _FakeResult('{"status":"continue","summary":"One step done","next_action":"Continue"}'),
+        ]
+        requests = []
+
+        def fake_call_llm_chat(**kwargs):
+            requests.append([dict(message) for message in kwargs['messages']])
+            return responses.pop(0)
+
+        def fake_execute_tool_call(func_name, arguments, *_args):
+            return ToolCallResult(
+                tool=func_name,
+                function=func_name,
+                module='test',
+                arguments=arguments,
+                result={'ok': True},
+            )
+
+        config = SimpleNamespace(
+            resolved_model='test-model',
+            max_iterations=2,
+            num_ctx=8192,
+            skills_payload={'skills': []},
+        )
+        tool_defs = [{
+            'type': 'function',
+            'function': {'name': 'probe_tool', 'description': 'Probe', 'parameters': {'type': 'object'}},
+        }]
+        messages = [
+            {'role': 'system', 'content': 'system'},
+            {'role': 'user', 'content': 'Return a task checkpoint as JSON.'},
+        ]
+        context_map = [
+            {'round': 0, 'role': 'sys', 'label': 'system', 'chars': 6, 'auto_key': None, 'msg_idx': 0},
+            {'round': 0, 'role': 'user', 'label': 'prompt', 'chars': 38, 'auto_key': None, 'msg_idx': 1},
+        ]
+
+        with patch.object(tool_loop_module, 'execute_tool_call', side_effect=fake_execute_tool_call):
+            final_response, _, _, successful, _, _ = tool_loop_module.run_tool_loop(
+                config=config,
+                messages=messages,
+                tool_defs=tool_defs,
+                catalog_gates={},
+                context_map=context_map,
+                user_prompt='Return a task checkpoint as JSON.',
+                logger=_DummyLogger(),
+                quiet=True,
+                call_llm_chat=fake_call_llm_chat,
+                stop_requested=lambda: False,
+                clear_stop=lambda: None,
+            )
+
+        self.assertTrue(successful)
+        self.assertIn('"status":"continue"', final_response)
+        self.assertIn('Follow the exact output format or schema', requests[1][-1]['content'])
+        self.assertIn('return the required JSON fields', requests[1][-1]['content'])
+
     def test_read_file_accepts_workspace_relative_data_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
@@ -220,13 +308,6 @@ class RegressionTests(unittest.TestCase):
             created = data_dir / '2026-04-05'
             self.assertTrue(created.exists())
             self.assertEqual(result, 'Created folder: data/2026-04-05')
-
-    def test_web_slash_commands_mutate_shared_runtime_config(self) -> None:
-        config = OrchestratorConfig(resolved_model='nemotron-cascade-2:latest', num_ctx=131072, max_iterations=3, skills_payload=self.skills_payload)
-        slash_config = _runtime_config_for_prompt(config, '/llmserverconfig model gemma4:26b')
-        prompt_config = _runtime_config_for_prompt(config, 'hello')
-        self.assertIs(slash_config, config)
-        self.assertIsNot(prompt_config, config)
 
     def test_testtrend_uses_summary_counts_for_legacy_csv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

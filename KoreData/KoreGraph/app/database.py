@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import cfg
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
 _DB_PATH = Path(cfg["data_dir"]) / "graph.db"
 
@@ -101,148 +102,126 @@ def _is_blacklisted(word: str) -> bool:
 # MARK: Schema
 # ---------------------------------------------------------------------------
 
+def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
+    vocab_cols = {row[1] for row in conn.execute("PRAGMA table_info(vocab)")}
+    if not vocab_cols:
+        conn.execute("""
+            CREATE TABLE vocab (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                concept_id INTEGER NOT NULL,
+                term       TEXT    NOT NULL UNIQUE
+            )
+        """)
+    elif "concept_id" not in vocab_cols:
+        conn.execute("ALTER TABLE vocab ADD COLUMN concept_id INTEGER")
+        conn.execute("UPDATE vocab SET concept_id = id WHERE concept_id IS NULL")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "vocab_aliases" in tables:
+            for alias in conn.execute("SELECT canonical_id, alias FROM vocab_aliases").fetchall():
+                canonical = conn.execute(
+                    "SELECT concept_id FROM vocab WHERE id=?",
+                    (alias["canonical_id"],),
+                ).fetchone()
+                if canonical:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO vocab (concept_id, term) VALUES (?,?)",
+                        (canonical["concept_id"], alias["alias"]),
+                    )
+        conn.execute("DROP TABLE IF EXISTS vocab_aliases")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_vocab_concept ON vocab(concept_id)")
+
+    relation_cols = {row[1] for row in conn.execute("PRAGMA table_info(relations)")}
+    if not relation_cols:
+        conn.execute("""
+            CREATE TABLE relations (
+                subject_concept_id   INTEGER NOT NULL,
+                predicate_concept_id INTEGER NOT NULL,
+                object_concept_id    INTEGER NOT NULL,
+                state                INTEGER NOT NULL DEFAULT 0,
+                score                INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (subject_concept_id, predicate_concept_id, object_concept_id)
+            )
+        """)
+    elif "subject_concept_id" not in relation_cols:
+        conn.execute("""
+            CREATE TABLE relations_new (
+                subject_concept_id   INTEGER NOT NULL,
+                predicate_concept_id INTEGER NOT NULL,
+                object_concept_id    INTEGER NOT NULL,
+                state                INTEGER NOT NULL DEFAULT 0,
+                score                INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (subject_concept_id, predicate_concept_id, object_concept_id)
+            )
+        """)
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        required_tables = {"entities", "relation_types"}
+        if not required_tables.issubset(tables):
+            raise RuntimeError("Legacy relations cannot be migrated without entities and relation_types tables.")
+        for relation in conn.execute(
+            "SELECT source_entity_id, relation_type_id, target_entity_id, state, score FROM relations"
+        ).fetchall():
+            source = conn.execute(
+                "SELECT name_concept_id FROM entities WHERE id=?",
+                (relation["source_entity_id"],),
+            ).fetchone()
+            target = conn.execute(
+                "SELECT name_concept_id FROM entities WHERE id=?",
+                (relation["target_entity_id"],),
+            ).fetchone()
+            relation_type = conn.execute(
+                "SELECT label FROM relation_types WHERE id=?",
+                (relation["relation_type_id"],),
+            ).fetchone()
+            if source and target and relation_type:
+                predicate_id = _get_or_create_vocab_term(conn, relation_type["label"])
+                conn.execute(
+                    "INSERT OR IGNORE INTO relations_new"
+                    " (subject_concept_id, predicate_concept_id, object_concept_id, state, score)"
+                    " VALUES (?,?,?,?,?)",
+                    (
+                        source["name_concept_id"],
+                        predicate_id,
+                        target["name_concept_id"],
+                        relation["state"],
+                        relation["score"],
+                    ),
+                )
+        conn.execute("DROP TABLE relations")
+        conn.execute("ALTER TABLE relations_new RENAME TO relations")
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rel_subject"
+        " ON relations(subject_concept_id, score DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rel_object"
+        " ON relations(object_concept_id, score DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rel_predicate"
+        " ON relations(predicate_concept_id)"
+    )
+
+    for table in (
+        "relation_evidence",
+        "relation_type_aliases",
+        "relation_types",
+        "entity_aliases",
+        "entities",
+    ):
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+    _seed_predicates(conn)
+
+
 def init_db() -> None:
     _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with db_connection() as conn:
-
-        # ── Vocab ─────────────────────────────────────────────────────────────
-        # Maps raw string terms to integer concept IDs.
-        # Multiple rows may share the same concept_id — those are aliases.
-        # Every other table stores concept_id integers only; no raw strings.
-        #
-        #   vocab
-        #   ├── id          row PK (used for vocab CRUD operations)
-        #   ├── concept_id  the shared number all aliases for a concept resolve to
-        #   └── term        the raw string (UNIQUE across the whole table)
-        #
-        # e.g.  "Boston Red Sox" → concept_id 7
-        #        "BoSox"         → concept_id 7  (same concept, different term)
-        # ──────────────────────────────────────────────────────────────────────
-        _vocab_cols = {r[1] for r in conn.execute("PRAGMA table_info(vocab)")}
-        if not _vocab_cols:
-            conn.execute("""
-                CREATE TABLE vocab (
-                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                    concept_id INTEGER NOT NULL,
-                    term       TEXT    NOT NULL UNIQUE
-                )
-            """)
-        elif "concept_id" not in _vocab_cols:
-            conn.execute("ALTER TABLE vocab ADD COLUMN concept_id INTEGER")
-            conn.execute("UPDATE vocab SET concept_id = id WHERE concept_id IS NULL")
-            try:
-                for _ar in conn.execute(
-                    "SELECT canonical_id, alias FROM vocab_aliases"
-                ).fetchall():
-                    _cr = conn.execute(
-                        "SELECT concept_id FROM vocab WHERE id=?", (_ar[0],)
-                    ).fetchone()
-                    if _cr:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO vocab (concept_id, term) VALUES (?,?)",
-                            (_cr[0], _ar[1]),
-                        )
-            except Exception:
-                pass
-            conn.execute("DROP TABLE IF EXISTS vocab_aliases")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_vocab_concept ON vocab(concept_id)")
-
-        # ── Relations ─────────────────────────────────────────────────────────
-        # Pure triple store. All three positions are concept_ids from vocab.
-        # No entity IDs, no relation-type IDs — just numbers from the vocab table.
-        #
-        #   relations
-        #   ├── subject_concept_id    the "from" concept  (a vocab concept_id)
-        #   ├── predicate_concept_id  the relationship kind (also a vocab concept_id)
-        #   ├── object_concept_id     the "to" concept    (also a vocab concept_id)
-        #   ├── state   0 = proposed  1 = active  2 = deprecated  3 = rejected  4 = pasttense
-        #   └── score   0–255 confidence / weight
-        #
-        # e.g.  subject=7 ("Boston Red Sox")  predicate=12 ("member_of")  object=3 ("MLB")
-        # ──────────────────────────────────────────────────────────────────────
-        _rel_cols = {r[1] for r in conn.execute("PRAGMA table_info(relations)")}
-        if not _rel_cols:
-            conn.execute("""
-                CREATE TABLE relations (
-                    subject_concept_id   INTEGER NOT NULL,
-                    predicate_concept_id INTEGER NOT NULL,
-                    object_concept_id    INTEGER NOT NULL,
-                    state                INTEGER NOT NULL DEFAULT 0,
-                    score                INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE (subject_concept_id, predicate_concept_id, object_concept_id)
-                )
-            """)
-        elif "subject_concept_id" not in _rel_cols:
-            conn.execute("""
-                CREATE TABLE relations_new (
-                    subject_concept_id   INTEGER NOT NULL,
-                    predicate_concept_id INTEGER NOT NULL,
-                    object_concept_id    INTEGER NOT NULL,
-                    state                INTEGER NOT NULL DEFAULT 0,
-                    score                INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE (subject_concept_id, predicate_concept_id, object_concept_id)
-                )
-            """)
-            try:
-                for _r in conn.execute(
-                    "SELECT source_entity_id, relation_type_id, target_entity_id, state, score"
-                    " FROM relations"
-                ).fetchall():
-                    _src = conn.execute(
-                        "SELECT name_concept_id FROM entities WHERE id=?",
-                        (_r["source_entity_id"],),
-                    ).fetchone()
-                    _tgt = conn.execute(
-                        "SELECT name_concept_id FROM entities WHERE id=?",
-                        (_r["target_entity_id"],),
-                    ).fetchone()
-                    _rt = conn.execute(
-                        "SELECT label FROM relation_types WHERE id=?",
-                        (_r["relation_type_id"],),
-                    ).fetchone()
-                    if _src and _tgt and _rt:
-                        _pred_cid = _get_or_create_vocab_term(conn, _rt["label"])
-                        conn.execute(
-                            "INSERT OR IGNORE INTO relations_new"
-                            " (subject_concept_id, predicate_concept_id, object_concept_id,"
-                            "  state, score)"
-                            " VALUES (?,?,?,?,?)",
-                            (
-                                _src["name_concept_id"],
-                                _pred_cid,
-                                _tgt["name_concept_id"],
-                                _r["state"],
-                                _r["score"],
-                            ),
-                        )
-            except Exception:
-                pass
-            conn.execute("DROP TABLE relations")
-            conn.execute("ALTER TABLE relations_new RENAME TO relations")
-
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_rel_subject"
-            " ON relations(subject_concept_id, score DESC)"
+        apply_sqlite_migrations(
+            conn,
+            (SQLiteMigration(1, "adopt current graph schema", _migrate_legacy_schema),),
+            database_label=str(_DB_PATH),
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_rel_object"
-            " ON relations(object_concept_id, score DESC)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_rel_predicate"
-            " ON relations(predicate_concept_id)"
-        )
-
-        for _tbl in (
-            "relation_evidence",
-            "relation_type_aliases",
-            "relation_types",
-            "entity_aliases",
-            "entities",
-        ):
-            conn.execute(f"DROP TABLE IF EXISTS {_tbl}")
-
-        _seed_predicates(conn)
 
 
 def _seed_predicates(conn: sqlite3.Connection) -> None:

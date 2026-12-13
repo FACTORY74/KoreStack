@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = get_suite_datacontrol_dir() / "koretest2"
@@ -37,10 +38,7 @@ def build_id() -> str:
     return match.group(1)
 
 
-def _db() -> sqlite3.Connection:
-    DATA_ROOT.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+def _migrate_results_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS results (
         test_id TEXT NOT NULL, build_id TEXT NOT NULL, status TEXT NOT NULL,
         started_at TEXT NOT NULL, finished_at TEXT, elapsed_seconds REAL,
@@ -50,6 +48,21 @@ def _db() -> sqlite3.Connection:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(results)")}
     if "case_hash" not in columns:
         conn.execute("ALTER TABLE results ADD COLUMN case_hash TEXT NOT NULL DEFAULT ''")
+
+
+def _db() -> sqlite3.Connection:
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        apply_sqlite_migrations(
+            conn,
+            (SQLiteMigration(1, "add case hashes to test results", _migrate_results_schema),),
+            database_label=str(DB_PATH),
+        )
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 

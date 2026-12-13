@@ -66,10 +66,20 @@ function suiteUrlsFromSnapshot(snapshot) {
 }
 
 function stateForService(service) {
+  if (service.readiness === 'ready') return 'up';
+  if (service.readiness === 'degraded') return 'degraded';
+  if (service.readiness === 'starting') return 'starting';
+  if (service.readiness === 'unready') return 'unready';
+  if (service.readiness === 'reachable') return 'reachable';
   return service.reachable ? 'up' : (service.running ? 'starting' : 'down');
 }
 
 function stateLabel(service) {
+  if (service.readiness === 'ready') return 'Ready';
+  if (service.readiness === 'degraded') return 'Degraded';
+  if (service.readiness === 'starting') return 'Starting';
+  if (service.readiness === 'unready') return 'Not ready';
+  if (service.readiness === 'reachable') return 'Reachable';
   return service.reachable ? 'Running' : (service.running ? 'Starting' : 'Stopped');
 }
 
@@ -97,14 +107,21 @@ function updateCard(service) {
   const card = document.querySelector(`[data-service-card="${service.slug}"]`);
   if (!card) return;
   const state = stateForService(service);
-  card.classList.remove('up', 'starting', 'down');
+  card.classList.remove('up', 'degraded', 'reachable', 'starting', 'unready', 'down');
   card.classList.add(state);
 
   const stateTag = card.querySelector('[data-field="state"]');
   setText(stateTag, stateLabel(service));
   const stateBadge = card.querySelector('[data-field="status-badge"]');
   if (stateBadge) {
-    stateBadge.classList.remove('service-badge--up', 'service-badge--starting', 'service-badge--down');
+    stateBadge.classList.remove(
+      'service-badge--up',
+      'service-badge--degraded',
+      'service-badge--reachable',
+      'service-badge--starting',
+      'service-badge--unready',
+      'service-badge--down',
+    );
     stateBadge.classList.add(`service-badge--${state}`);
   }
 
@@ -135,6 +152,8 @@ function applySnapshot(next) {
 
   const metrics = next.stack?.metrics || {};
   setValueById('stack-running-value', `${metrics.running ?? 0} / ${metrics.selected ?? 0}`);
+  setValueById('stack-ready-value', String(metrics.ready ?? 0));
+  setValueById('stack-degraded-value', String(metrics.degraded ?? 0));
   setValueById('stack-reachable-value', String(metrics.reachable ?? 0));
   setValueById('stack-dashboard-value', window.location.href);
   setValueById('stack-ui-value', next.stack?.uiElementsMounted ? 'available' : 'missing');

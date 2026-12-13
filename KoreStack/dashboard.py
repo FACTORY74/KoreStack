@@ -83,6 +83,17 @@ def build_suite_urls(manager: Any, dashboard_url: str, service_icon_keys: dict[s
 
 
 def _service_state(service: dict[str, object]) -> tuple[str, str, str]:
+    readiness = service.get("readiness")
+    if readiness == "ready":
+        return "up", "Ready", "success"
+    if readiness == "degraded":
+        return "degraded", "Degraded", "warning"
+    if readiness == "starting":
+        return "starting", "Starting", "warning"
+    if readiness == "unready":
+        return "unready", "Not ready", "danger"
+    if readiness == "reachable":
+        return "reachable", "Reachable", "warning"
     if service["reachable"]:
         return "up", "Running", "success"
     if service["running"]:
@@ -132,6 +143,8 @@ def _dashboard_bootstrap(
         "suiteUrls": suite_urls,
         "chips": [
             {"label": "Running", "value": f"{metrics['running']} / {metrics['selected']}", "valueId": "stack-running-value", "tone": "accent"},
+            {"label": "Ready", "value": str(metrics.get("ready", 0)), "valueId": "stack-ready-value", "tone": "success"},
+            {"label": "Degraded", "value": str(metrics.get("degraded", 0)), "valueId": "stack-degraded-value", "tone": "warning"},
             {"label": "Reachable", "value": str(metrics["reachable"]), "valueId": "stack-reachable-value", "tone": "dim"},
             {"label": "Dashboard", "value": dashboard_url, "valueId": "stack-dashboard-value", "tone": "dim"},
             {"label": "UI Shell", "value": "available" if stack["uiElementsMounted"] else "missing", "valueId": "stack-ui-value", "tone": "success" if stack["uiElementsMounted"] else "danger"},

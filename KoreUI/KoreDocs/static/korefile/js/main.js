@@ -6,8 +6,8 @@
  */
 
 import { initAppMenuEvents, initKoreDocsShell, renderAppMenu } from '/ui-elements/assets/js/chrome.js';
-import * as tree     from './tree.js?v=20261106g';
-import * as filelist from './filelist.js?v=20261111a';
+import * as tree     from './tree.js?v=20261213b';
+import * as filelist from './filelist.js?v=20261213c';
 import * as api      from './api.js';
 import * as dialogs  from './dialogs.js';
 import { svgIconMask } from '/ui-elements/assets/js/svgicons.js';
@@ -55,6 +55,7 @@ initKoreDocsShell({
 // ── State ───────────────────────────────────────────────────────
 
 let _currentFolder = null;   // folder object { id, path, name, … }
+let _allFilesView = false;
 
 // ── Initial load ────────────────────────────────────────────────
 
@@ -86,10 +87,30 @@ document.addEventListener('kf:refresh', async () => {
 });
 
 function _selectFolder(folder) {
+  clearTimeout(_searchTimer);
+  _allFilesView = false;
+  document.getElementById('btn-all-files').setAttribute('aria-pressed', 'false');
   _currentFolder = folder;
   tree.select(folder.id);
   _renderBreadcrumb(folder);
   filelist.loadFolder(folder.id);
+}
+
+function _showAllFiles() {
+  clearTimeout(_searchTimer);
+  _allFilesView = true;
+  _currentFolder = null;
+  tree.select(null);
+  document.getElementById('btn-all-files').setAttribute('aria-pressed', 'true');
+  _searchInput.value = '';
+  document.getElementById('btn-clear-search').hidden = true;
+  document.getElementById('kf-breadcrumb').innerHTML = '<span class="bc-seg" aria-current="page">All Datauser Files</span>';
+  filelist.loadAllFiles();
+}
+
+function _loadCurrentView() {
+  if (_allFilesView) return filelist.loadAllFiles();
+  if (_currentFolder) return filelist.loadFolder(_currentFolder.id);
 }
 
 // ── Breadcrumb ───────────────────────────────────────────────────
@@ -130,6 +151,7 @@ function _pathSegments(folder, folders) {
 
 document.getElementById('btn-new-file').addEventListener('click', _newFile);
 document.getElementById('btn-import-fs').addEventListener('click', _importFs);
+document.getElementById('btn-all-files').addEventListener('click', _showAllFiles);
 
 async function _newFile() {
   const folderId = _currentFolder?.id ?? 1;
@@ -146,7 +168,7 @@ async function _importFs() {
       'Import Complete',
       `Imported: ${result.imported}  Skipped: ${result.skipped}  Errors: ${result.errors}`,
     );
-    if (_currentFolder) await filelist.loadFolder(_currentFolder.id);
+    await _loadCurrentView();
     await tree.refresh();
   } catch (err) {
     await dialogs.alert('Import Failed', err.message || 'Import failed.');
@@ -166,7 +188,7 @@ _searchInput.addEventListener('input', () => {
   const q = _searchInput.value.trim();
   document.getElementById('btn-clear-search').hidden = !q;
   if (!q) {
-    if (_currentFolder) filelist.loadFolder(_currentFolder.id);
+    _loadCurrentView();
     return;
   }
   _searchTimer = setTimeout(() => filelist.loadSearch(q), 280);
@@ -176,14 +198,14 @@ _searchInput.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     _searchInput.value = '';
     document.getElementById('btn-clear-search').hidden = true;
-    if (_currentFolder) filelist.loadFolder(_currentFolder.id);
+    _loadCurrentView();
   }
 });
 
 document.getElementById('btn-clear-search').addEventListener('click', () => {
   _searchInput.value = '';
   document.getElementById('btn-clear-search').hidden = true;
-  if (_currentFolder) filelist.loadFolder(_currentFolder.id);
+  _loadCurrentView();
   _searchInput.focus();
 });
 

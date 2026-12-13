@@ -365,9 +365,10 @@ function _applySessionSwitch(sessionId, name) {
     if (label) {
         appendChatMessage("agent", "\u2500\u2500\u2500 Session: " + label + " \u2500\u2500\u2500");
     }
-    _loadSessionHistory(sessionId);
+    const historyLoad = _loadSessionHistory(sessionId);
     _loadHistory();
     _loadCompletions();
+    return historyLoad;
 }
 
 function _queueItemLabel(item) {
@@ -944,17 +945,24 @@ function listenRun(runId) {
             } else if (ev.type === "response") {
                 removeThinking(runId);
                 const meta = ev.tokens ? ev.tokens.toLocaleString() + " ctx" + (ev.tps && ev.tps !== "0" ? " | " + ev.tps + " tok/s" : "") : "";
-                appendChatMessage("agent", ev.response, meta);
-                // Refresh the history cache silently so the next page load is instant.
-                apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/history").then(d => {
-                    if (!d) return;
-                    if (typeof d.title === "string") {
-                        _setChatPanelTitle(_resolveSessionTitle(_sessionId, d.title));
-                    }
-                    if (Array.isArray(d.turns)) {
-                        try { localStorage.setItem("maf_history_" + _sessionId, JSON.stringify(d.turns)); } catch (_) {}
-                    }
-                });
+                const sessionSwitch = ev.session_switch;
+                if (sessionSwitch && typeof sessionSwitch.session_id === "string" && sessionSwitch.session_id.trim()) {
+                    _applySessionSwitch(sessionSwitch.session_id, sessionSwitch.name || "").then(() => {
+                        appendChatMessage("agent", ev.response, meta);
+                    });
+                } else {
+                    appendChatMessage("agent", ev.response, meta);
+                    // Refresh the history cache silently so the next page load is instant.
+                    apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/history").then(d => {
+                        if (!d) return;
+                        if (typeof d.title === "string") {
+                            _setChatPanelTitle(_resolveSessionTitle(_sessionId, d.title));
+                        }
+                        if (Array.isArray(d.turns)) {
+                            try { localStorage.setItem("maf_history_" + _sessionId, JSON.stringify(d.turns)); } catch (_) {}
+                        }
+                    });
+                }
             } else if (ev.type === "error") {
                 removeThinking(runId);
                 appendChatMessage("agent", "[Error: " + ev.message + "]");
@@ -964,16 +972,7 @@ function listenRun(runId) {
                 _setChatPanelTitle(_resolveSessionTitle(ev.session_id, ev.name));
                 _loadCompletions();
             } else if (ev.type === "switch_session") {
-                _sessionId = ev.session_id;
-                const label = _resolveSessionTitle(ev.session_id, ev.name);
-                _setChatPanelTitle(label);
-                clearChatPanel();
-                if (label) {
-                    appendChatMessage("agent", "\u2500\u2500\u2500 Session: " + label + " \u2500\u2500\u2500");
-                }
-                _loadSessionHistory(ev.session_id);
-                _loadHistory();
-                _loadCompletions();
+                _applySessionSwitch(ev.session_id, ev.name || "");
             } else if (ev.type === "done") {
                 removeThinking(runId);
                 es.close();
@@ -1062,7 +1061,7 @@ function submitPrompt() {
     if (!text) return;
     _hideSuggest();
 
-    // Slash commands run locally and don't need Ollama - always allow.
+    // Slash commands are handled directly by the server and don't need Ollama - always allow.
     // Real prompts are discarded with a message if Ollama is unreachable.
     const isSlash = text.startsWith("/");
     if (!isSlash && !_ollamaReachable) {
@@ -1083,8 +1082,7 @@ function submitPrompt() {
 }
 
 async function _dispatchPrompt(text) {
-    // All prompts - slash and regular - go through the session endpoint.
-    // The server handles KC conversation logging after orchestration completes.
+    // The endpoint dispatches slash commands directly and persists regular prompts through KoreChat.
     const data = await apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/prompt", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
@@ -1459,6 +1457,7 @@ function init() {
             { label: "Context", value: "", valueId: "ollama-ctx",   tone: "info" },
         ],
         actions: [
+            { kind: "tag", id: "btn-tasks", action: "tasks", label: "persistent tasks", className: "kcui-tag kcui-tag--purple" },
             { kind: "tag", id: "btn-skills-catalog", action: "skills-catalog", label: "skill catalog",  className: "kcui-tag kcui-tag--dim kcui-tag--skills-catalog" },
             { kind: "tag", id: "btn-reset-layout",   action: "reset-layout",   label: "default layout", className: "kcui-tag kcui-tag--dim" },
         ],
@@ -1500,6 +1499,7 @@ function init() {
     $("webskills-btn")?.addEventListener("click", toggleWebSkills);
     $("direct-btn")?.addEventListener("click", toggleDirect);
     $("wrap-btn-chat")?.addEventListener("click", () => { toggleWrap("chat-body", "wrap-btn-chat"); });
+    $("btn-tasks")?.addEventListener("click", () => window.location.assign("/tasks"));
     $("btn-skills-catalog")?.addEventListener("click", () => {
         window.location.href = "/skills-catalog";
     });

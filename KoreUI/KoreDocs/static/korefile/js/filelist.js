@@ -10,7 +10,7 @@
 
 import * as api     from './api.js';
 import * as dialogs from './dialogs.js';
-import * as tree    from './tree.js?v=20261106g';
+import * as tree    from './tree.js?v=20261213b';
 
 // ── State ───────────────────────────────────────────────────────
 
@@ -18,6 +18,7 @@ const _SCROLL_KEY = 'koredocs:kf:scroll';
 
 let _currentFolderId = null;
 let _files           = [];
+let _allFilesMode    = false;
 let _selectedFileIds = new Set();
 let _fileSelectionAnchor = null;
 let _fileCurrentId   = null;
@@ -42,6 +43,7 @@ const _summary   = document.getElementById('kf-results-summary');
 export async function loadFolder(folderId) {
   const sequence = ++_loadSequence;
   _searchMode = false;
+  _allFilesMode = false;
   _searchQuery = '';
   _currentFolderId = folderId;
   _clearFileSelection();
@@ -61,6 +63,30 @@ export async function loadFolder(folderId) {
     _empty.textContent = 'Error loading files: ' + err.message;
     _empty.style.display = '';
     _summary.textContent = 'Could not load files';
+  } finally {
+    if (sequence === _loadSequence) _showLoading(false);
+  }
+}
+
+export async function loadAllFiles() {
+  const sequence = ++_loadSequence;
+  _searchMode = false;
+  _allFilesMode = true;
+  _searchQuery = '';
+  _currentFolderId = null;
+  _clearFileSelection();
+  _showLoading(true);
+  try {
+    const files = await api.listFiles();
+    if (sequence !== _loadSequence) return;
+    _files = files;
+    _renderList();
+  } catch (err) {
+    if (sequence !== _loadSequence) return;
+    _tbody.innerHTML = '';
+    _empty.textContent = 'Error loading datauser files: ' + err.message;
+    _empty.style.display = '';
+    _summary.textContent = 'Could not load datauser files';
   } finally {
     if (sequence === _loadSequence) _showLoading(false);
   }
@@ -138,7 +164,7 @@ const MOVE_SVG = svgIconMask('arrow-right-svgrepo-com', { size: 12 });
 const TRASH_SVG = svgIconMask('trash-svgrepo-com', { size: 12 });
 
 const TYPE_URL = { koredoc: '/doc', koresheet: '/sheet', korediag: '/diag', csv: '/sheet' };
-const TEXT_EXTS = new Set(['csv', 'json', 'log', 'md', 'py', 'txt', 'xml', 'yaml', 'yml']);
+const TEXT_EXTS = new Set(['csv', 'html', 'json', 'log', 'md', 'py', 'txt', 'xml', 'yaml', 'yml']);
 
 function _fileIcon(ext) {
   return resolveIcon(SUITE_ICONS, ext, 20);
@@ -222,11 +248,14 @@ function _clearFileSelection() {
 function _renderList() {
   const sorted = _sortedFiles();
   _empty.style.display   = sorted.length ? 'none' : '';
-  _empty.textContent     = _searchMode ? 'No results.' : 'No files in this folder.';
-  _summary.textContent   = `${sorted.length.toLocaleString()} ${sorted.length === 1 ? 'file' : 'files'}${_searchMode ? ' found' : ''}`;
+  _empty.textContent     = _searchMode ? 'No results.' : _allFilesMode ? 'No supported files in datauser.' : 'No files in this folder.';
+  const summarySuffix = _searchMode ? ' found' : _allFilesMode ? ' in datauser' : '';
+  _summary.textContent   = `${sorted.length.toLocaleString()} ${sorted.length === 1 ? 'file' : 'files'}${summarySuffix}`;
 
   _tbody.innerHTML = sorted.map(f => {
     const title = f.name;
+    const location = _allFilesMode ? (f.folder_path === '/' ? 'Root' : f.folder_path) : '';
+    const ariaTitle = location ? `${title} in ${location}` : title;
     const isSelected = _selectedFileIds.has(f.id);
     const isCurrent = isSelected && f.id === _fileCurrentId;
     const singleActions = `${_actionBtn('open', 'Open', OPEN_SVG)}
@@ -243,9 +272,12 @@ function _renderList() {
         : isSelected ? '' : singleActions
       : _selectedFileIds.size === 0 || isCurrent ? singleActions : '';
     return `
-      <tr class="${isSelected ? 'selected' : ''} ${isCurrent ? 'current-action-row' : ''}" data-id="${f.id}" data-folder="${f.folder_id}" data-name="${_esc(f.name)}" data-ext="${f.ext}" data-revision="${f.revision ?? ''}" tabindex="0" aria-selected="${isSelected}" aria-label="${_esc(`File: ${title}. ${f.ext} file.`)}">
+      <tr class="${isSelected ? 'selected' : ''} ${isCurrent ? 'current-action-row' : ''}" data-id="${f.id}" data-folder="${f.folder_id}" data-name="${_esc(f.name)}" data-ext="${f.ext}" data-revision="${f.revision ?? ''}" tabindex="0" aria-selected="${isSelected}" aria-label="${_esc(`File: ${ariaTitle}. ${f.ext} file.`)}">
         <td class="col-icon"><span class="file-icon">${_fileIcon(f.ext)}</span></td>
-        <td class="col-name" title="${_esc(f.name)}">${_esc(title)}</td>
+        <td class="col-name" title="${_esc(ariaTitle)}">
+          <span class="kf-file-name">${_esc(title)}</span>
+          ${location ? `<span class="kf-file-location">${_esc(location)}</span>` : ''}
+        </td>
         <td class="col-type"><span class="kcui-tag kcui-tag--info">${_esc(f.ext)}</span></td>
         <td class="col-words">${(f.word_count ?? 0).toLocaleString()}</td>
         <td class="col-modified">${_fmt(f.modified_at)}</td>
@@ -582,6 +614,7 @@ function _fileForRow(row) {
 
 async function _refreshFileView() {
   if (_searchMode) await loadSearch(_searchQuery);
+  else if (_allFilesMode) await loadAllFiles();
   else if (_currentFolderId != null) await loadFolder(_currentFolderId);
 }
 
@@ -614,7 +647,8 @@ function _renameOpenTabs(fileId, newName) {
 
 async function _refreshRow(row) {
   // Re-render the full list to restore the row's content after a cancelled edit
-  if (_currentFolderId != null) await loadFolder(_currentFolderId);
+  if (_allFilesMode) await loadAllFiles();
+  else if (_currentFolderId != null) await loadFolder(_currentFolderId);
 }
 
 // ── New file (called from toolbar) ─────────────────────────────

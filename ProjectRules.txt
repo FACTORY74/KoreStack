@@ -5,7 +5,7 @@ Purpose:
     - LocalLLM first
 
 Rules:
-    - All functionality is dones in python, JS/HTML/Css are all "UI / Presentation Only" files.
+    - All functionality is done in python, JS/HTML/Css are all "UI / Presentation Only" files.
 
 Recommendations:
     - Vertically align code
@@ -16,8 +16,8 @@ Recommendations:
 
 Terms:
     General:
-    - Skill: A grouping of functionality with its own functiona description and boundaries.
-    - Tool: An explict call or function with a larger skill grouping. Does not expose unecessary implementation.
+    - Skill: A grouping of functionality with its own functional description and boundaries.
+    - Tool: An explicit call or function with a larger skill grouping. Does not expose unnecessary implementation.
     UI
     - Top Bar: The common tab bar across the top of all Web UI pages. 
     - Application bar: The second bar at the top of a WebUI page, covering subsystem functional areas.

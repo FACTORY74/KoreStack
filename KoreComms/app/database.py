@@ -73,6 +73,8 @@ from email.utils import parseaddr
 from pathlib import Path
 from typing import Generator
 
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations, execute_sql_script
+
 from app.config import cfg
 from app.email_processing import normalise_email_subject
 
@@ -229,7 +231,7 @@ CREATE INDEX IF NOT EXISTS idx_dist_members_list  ON distribution_list_members(l
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(_SCHEMA)
+    execute_sql_script(conn, _SCHEMA)
     conv_cols = {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}
     if conv_cols and "chat_name" not in conv_cols:
         conn.execute("ALTER TABLE conversations ADD COLUMN chat_name TEXT")
@@ -274,8 +276,11 @@ def init_db() -> None:
         try:
             # WAL mode is durable database configuration, not per-request work.
             conn.execute("PRAGMA journal_mode=WAL")
-            _ensure_schema(conn)
-            conn.commit()
+            apply_sqlite_migrations(
+                conn,
+                (SQLiteMigration(1, "adopt current KoreComms schema", _ensure_schema),),
+                database_label=str(get_db_path()),
+            )
             _SCHEMA_READY = True
         except Exception:
             conn.rollback()

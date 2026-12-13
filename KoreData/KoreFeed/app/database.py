@@ -64,6 +64,7 @@ from typing import Any, Optional
 
 from app.config import cfg
 from dbutil import fts_build_query
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
 DATA_DIR = Path(cfg["data_dir"])
 _INCOMING_DB_PATH        = DATA_DIR / ".incoming_entries.sqlite3"
@@ -168,50 +169,53 @@ def release_all_cached_connections() -> None:
             entry.connection.close()
 
 
+def _migrate_domain_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS entries (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            feed_name    TEXT NOT NULL,
+            headline     TEXT,
+            url          TEXT UNIQUE,
+            published    TEXT,
+            metadata     TEXT,
+            page_text    TEXT,
+            ingested_at  TEXT DEFAULT (datetime('now')),
+            deleted      INTEGER NOT NULL DEFAULT 0
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS domain_settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(entries)")}
+    if "deleted" not in columns:
+        conn.execute("ALTER TABLE entries ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+    _normalise_published(conn)
+    conn.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
+            headline, page_text,
+            tokenize='unicode61 remove_diacritics 1'
+        )
+    """)
+    conn.execute("""
+        INSERT INTO entries_fts(rowid, headline, page_text)
+        SELECT e.id, COALESCE(e.headline, ''), COALESCE(e.page_text, '')
+        FROM entries e
+        WHERE e.deleted = 0
+          AND e.id NOT IN (SELECT rowid FROM entries_fts)
+    """)
+
+
 def init_db(domain: str) -> None:
     with db_connection(domain) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS entries (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                feed_name    TEXT NOT NULL,
-                headline     TEXT,
-                url          TEXT UNIQUE,
-                published    TEXT,
-                metadata     TEXT,
-                page_text    TEXT,
-                ingested_at  TEXT DEFAULT (datetime('now')),
-                deleted      INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS domain_settings (
-                key   TEXT PRIMARY KEY,
-                value TEXT
-            )
-        """)
-        # migrate existing databases that pre-date the deleted column
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(entries)").fetchall()}
-        if "deleted" not in cols:
-            conn.execute("ALTER TABLE entries ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
-        # normalise any published values not yet in UTC YYYY-MM-DD HH:MM:SS
-        _normalise_published(conn)
-
-        # FTS5 virtual table for word-boundary search + BM25 ranking
-        conn.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
-                headline, page_text,
-                tokenize='unicode61 remove_diacritics 1'
-            )
-        """)
-        # Back-fill any existing entries not yet in the FTS index
-        conn.execute("""
-            INSERT INTO entries_fts(rowid, headline, page_text)
-            SELECT e.id, COALESCE(e.headline, ''), COALESCE(e.page_text, '')
-            FROM entries e
-            WHERE e.deleted = 0
-              AND e.id NOT IN (SELECT rowid FROM entries_fts)
-        """)
+        apply_sqlite_migrations(
+            conn,
+            (SQLiteMigration(1, "adopt current feed-domain schema", _migrate_domain_schema),),
+            database_label=f"KoreFeed domain {domain}",
+        )
 
 
 def _normalise_published(conn: sqlite3.Connection) -> None:
@@ -240,26 +244,10 @@ def _incoming_db_connection():
     conn.execute("PRAGMA busy_timeout = 5000")
     try:
         conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS incoming_entries (
-                incoming_id  TEXT PRIMARY KEY,
-                domain       TEXT NOT NULL,
-                entry_id     INTEGER NOT NULL,
-                received_at  TEXT NOT NULL,
-                feed_name    TEXT NOT NULL,
-                headline     TEXT,
-                url          TEXT,
-                published    TEXT,
-                UNIQUE (domain, entry_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_incoming_entries_received_at
-            ON incoming_entries (received_at, incoming_id)
-            """
+        apply_sqlite_migrations(
+            conn,
+            (SQLiteMigration(1, "create incoming feed-entry schema", _migrate_incoming_schema),),
+            database_label=str(_INCOMING_DB_PATH),
         )
         yield conn
         conn.commit()
@@ -268,6 +256,30 @@ def _incoming_db_connection():
         raise
     finally:
         conn.close()
+
+
+def _migrate_incoming_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS incoming_entries (
+            incoming_id  TEXT PRIMARY KEY,
+            domain       TEXT NOT NULL,
+            entry_id     INTEGER NOT NULL,
+            received_at  TEXT NOT NULL,
+            feed_name    TEXT NOT NULL,
+            headline     TEXT,
+            url          TEXT,
+            published    TEXT,
+            UNIQUE (domain, entry_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_incoming_entries_received_at
+        ON incoming_entries (received_at, incoming_id)
+        """
+    )
 
 
 def _record_incoming_entry(

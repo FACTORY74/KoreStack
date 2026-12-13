@@ -103,7 +103,7 @@
                                                                              "url"
                                                                          ]
                                                         },
-                                         "returns":  "Clean page text.",
+                                         "returns":  "Structured result with status, source URL and content, or a typed error.",
                                          "invoke_path":  "/api/skills/fetch_page_text/invoke"
                                      },
                                      {

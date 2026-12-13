@@ -1,0 +1,652 @@
+"""Durable task checkpoints. Only the next due step enters the shared execution queue."""
+import json
+import logging
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from typing import Literal
+
+
+MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 3
+MAX_EXPLORATION_BRANCHES = 3
+INITIAL_STATE_FIELDS = (
+    "objective",
+    "criteria",
+    "kind",
+    "interval",
+    "max_cycles",
+    "minutes",
+    "max_total_tokens",
+)
+
+
+def task_initial_state(task):
+    saved = task.get("initial_state")
+    if isinstance(saved, dict) and saved:
+        return dict(saved)
+    return {field: task[field] for field in INITIAL_STATE_FIELDS if field in task}
+
+
+class TaskRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    objective: str = Field(min_length=1, max_length=5000)
+    criteria:  str = Field(min_length=1, max_length=2000)
+    kind: Literal["agent", "demo"] = "agent"
+    interval:   int = Field(default=5, ge=1, le=86400)
+    max_cycles: int = Field(default=500, ge=1, le=500)
+    minutes:    int = Field(default=1440, ge=1, le=10080)
+    max_total_tokens: int = Field(default=2_000_000, ge=10_000, le=100_000_000)
+
+
+class PlanItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    status: Literal["pending", "in_progress", "completed", "blocked", "skipped"] = "pending"
+    success_measure: str = Field(min_length=1, max_length=500)
+    evidence: str = Field(default="", max_length=1000)
+    depends_on: list[str] = Field(default_factory=list, max_length=30)
+    required_tools: list[str] = Field(default_factory=list, max_length=20)
+    work_product: str = Field(default="", max_length=1000)
+
+
+class TaskOrganization(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    task_summary: str = Field(min_length=1, max_length=1000)
+    deliverable: str = Field(min_length=1, max_length=1000)
+    acceptance_checks: list[str] = Field(min_length=1, max_length=20)
+    relevant_tools: list[str] = Field(default_factory=list, max_length=50)
+    tool_strategy: str = Field(min_length=1, max_length=2000)
+    working_data_strategy: str = Field(min_length=1, max_length=2000)
+
+
+class EvidenceReference(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    kind: Literal["url", "file", "tool_result", "record", "other"]
+    reference: str = Field(min_length=1, max_length=1000)
+    supports: str = Field(min_length=1, max_length=500)
+
+
+class ExplorationApproach(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    approach: str = Field(min_length=1, max_length=500)
+    hypothesis: str = Field(min_length=1, max_length=1000)
+    test_method: str = Field(min_length=1, max_length=1000)
+    success_measure: str = Field(min_length=1, max_length=500)
+    required_tools: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ExplorationResult(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    branch_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    verdict: Literal["supported", "rejected", "inconclusive"]
+    action: str = Field(min_length=1, max_length=1000)
+    outcome: str = Field(min_length=1, max_length=1500)
+    criteria_fit: str = Field(min_length=1, max_length=1000)
+    evidence_refs: list[EvidenceReference] = Field(min_length=1, max_length=10)
+
+
+class ExplorationDecision(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    selected_branch_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    comparison: str = Field(min_length=1, max_length=2000)
+    selection_rationale: str = Field(min_length=1, max_length=1000)
+
+
+class TaskAttempt(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    approach: str = Field(min_length=1, max_length=300)
+    alternatives_considered: list[str] = Field(min_length=2, max_length=5)
+    selection_rationale: str = Field(min_length=1, max_length=1000)
+    action: str = Field(min_length=1, max_length=1000)
+    outcome: str = Field(min_length=1, max_length=1500)
+    lesson: str = Field(min_length=1, max_length=1000)
+    evidence_refs: list[EvidenceReference] = Field(default_factory=list, max_length=10)
+
+    @field_validator("alternatives_considered")
+    @classmethod
+    def validate_alternatives(cls, value):
+        normalized = [alternative.casefold() for alternative in value]
+        if any(not alternative for alternative in value):
+            raise ValueError("Alternatives must not be empty")
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("Alternatives must be distinct")
+        return value
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    status: Literal["continue", "completed", "blocked"]
+    summary: str = Field(min_length=1, max_length=8000)
+    next_action: str | None = Field(default="", max_length=2000)
+    organization: TaskOrganization | None = None
+    exploration_plan: list[ExplorationApproach] | None = Field(default=None, min_length=2, max_length=MAX_EXPLORATION_BRANCHES)
+    exploration_result: ExplorationResult | None = None
+    exploration_decision: ExplorationDecision | None = None
+    criteria_met: bool | None = None
+    completion_evidence: str = Field(default="", max_length=4000)
+    unmet_criteria: list[str] = Field(default_factory=list)
+    plan: list[PlanItem] = Field(default_factory=list, max_length=30)
+    attempt: TaskAttempt | None = None
+    quality_review: str = Field(default="", max_length=2000)
+    retryable: bool = False
+    reviewer_verdict: Literal["accepted", "rejected"] | None = None
+    reviewer_findings: list[str] = Field(default_factory=list, max_length=20)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+
+
+def next_exploration_branch(task):
+    if task.get("exploration_decision"):
+        return None
+    completed = {
+        str(result.get("branch_id") or "")
+        for result in task.get("exploration_results", [])
+        if isinstance(result, dict)
+    }
+    return next(
+        (
+            branch
+            for branch in task.get("exploration_plan", [])
+            if str(branch.get("id") or "") not in completed
+        ),
+        None,
+    )
+
+
+def task_session_id(task):
+    session = "task_" + str(task["id"])
+    run_number = task.get("run_number", 1)
+    if run_number > 1:
+        session += f"_run_{run_number}"
+    branch = next_exploration_branch(task) if task.get("organization") else None
+    if branch:
+        session += f"_branch_{branch['id']}"
+    return session
+
+
+class Unavailable(Exception):
+    """A dependency was unavailable before any agent action started."""
+
+
+def demonstrate(task, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    number = task["cycles"]
+    names  = [f"{i:02}.txt" for i in range(1, number + 1)]
+    rows   = []
+    for name in names:
+        path = folder / name
+        prefix = f"{task['id']} {name} "
+        if name == names[-1] and not path.exists():
+            with path.open("x", encoding="utf-8") as out:
+                out.write(prefix + datetime.now(timezone.utc).isoformat() + "\n")
+                out.write("Previous files: " + (", ".join(names[:-1]) or "none") + "\n")
+        content = path.read_text(encoding="utf-8")
+        if not content.startswith(prefix) or not content.endswith(
+            "Previous files: " + (", ".join(names[:len(rows)]) or "none") + "\n"
+        ):
+            raise ValueError(f"Check unexpected contents of {path}")
+        rows.append(content.splitlines()[0])
+    if number == 10:
+        report = folder / "summary.txt"
+        body   = "\n".join(rows) + "\n"
+        if not report.exists():
+            with report.open("x", encoding="utf-8") as out:
+                out.write(body)
+        if report.read_text(encoding="utf-8") != body:
+            raise ValueError("Unexpected summary contents")
+        return Step(status="completed", summary="Verified all ten files and summary.txt",
+                    criteria_met=True, completion_evidence="Verified all ten files and summary.txt")
+    return Step(status="continue", summary=f"Verified {names[-1]}", next_action=f"Create {number+1:02}.txt")
+
+
+class TaskStore:
+    def __init__(self, root: Path, output: Path, clock=time.time):
+        self.path   = root / "persistent_tasks.sqlite3"
+        self.output = output / "PersistenceTest"
+        self.clock  = clock
+        self._execution_lock = threading.Lock()
+        self._executing: set[str] = set()
+
+    @contextmanager
+    def connect(self, write=False):
+        db = sqlite3.connect(self.path, timeout=10)
+        try:
+            with db:
+                if write:
+                    db.execute("BEGIN IMMEDIATE")
+                yield db
+        finally:
+            db.close()
+
+    def start(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect(True) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, status TEXT, due REAL, body TEXT)")
+            db.execute("CREATE INDEX IF NOT EXISTS schedule ON tasks(status,due)")
+            db.execute("CREATE TABLE IF NOT EXISTS events(task TEXT, at REAL, event TEXT, message TEXT)")
+            db.execute("CREATE INDEX IF NOT EXISTS history ON events(task)")
+            for body, in db.execute("SELECT body FROM tasks WHERE status IN ('pending','sleeping','running','pausing')").fetchall():
+                task = json.loads(body)
+                task["recoveries"] += 1
+                reason = "Restored saved checkpoint"
+                if task["status"] in ("running", "pausing"):
+                    if task["kind"] == "demo":
+                        task["status"] = "paused" if task["status"] == "pausing" else "pending"
+                        task["cycles"] -= 1
+                    else:
+                        task["status"] = "blocked"
+                        reason = "Interrupted during execution. Check effects before resuming."
+                self.save(db, task, "Recovered", reason)
+
+    def save(self, db, task, event, message):
+        now = self.clock()
+        task.update(updated=now, activity=message)
+        db.execute("INSERT OR REPLACE INTO tasks VALUES(?,?,?,?)",
+                   (task["id"], task["status"], task["due"], json.dumps(task)))
+        db.execute("INSERT INTO events VALUES(?,?,?,?)", (task["id"], now, event, message))
+
+    def create(self, request):
+        now  = self.clock()
+        key  = uuid.uuid4().hex
+        task = dict(request.model_dump(), id=key, created=now, run_started=now, run_number=1,
+                    due=now, status="pending", cycles=0, retries=0, recoveries=0,
+                    summary="", next_action="Organize the task before execution", note="", criteria_met=None,
+                    last_valid_summary="",
+                    completion_evidence="", unmet_criteria=[], organization=None, exploration_plan=[],
+                    exploration_results=[], exploration_decision=None, plan=[], plan_history=[],
+                    attempts=[], quality_review="", reviewer_verdict=None, reviewer_findings=[],
+                    review_history=[], prompt_tokens_used=0, completion_tokens_used=0,
+                    tokens_used=0, timeout_review_required=False, run_history=[])
+        if request.kind == "demo":
+            task.update(objective="Ten-file persistence test", criteria="Verify 01.txt through 10.txt and summary.txt",
+                        interval=30, max_cycles=10, folder=str(self.output / key), next_action="Create 01.txt")
+        task["initial_state"] = task_initial_state(task)
+        with self.connect(True) as db:
+            self.save(db, task, "Created", "Waiting for the execution queue")
+        return task
+
+    def listing(self):
+        with self.connect() as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT body FROM tasks ORDER BY rowid DESC")]
+
+    @staticmethod
+    def load(db, key):
+        row = db.execute("SELECT body FROM tasks WHERE id=?", (key,)).fetchone()
+        if not row:
+            raise KeyError(key)
+        return json.loads(row[0])
+
+    def detail(self, key):
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            task = self.load(db, key)
+            task["events"] = [dict(r) for r in db.execute(
+                "SELECT at,event,message FROM events WHERE task=? ORDER BY rowid DESC", (key,))]
+            return task
+
+    def delete(self, key, queue=None):
+        with self._execution_lock:
+            if key in self._executing:
+                raise ValueError("This task is still executing; wait for its work session to stop before deleting it.")
+            if queue is not None:
+                queue_state = queue.get_state()
+                queued_names = {
+                    item.get("name")
+                    for item in queue_state.get("pending", [])
+                }
+                active = queue_state.get("active") or {}
+                if active.get("name"):
+                    queued_names.add(active["name"])
+                if "persistent_" + key in queued_names:
+                    raise ValueError("This task is queued or running; wait for it to leave the execution queue before deleting it.")
+            with self.connect(True) as db:
+                task = self.load(db, key)
+                if task["status"] in ("running", "pausing"):
+                    raise ValueError("Pause or stop this task before deleting it.")
+                db.execute("DELETE FROM events WHERE task=?", (key,))
+                db.execute("DELETE FROM tasks WHERE id=?", (key,))
+
+    def control(self, key, action, note="", objective=None, criteria=None):
+        with self.connect(True) as db:
+            task   = self.load(db, key)
+            status = task["status"]
+            if action == "reopen" and status in ("completed", "cancelled", "failed", "blocked"):
+                now = self.clock()
+                run_number = task.get("run_number", 1) + 1
+                run_history = task.get("run_history", [])
+                run_setup = {
+                    field: task[field]
+                    for field in INITIAL_STATE_FIELDS
+                    if field in task
+                }
+                run_history.append({
+                    "run_number": task.get("run_number", 1),
+                    "status": status,
+                    "run_setup": run_setup,
+                    "initial_state": task_initial_state(task),
+                    "summary": task.get("summary", ""),
+                    "plan": task.get("plan", []),
+                    "plan_history": task.get("plan_history", []),
+                    "organization": task.get("organization"),
+                    "exploration_plan": task.get("exploration_plan", []),
+                    "exploration_results": task.get("exploration_results", []),
+                    "exploration_decision": task.get("exploration_decision"),
+                    "attempts": task.get("attempts", []),
+                    "quality_review": task.get("quality_review", ""),
+                    "review_history": task.get("review_history", []),
+                    "tokens_used": task.get("tokens_used", 0),
+                    "max_total_tokens": task.get("max_total_tokens"),
+                })
+                initial_state = task_initial_state(task)
+                if objective is not None:
+                    initial_state["objective"] = objective.strip()
+                if criteria is not None:
+                    initial_state["criteria"] = criteria.strip()
+                if not initial_state.get("objective") or not initial_state.get("criteria"):
+                    raise ValueError("A retry requires a non-empty objective and success criteria.")
+                task.update(initial_state)
+                task["initial_state"] = initial_state
+                task.update(status="pending", due=now, run_started=now,
+                            run_number=run_number, cycles=0, retries=0, summary="",
+                            next_action="Organize the task before execution", note=note, criteria_met=None,
+                            last_valid_summary="",
+                            completion_evidence="", unmet_criteria=[], organization=None,
+                            exploration_plan=[], exploration_results=[], exploration_decision=None,
+                            plan=[], plan_history=[],
+                            attempts=[], quality_review="", reviewer_verdict=None,
+                            reviewer_findings=[], review_history=[], prompt_tokens_used=0,
+                            completion_tokens_used=0, tokens_used=0, timeout_review_required=False,
+                            run_history=run_history[-20:])
+                if task["kind"] == "demo":
+                    task["folder"] = str(self.output / key / f"run-{run_number:02}")
+                event = "Re-tried from start"
+                message = f"Started run {run_number} from the saved setup"
+            elif status in ("completed", "cancelled", "failed"):
+                raise ValueError("This task has ended")
+            elif action == "cancel":
+                task["status"] = "cancelled"
+                event = action.capitalize()
+                message = note or "Requested by user"
+            elif action == "pause" and status in ("pending", "running", "sleeping"):
+                task["status"] = "pausing" if status == "running" else "paused"
+                event = action.capitalize()
+                message = note or "Requested by user"
+            elif (action == "resume" and status in ("paused", "blocked")) or (
+                action == "run" and status == "sleeping"
+            ):
+                if action == "resume" and task.get("timeout_review_required") and not note.strip():
+                    raise ValueError(
+                        "A work session timed out or was interrupted. Review its log and side effects, "
+                        "then describe that review in Instructions before resuming."
+                    )
+                task.update(status="pending", due=self.clock(), retries=0)
+                if note:
+                    task["note"] = note
+                task["timeout_review_required"] = False
+                event = action.capitalize()
+                message = note or "Requested by user"
+            else:
+                raise ValueError("Action unavailable in current state")
+            self.save(db, task, event, message)
+            return task
+
+    def dispatch(self, queue, runner, shutdown):
+        if queue.get_state()["queue_count"]:
+            return
+        with self.connect() as db:
+            row = db.execute("SELECT body FROM tasks WHERE status IN ('pending','sleeping') AND due<=? "
+                             "ORDER BY due,rowid LIMIT 1", (self.clock(),)).fetchone()
+        if row:
+            task = json.loads(row[0])
+            key = task["id"]
+            session = task_session_id(task)
+
+            def cancel(reason):
+                self.mark_interrupted(key, reason)
+                from agent.orchestration.engine import request_stop_for_session
+                request_stop_for_session(session, reason)
+
+            queue.enqueue("persistent_" + key, "persistent",
+                          lambda: None if shutdown.is_set() else self.execute(key, runner),
+                          metadata={"session_id": session}, timeout_seconds=900, cancel_fn=cancel)
+
+    def mark_interrupted(self, key, reason):
+        with self.connect(True) as db:
+            task = self.load(db, key)
+            if task["status"] not in ("running", "pausing"):
+                return
+            task.update(
+                status="blocked",
+                timeout_review_required=True,
+                next_action="Review the work-session log and any side effects before resuming.",
+            )
+            message = (
+                f"Work session {reason}; cancellation was requested. The agent may continue in the "
+                "background if it does not honor cancellation. Review its log and side effects before resuming."
+            )
+            self.save(db, task, "Review required", message)
+
+    def monitor(self, queue, runner, shutdown):
+        while not shutdown.wait(1):
+            try:
+                self.dispatch(queue, runner, shutdown)
+            except Exception:
+                logging.exception("Persistent task dispatch failed")
+
+    def execute(self, key, runner):
+        with self._execution_lock:
+            if key in self._executing:
+                return
+            self._executing.add(key)
+        try:
+            return self._execute(key, runner)
+        finally:
+            with self._execution_lock:
+                self._executing.discard(key)
+
+    def _execute(self, key, runner):
+        with self.connect(True) as db:
+            try:
+                task = self.load(db, key)
+            except KeyError:
+                return
+            if task["status"] not in ("pending", "sleeping") or task["due"] > self.clock():
+                return
+            token_limit = task.get("max_total_tokens")
+            if token_limit is not None and task.get("tokens_used", 0) >= token_limit:
+                task["status"] = "failed"
+                self.save(db, task, "Limit", "Total model-token budget reached")
+                return
+            run_started = task.get("run_started", task["created"])
+            if task["cycles"] >= task["max_cycles"] or self.clock() >= run_started + task["minutes"] * 60:
+                task["status"] = "failed"
+                self.save(db, task, "Limit", "Cycle or elapsed time limit reached")
+                return
+            task["cycles"] += 1
+            task["status"]  = "running"
+            self.save(db, task, "Started", task["next_action"])
+        try:
+            step = demonstrate(task, Path(task["folder"])) if task["kind"] == "demo" else runner(task)
+            task["prompt_tokens_used"] = task.get("prompt_tokens_used", 0) + step.prompt_tokens
+            task["completion_tokens_used"] = task.get("completion_tokens_used", 0) + step.completion_tokens
+            task["tokens_used"] = task["prompt_tokens_used"] + task["completion_tokens_used"]
+            if step.retryable and step.status != "continue":
+                raise ValueError("Retryable checkpoints must use status=continue")
+            if step.status == "continue" and not step.next_action:
+                raise ValueError("Missing next action. Review the reported result. " + step.summary)
+            previous_attempt = {
+                name: value for name, value in (task.get("attempts") or [{}])[-1].items()
+                if name not in ("cycle", "at")
+            }
+            structured_progress = (
+                (bool(step.plan) and [item.model_dump() for item in step.plan] != task.get("plan", []))
+                or (step.attempt is not None and step.attempt.model_dump() != previous_attempt)
+                or (step.exploration_plan is not None and [
+                    item.model_dump() for item in step.exploration_plan
+                ] != task.get("exploration_plan", []))
+                or step.exploration_result is not None
+                or step.exploration_decision is not None
+                or step.completion_evidence != task.get("completion_evidence", "")
+                or step.unmet_criteria != task.get("unmet_criteria", [])
+            )
+            if (step.status == "continue" and step.summary == task["summary"]
+                    and step.next_action == task["next_action"] and not structured_progress):
+                raise ValueError("Repeated checkpoint without progress")
+            if step.plan:
+                updated_plan = [item.model_dump() for item in step.plan]
+                if updated_plan != task.get("plan", []):
+                    revisions = task.get("plan_history", [])
+                    revisions.append({
+                        "cycle": task["cycles"],
+                        "at": self.clock(),
+                        "steps": updated_plan,
+                    })
+                    task["plan_history"] = revisions[-50:]
+                task["plan"] = updated_plan
+            if step.organization is not None:
+                task["organization"] = step.organization.model_dump()
+            if step.exploration_plan is not None:
+                task["exploration_plan"] = [item.model_dump() for item in step.exploration_plan]
+            if step.exploration_result is not None:
+                results = task.get("exploration_results", [])
+                result = step.exploration_result.model_dump()
+                results = [item for item in results if item.get("branch_id") != result["branch_id"]]
+                results.append(result)
+                task["exploration_results"] = results
+            if step.exploration_decision is not None:
+                task["exploration_decision"] = step.exploration_decision.model_dump()
+            if step.attempt:
+                attempts = task.get("attempts", [])
+                attempt = step.attempt.model_dump()
+                attempt.update(cycle=task["cycles"], at=self.clock())
+                attempts.append(attempt)
+                task["attempts"] = attempts[-100:]
+            if step.quality_review:
+                task["quality_review"] = step.quality_review
+            if step.reviewer_verdict:
+                task["reviewer_verdict"] = step.reviewer_verdict
+                task["reviewer_findings"] = step.reviewer_findings
+                reviews = task.get("review_history", [])
+                reviews.append({
+                    "cycle": task["cycles"],
+                    "at": self.clock(),
+                    "verdict": step.reviewer_verdict,
+                    "findings": step.reviewer_findings,
+                })
+                task["review_history"] = reviews[-50:]
+            task.update(summary=step.summary, next_action=step.next_action or "",
+                        retries=task["retries"] + 1 if step.retryable else 0,
+                        criteria_met=step.criteria_met, completion_evidence=step.completion_evidence,
+                        unmet_criteria=step.unmet_criteria)
+            if not step.retryable:
+                task["last_valid_summary"] = step.summary
+            if step.retryable:
+                if task["retries"] <= MAX_AUTOMATIC_RECOVERY_ATTEMPTS:
+                    status, delay, event = "sleeping", task["interval"], "Retry"
+                    message = (
+                        f"Automatic recovery {task['retries']}/{MAX_AUTOMATIC_RECOVERY_ATTEMPTS} "
+                        "scheduled after the agent failed to return a usable checkpoint."
+                    )
+                else:
+                    status, delay, event = "blocked", 0, "Review required"
+                    message = (
+                        f"Automatic recovery exhausted after {MAX_AUTOMATIC_RECOVERY_ATTEMPTS} attempts. "
+                        "Review the latest log and any file changes before resuming."
+                    )
+            else:
+                unfinished_plan = [
+                    item for item in task.get("plan", [])
+                    if item.get("status") not in ("completed", "skipped")
+                ]
+                completion_verified = (
+                    step.criteria_met is True
+                    and bool(step.completion_evidence.strip())
+                    and not step.unmet_criteria
+                    and not unfinished_plan
+                    and (task["kind"] != "agent" or step.reviewer_verdict == "accepted")
+                )
+                if step.status == "completed" and not completion_verified:
+                    issues = []
+                    if step.criteria_met is not True:
+                        issues.append("all success criteria were not explicitly verified")
+                    if not step.completion_evidence.strip():
+                        issues.append("completion evidence was missing")
+                    if step.unmet_criteria:
+                        issues.append("unmet criteria: " + "; ".join(step.unmet_criteria))
+                    if unfinished_plan:
+                        issues.append("persistent plan has unfinished steps")
+                    if task["kind"] == "agent" and step.reviewer_verdict != "accepted":
+                        issues.append("separate completion review was not accepted")
+                    reason = "Completion rejected: " + "; ".join(issues) + "."
+                    if step.next_action or step.unmet_criteria or unfinished_plan:
+                        task["criteria_met"] = False
+                        if unfinished_plan:
+                            remaining = "; ".join(
+                                str(item.get("title") or item.get("id") or "untitled")
+                                for item in unfinished_plan[:5]
+                            )
+                            task["unmet_criteria"] = list(dict.fromkeys(
+                                task["unmet_criteria"] + ["Complete remaining plan steps: " + remaining]
+                            ))
+                        if not task["next_action"]:
+                            task["next_action"] = (
+                                "Complete plan step: "
+                                + str(unfinished_plan[0].get("title") or unfinished_plan[0].get("id"))
+                                if unfinished_plan
+                                else "Address the unmet success criteria and verify the result."
+                            )
+                        status, delay, event = "sleeping", task["interval"], "Checkpoint"
+                        message = reason + " Continuing with: " + task["next_action"]
+                    else:
+                        status, delay, event = "blocked", 0, "Review required"
+                        message = reason + " Review the checkpoint and resume with a specific next action."
+                else:
+                    status  = "sleeping" if step.status == "continue" else step.status
+                    delay   = task["interval"]
+                    event   = "Review required" if step.status == "blocked" else "Checkpoint"
+                    message = step.summary
+                if (status == "sleeping" and task.get("max_total_tokens") is not None
+                        and task["tokens_used"] >= task["max_total_tokens"]):
+                    status, delay, event = "failed", 0, "Limit"
+                    message += " Total model-token budget reached."
+        except Unavailable as exc:
+            task["retries"] += 1
+            status  = "sleeping" if task["retries"] <= 3 else "failed"
+            delay   = 30 * 2 ** (task["retries"] - 1)
+            event   = "Retry" if status == "sleeping" else "Failed"
+            message = str(exc)
+        except Exception as exc:
+            status, delay, event, message = "blocked", 0, "Review required", str(exc) or type(exc).__name__
+            if task["kind"] == "demo":
+                task["cycles"] -= 1
+        with self.connect(True) as db:
+            current = self.load(db, key)
+            if current["status"] not in ("running", "pausing"):
+                if current["status"] == "blocked" and task["tokens_used"] > current.get("tokens_used", 0):
+                    interruption = current.get("activity", "")
+                    current["prompt_tokens_used"] = task["prompt_tokens_used"]
+                    current["completion_tokens_used"] = task["completion_tokens_used"]
+                    current["tokens_used"] = task["tokens_used"]
+                    self.save(
+                        db, current, "Usage recorded",
+                        "The interrupted work session returned; token use was recorded. Review remains required. "
+                        + interruption,
+                    )
+                return
+            if current["status"] == "pausing" and status == "sleeping":
+                status = "paused"
+            if status == "sleeping" and task["cycles"] >= task["max_cycles"]:
+                status = "failed"
+                message += " (cycle limit reached)"
+            deadline = task.get("run_started", task["created"]) + task["minutes"] * 60
+            task.update(status=status, due=min(self.clock() + delay, deadline))
+            self.save(db, task, event, message)
+

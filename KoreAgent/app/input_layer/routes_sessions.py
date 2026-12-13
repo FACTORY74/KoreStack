@@ -8,12 +8,11 @@
 # registration time — this module has no direct imports from server.py.
 #
 # Endpoints:
-#   POST /sessions/{id}/prompt   -- persist a prompt in KoreChat, returns an observer run_id
+#   POST /sessions/{id}/prompt   -- execute slash commands directly; persist other prompts in KoreChat
 #   GET  /sessions/{id}/history  -- full conversation history for a session (from KoreChat)
 #   GET  /runs/{id}/stream       -- SSE: stream events for a specific enqueued run
 #
 # Key internals:
-#   _runtime_config_for_prompt()  -- deep-copies config for non-slash prompts
 #   _slash_output()               -- SSE output callback during slash command execution
 #
 # Related modules:
@@ -24,22 +23,14 @@
 # MARK: FUNCTIONS
 # Primary types: PromptRequest.
 # Function inventory:
-# - _runtime_config_for_prompt: Implements the  runtime config for prompt operation for this module.
 # - register_session_routes: Registers session routes for this module.
 # - post_prompt: Implements the post prompt operation for this module.
 # - _observe_conversation_reply: Streams the shared worker's persisted reply to legacy callers.
-# - _run: Implements the  run operation for this module.
-# - _response_event: Implements the  response event operation for this module.
-# - _response_metadata: Implements the  response metadata operation for this module.
-# - _slash_output: Implements the  slash output operation for this module.
-# - _do_switch_session: Implements the  do switch session operation for this module.
-# - _do_rename_session: Implements the  do rename session operation for this module.
 # - get_session_history: Returns session history for this module.
 # - delete_session: Deletes session for this module.
 # - stream_run: Implements the stream run operation for this module.
 # - _generate: Implements the  generate operation for this module.
 # ====================================================================================================
-import copy
 import json
 import queue
 import threading
@@ -50,18 +41,11 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from conversation_state import estimate_next_turn_tokens
 from input_layer.slash_processing import process_slash_prompt
 
 
 class PromptRequest(BaseModel):
     prompt: str
-
-
-def _runtime_config_for_prompt(config, prompt_text: str):
-    if prompt_text.startswith("/"):
-        return config
-    return copy.deepcopy(config)
 
 
 def register_session_routes(
@@ -75,17 +59,9 @@ def register_session_routes(
     handle_stoprun_immediate,
     load_session,
     save_session,
-    flush_working_data_session,
     create_session_context,
     clear_session_working_data,
     push_log_line,
-    set_latest_log_path,
-    log_dir,
-    create_log_file_path,
-    session_logger_cls,
-    orchestrate_prompt,
-    get_active_num_ctx,
-    task_queue,
     run_queues,
     run_queues_lock,
     sse,
@@ -97,6 +73,7 @@ def register_session_routes(
     kc_submit_prompt,
     kc_get_messages,
     kc_set_session_name=None,
+    kc_clear_session_history=None,
 ) -> None:
     @app.post("/api/sessions/{session_id}/prompt")
     @app.post("/sessions/{session_id}/prompt", include_in_schema=False)
@@ -114,6 +91,122 @@ def register_session_routes(
         submitted_at_ms = int(time.time() * 1000)
         if prompt_text.lower() == "/stoprun":
             handle_stoprun_immediate(run_id, run_q)
+            return {"run_id": run_id, "session_id": session_id, "queued": True}
+
+        if prompt_text.startswith("/"):
+            queue_run_event(run_q, {
+                "type":            "start",
+                "run_id":          run_id,
+                "prompt":          prompt_text,
+                "submitted_at_ms": submitted_at_ms,
+            }, priority=True)
+
+            def _run_slash_command() -> None:
+                try:
+                    session_context = create_session_context(session_id=session_id, persist_path=None)
+                    history = load_session(session_id)
+                    if get_session_conversation(session_id) is None:
+                        ensure_session_conversation(session_id)
+                    streamed_output = False
+                    deleted_current_session = False
+
+                    def _slash_output(text: str, level: str = "info") -> None:
+                        nonlocal streamed_output
+                        push_log_line(f"[slash] {text}")
+                        queue_run_event(
+                            run_q,
+                            {"type": "progress", "run_id": run_id, "text": text, "level": level},
+                        )
+                        streamed_output = True
+
+                    def _clear_history() -> None:
+                        history.clear()
+                        session_context.clear()
+                        clear_session_working_data(session_id)
+                        if kc_clear_session_history is None:
+                            raise RuntimeError("KoreChat history clearing is unavailable.")
+                        kc_clear_session_history(session_id)
+                        save_session(session_id, history, session_context, 0, 0)
+
+                    def _switch_session(new_session_id: str, name: str) -> None:
+                        if kc_set_session_name and name:
+                            kc_set_session_name(new_session_id, name)
+                        queue_run_event(
+                            run_q,
+                            {
+                                "type": "switch_session",
+                                "run_id": run_id,
+                                "session_id": new_session_id,
+                                "name": name,
+                            },
+                            priority=True,
+                        )
+
+                    def _rename_session(renamed_session_id: str, name: str) -> None:
+                        queue_run_event(
+                            run_q,
+                            {
+                                "type": "rename_session",
+                                "run_id": run_id,
+                                "session_id": renamed_session_id,
+                                "name": name,
+                            },
+                            priority=True,
+                        )
+
+                    def _delete_session(deleted_session_id: str) -> None:
+                        nonlocal deleted_current_session
+                        delete_session_state(deleted_session_id)
+                        deleted_current_session = deleted_current_session or deleted_session_id == session_id
+
+                    slash_response = process_slash_prompt(
+                        prompt_text,
+                        config=config,
+                        output=_slash_output,
+                        clear_history=_clear_history,
+                        session_context=session_context,
+                        session_id=session_id,
+                        switch_session=_switch_session,
+                        rename_session=_rename_session,
+                        delete_session_state=_delete_session,
+                    )
+                    response_event = {
+                        "type": "response",
+                        "run_id": run_id,
+                        "response": slash_response,
+                        "tokens": 0,
+                        "tps": "0",
+                        "elapsed_ms": int(time.time() * 1000) - submitted_at_ms,
+                    }
+                    if not streamed_output:
+                        queue_run_event(run_q, response_event, priority=True)
+                    if not deleted_current_session:
+                        threading.Thread(
+                            target=kc_save_turn,
+                            args=(session_id, prompt_text, slash_response),
+                            kwargs={
+                                "response_metadata": {
+                                    "telemetry": {
+                                        "context_tokens": 0,
+                                        "tokens_per_second": "0",
+                                        "elapsed_ms": response_event["elapsed_ms"],
+                                    },
+                                },
+                                "inbound_tags": ["slashcommand"],
+                                "outbound_tags": ["slashcommand_response"],
+                            },
+                            daemon=True,
+                        ).start()
+                except Exception as exc:
+                    queue_run_event(
+                        run_q,
+                        {"type": "error", "run_id": run_id, "message": str(exc)},
+                        priority=True,
+                    )
+                finally:
+                    finish_run_event_queue(run_id)
+
+            threading.Thread(target=_run_slash_command, daemon=True).start()
             return {"run_id": run_id, "session_id": session_id, "queued": True}
 
         # KoreChat is the one durable input boundary.  This compatibility endpoint
@@ -188,142 +281,6 @@ def register_session_routes(
                 finish_run_event_queue(run_id)
 
         threading.Thread(target=_observe_conversation_reply, daemon=True).start()
-        return {"run_id": run_id, "session_id": session_id, "queued": True}
-
-        def _run(_prompt=prompt_text) -> None:
-            run_config = _runtime_config_for_prompt(config, _prompt)
-            session_context = create_session_context(session_id=session_id, persist_path=None)
-            history = load_session(session_id)
-            conversation_entry = get_session_conversation(session_id)
-            if _prompt.startswith("/") and conversation_entry is None:
-                conversation_entry = ensure_session_conversation(session_id)
-
-            def _response_event(response: str, tokens: int, tps: str) -> dict:
-                return {
-                    "type":       "response",
-                    "run_id":     run_id,
-                    "response":   response,
-                    "tokens":     tokens,
-                    "tps":        tps,
-                    "elapsed_ms": int(time.time() * 1000) - submitted_at_ms,
-                }
-
-            def _response_metadata(event: dict) -> dict:
-                return {
-                    "telemetry": {
-                        "context_tokens":    int(event.get("tokens") or 0),
-                        "tokens_per_second": str(event.get("tps") or "0"),
-                        "elapsed_ms":        int(event.get("elapsed_ms") or 0),
-                    },
-                }
-
-            queue_run_event(run_q, {
-                "type":            "start",
-                "run_id":          run_id,
-                "prompt":          _prompt,
-                "submitted_at_ms": submitted_at_ms,
-            }, priority=True)
-            try:
-                if _prompt.startswith("/"):
-                    streamed_output = False
-
-                    def _slash_output(text: str, level: str = "info") -> None:
-                        nonlocal streamed_output
-                        push_log_line(f"[slash] {text}")
-
-                        queue_run_event(run_q, {"type": "progress", "run_id": run_id, "text": text, "level": level})
-                        streamed_output = True
-
-                    def _do_switch_session(new_session_id: str, name: str) -> None:
-                        if kc_set_session_name and name:
-                            kc_set_session_name(new_session_id, name)
-                        queue_run_event(run_q, {"type": "switch_session", "run_id": run_id, "session_id": new_session_id, "name": name}, priority=True)
-
-                    def _do_rename_session(new_session_id: str, name: str) -> None:
-                        queue_run_event(run_q, {"type": "rename_session", "run_id": run_id, "session_id": new_session_id, "name": name}, priority=True)
-
-                    slash_response = process_slash_prompt(
-                        _prompt,
-                        config               = run_config,
-                        output               = _slash_output,
-                        clear_history        = lambda: (history.clear(), session_context.clear(), clear_session_working_data(session_id), save_session(session_id, history, session_context, 0, 0)),
-                        session_context      = session_context,
-                        session_id           = session_id,
-                        switch_session       = _do_switch_session,
-                        rename_session       = _do_rename_session,
-                        delete_session_state = delete_session_state,
-                    )
-                    if not streamed_output:
-                        response_event = _response_event(slash_response, 0, "0")
-                        queue_run_event(run_q, response_event, priority=True)
-                    else:
-                        response_event = _response_event(slash_response, 0, "0")
-                    threading.Thread(
-                        target=kc_save_turn,
-                        args=(session_id, _prompt, slash_response),
-                        kwargs={
-                            "response_metadata": _response_metadata(response_event),
-                            "inbound_tags":     ["slashcommand"],
-                            "outbound_tags":    ["slashcommand_response"],
-                        },
-                        daemon=True,
-                    ).start()
-                else:
-                    log_path = create_log_file_path(log_dir=log_dir)
-                    set_latest_log_path(log_path)
-                    queue_run_event(run_q, {"type": "log_file", "run_id": run_id, "path": str(log_path)}, priority=True)
-                    with session_logger_cls(log_path) as run_logger:
-                        run_logger.log_section_file_only(f"API SESSION: {session_id}")
-                        response, p_tokens, _completion_tokens, _ok, tps = orchestrate_prompt(
-                            user_prompt=_prompt,
-                            config=run_config,
-                            logger=run_logger,
-                            conversation_history=history.as_list() or None,
-                            session_context=session_context,
-                            quiet=True,
-                            conversation_entry=conversation_entry,
-                            on_tool_round_complete=lambda: threading.Thread(
-                                target=flush_working_data_session, args=(session_id,), daemon=True
-                            ).start(),
-                            on_token=lambda text: queue_run_event(
-                                run_q,
-                                {"type": "token", "run_id": run_id, "text": text},
-                            ),
-                        )
-                        history.add(_prompt, response)
-                        # Queue the response immediately so the client is not blocked by
-                        # the post-turn compaction pass that may invoke the LLM.
-                        response_event = _response_event(response, p_tokens, f'{tps:.1f}' if tps > 0 else '0')
-                        queue_run_event(run_q, response_event, priority=True)
-                        # Persist the turn to KC asynchronously - response is already queued.
-                        _kc_token_est = estimate_next_turn_tokens(p_tokens, _completion_tokens)
-                        threading.Thread(
-                            target=kc_save_turn,
-                            args=(session_id, _prompt, response),
-                            kwargs={
-                                "token_estimate":   _kc_token_est,
-                                "response_metadata": _response_metadata(response_event),
-                            },
-                            daemon=True,
-                        ).start()
-                        save_session(session_id, history, session_context, p_tokens, get_active_num_ctx())
-            except Exception as exc:
-                queue_run_event(run_q, {"type": "error", "run_id": run_id, "message": str(exc)}, priority=True)
-            finally:
-                finish_run_event_queue(run_id)
-
-        task_queue.enqueue(
-            run_id,
-            "api_chat",
-            _run,
-            label            = prompt_text,
-            metadata         = {
-                "run_kind":    "chat",
-                "chain_id":    run_id,
-                "chain_stage": "parent",
-                "session_id":  session_id,
-            },
-        )
         return {"run_id": run_id, "session_id": session_id, "queued": True}
 
     @app.get("/api/sessions/{session_id}/history")

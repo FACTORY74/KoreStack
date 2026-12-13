@@ -93,6 +93,9 @@ from llm_client import get_ollama_ps_rows
 from llm_client import is_llm_running
 from llm_client import list_ollama_models
 from execution_queue import task_queue
+from persistent_tasks import TaskStore
+from api.routes_tasks import agent_step, register_task_routes
+from utils.workspace_utils import get_controldata_dir, get_user_data_dir
 from working_data import build_persisted_working_data_payload
 from working_data import hydrate_working_data
 from working_data import working_data_clear
@@ -108,7 +111,6 @@ from skills_catalog_builder import build_tool_definitions
 from skill_manager import skill_manager
 from utils.runtime_logger import SessionLogger
 from utils.runtime_logger import create_log_file_path
-from utils.suite_version import SUITE_VERSION
 from utils.suite_version import get_suite_version
 from utils.workspace_utils import get_logs_dir
 import sessions.korechat_client as _kc_client
@@ -135,8 +137,25 @@ _LOG_POLL_SECS = 1.0
 _LOG_TAIL_LINES = 200
 
 
-app = FastAPI(title="KoreAgent API", version=SUITE_VERSION)
-register_endpoint_manifest(app, service_key="koreagent", service_label="KoreAgent")
+def _agent_readiness() -> dict:
+    startup = get_startup_state_snapshot()
+    status = str(startup.get("service_status") or "starting")
+    if status not in {"ready", "degraded", "starting", "unready"}:
+        status = "unready"
+    return {
+        "status": status,
+        "message": startup.get("message", ""),
+        "dependencies": startup.get("dependencies") or {},
+    }
+
+
+app = FastAPI(title="KoreAgent API")
+register_endpoint_manifest(
+    app,
+    service_key="koreagent",
+    service_label="KoreAgent",
+    readiness_getter=_agent_readiness,
+)
 register_skill_manager_routes(app, manager=skill_manager)
 skill_manager.register_manifest(_WORKSPACE_ROOT / "KoreAgent" / "app" / "system_skills" / "skills_catalog.json")
 skill_manager.start_catalog_exporter()
@@ -295,6 +314,19 @@ _session_service = SessionService(
 )
 
 
+persistent_tasks = TaskStore(get_controldata_dir() / "koreagent", get_user_data_dir())
+register_task_routes(app, persistent_tasks, _WEB_DIR, queue=task_queue)
+
+
+def run_task_step(task):
+    return agent_step(
+        task, _session_service, _get_config(),
+        get_startup_state_snapshot()["dependencies"].get("llm", {}),
+        orchestrate_prompt, lambda: SessionLogger(create_log_file_path(log_dir=_LOG_DIR)),
+        review_call=call_llm_chat,
+    )
+
+
 _skills_routes = register_skills_routes(
     app,
     config_getter=_get_config,
@@ -357,17 +389,9 @@ register_session_routes(
     handle_stoprun_immediate=_session_service.handle_stoprun_immediate,
     load_session=_session_service.load_session,
     save_session=_session_service.save_session,
-    flush_working_data_session=_session_service.flush_working_data_to_session,
     create_session_context=_session_service.create_session_context,
     clear_session_working_data=working_data_clear,
     push_log_line=lambda line: push_log_line(line),
-    set_latest_log_path=_set_latest_log_path,
-    log_dir=_LOG_DIR,
-    create_log_file_path=create_log_file_path,
-    session_logger_cls=SessionLogger,
-    orchestrate_prompt=orchestrate_prompt,
-    get_active_num_ctx=get_active_num_ctx,
-    task_queue=task_queue,
     run_queues=get_run_event_queues(),
     run_queues_lock=get_run_queues_lock(),
     sse=lambda data: _sse(data),
@@ -381,6 +405,7 @@ register_session_routes(
         f"/conversations/{conversation_id}/messages?limit=1000", timeout=30
     ) or [],
     kc_set_session_name=_session_service.kc_set_session_name,
+    kc_clear_session_history=_session_service.kc_clear_session_history,
 )
 
 

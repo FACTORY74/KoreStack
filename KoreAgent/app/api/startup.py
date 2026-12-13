@@ -39,6 +39,7 @@ from pathlib import Path
 
 import llm_client as llm_client
 from api.app import app
+from api.app import persistent_tasks, run_task_step
 from api.app import push_log_line
 from api.state import get_startup_state_snapshot
 from api.state import set_latest_log_path
@@ -58,7 +59,7 @@ from utils.workspace_utils import get_logs_dir
 # ====================================================================================================
 _LOG_DIR              = get_logs_dir()
 _DEFAULT_PORT         = 8000
-_DEFAULT_HOST         = "0.0.0.0"
+_DEFAULT_HOST         = "127.0.0.1"
 _SERVICE_LOG          = logging.getLogger("koreagent.service")
 _LLM_HEALTH_INTERVAL_S  = 15.0
 
@@ -183,6 +184,14 @@ def run_api_mode(
         config         = config,
         shutdown_event = shutdown,
     )
+
+    persistent_tasks.start()
+    threading.Thread(
+        target = persistent_tasks.monitor,
+        args   = (task_queue, run_task_step, shutdown),
+        daemon = True,
+        name   = "persistent-tasks",
+    ).start()
 
     start_koreconv_loop(
         config               = config,

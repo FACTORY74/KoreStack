@@ -1,15 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://schemas.korestack.local/korecomms/email.received/1.0.0",
+  "$id": "https://schemas.korestack.local/korecomms/email.received",
   "title": "KoreComms email.received event",
   "type": "object",
-  "required": ["event_type", "schema_version", "source", "message"],
+  "required": ["event_type", "source", "message"],
   "properties": {
     "event_type": {
       "const": "email.received"
-    },
-    "schema_version": {
-      "const": "1.0.0"
     },
     "source": {
       "type": "object",

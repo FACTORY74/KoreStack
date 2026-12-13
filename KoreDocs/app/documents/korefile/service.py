@@ -119,6 +119,7 @@ _LEGACY_DB_PATH: Path | None = None
 _NATIVE_EXTENSIONS = frozenset({'.koredoc', '.koresheet', '.korediag'})
 _TEXT_EXTENSIONS = frozenset({
     '.csv',
+    '.html',
     '.json',
     '.log',
     '.md',

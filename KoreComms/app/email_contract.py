@@ -46,7 +46,6 @@ def build_email_received_event(
 ) -> dict[str, Any]:
     event = {
         "event_type": "email.received",
-        "schema_version": "1.0.0",
         "source": {
             "service": "KoreComms",
             "connection_id": connection_id,
@@ -79,7 +78,6 @@ def build_email_send_command(
         message["thread_id"] = thread_id
     command = {
         "event_type": "email.send",
-        "schema_version": "1.0.0",
         "message": message,
     }
     _validate(_EMAIL_SEND_VALIDATOR, "email.send", command)

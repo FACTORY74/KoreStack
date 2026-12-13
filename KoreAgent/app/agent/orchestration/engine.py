@@ -166,6 +166,18 @@ def _should_activate_python_for_tabular_task(user_prompt: str) -> bool:
     return bool(has_tabular_data and requests_transformation)
 
 
+def _requested_koredata_tools(user_prompt: str) -> list[str]:
+    if re.search(r"\bsaved[\s-]*search(?:es)?\b", user_prompt, re.IGNORECASE):
+        return ["koredata_savedsearch_run", "koredata_savedsearch_list"]
+    if not re.search(r"\bkoredata\b", user_prompt, re.IGNORECASE):
+        return []
+
+    requested_tools = ["koredata_search"]
+    if re.search(r"\b(?:last|past|previous)\s+\d+\s+(?:hours?|days?)\b", user_prompt, re.IGNORECASE):
+        requested_tools.append("koredata_search_recent")
+    return requested_tools
+
+
 class ConversationHistory:
     """Unbounded or capped store of user / assistant turn pairs.
 
@@ -532,16 +544,14 @@ def orchestrate_prompt(
                 session_id         = active_session_id,
                 conversation_entry = conversation_entry,
             )
-        if re.search(r"\bkoredata\b", user_prompt, flags=re.IGNORECASE):
-            requested_tools = ["koredata_search"]
-            if re.search(r"\b(?:last|past|previous)\s+\d+\s+(?:hours?|days?)\b", user_prompt, flags=re.IGNORECASE):
-                requested_tools.append("koredata_search_recent")
+        requested_tools = _requested_koredata_tools(user_prompt)
+        if requested_tools:
             promote_selected_tools(
                 requested_tools,
                 session_id         = active_session_id,
                 conversation_entry = conversation_entry,
             )
-            _log_file_only(f"[tool routing] Activated {', '.join(requested_tools)} for an explicit KoreData request.")
+            _log_file_only(f"[tool routing] Activated {', '.join(requested_tools)} for the KoreData request.")
         if re.search(
             r"\b(?:count|how\s+many(?:\s+times)?)\b.*\b(?:letter|character|substring|occurrences?)\b",
             user_prompt,

@@ -23,6 +23,12 @@ Checked-in configuration for the suite. Services read it through `KoreCommon`; n
 | 29608 | koregraph | | |
 | 29609 | korecomms | | |
 
+`network.host` defaults to `127.0.0.1`. KoreAgent uses it as its bind address,
+keeping its privileged UI and API on loopback by default. Change it only when
+you intentionally want KoreAgent reachable on another interface; `0.0.0.0`
+binds all interfaces. When starting KoreAgent directly, `--agenthost` overrides
+the loopback default.
+
 ## Data root
 
-`paths.dataroot` holds `datacontrol/` (service state, test cases) and `datauser/` (user files). Override with `KORE_SUITE_DATAROOT` or `KORE_SUITE_DATACONTROL`.
+`paths.dataroot` holds `datacontrol/` (service state, test cases) and `datauser/` (user files). Override with `KORE_SUITE_DATAROOT` or `KORE_SUITE_DATACONTROL`. Set `paths.backupdir` to an absolute external directory for manual datacontrol snapshots, or use `KORE_SUITE_BACKUP`. User files under `datauser/` are not included in those snapshots.

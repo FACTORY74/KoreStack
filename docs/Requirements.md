@@ -64,6 +64,7 @@ operator boundary by default.
 Every service shall publish a compatible health/readiness signal and a documented API
 contract. Callers shall receive structured errors that distinguish invalid input,
 unavailable dependencies, authorization failures, conflicts, and internal errors.
+See [Service API Contracts](ServiceContracts.md) for the suite-wide contract rules.
 
 Mutating operations shall have documented idempotency, timeout, retry, and failure
 semantics. APIs used between services shall have stable schemas and compatibility
@@ -72,8 +73,10 @@ rules.
 ### R6: Durable, inspectable user state
 
 User-owned content and service-owned operational state shall be separated. The system
-shall document backup, restore, retention, migration, and deletion behavior for both.
-Destructive actions shall be explicit and auditable.
+shall provide tested backup and restore for service-owned state. User-owned
+`datauser` content remains under a documented external operator backup process.
+Retention, migration, and deletion behavior shall be explicit for both. Destructive
+actions shall be explicit and auditable.
 
 ### R7: Operable and observable services
 

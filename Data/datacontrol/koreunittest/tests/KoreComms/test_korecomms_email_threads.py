@@ -129,6 +129,7 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         event = ClassicEmailInterface(7, "Support", {})._message_data("imap:7:1", raw)
         message = event["message"]
 
+        self.assertNotIn("schema_version", event)
         self.assertEqual(event["source"]["connection_name"], "Support")
         self.assertEqual(message["from"], "Sender <sender@example.com>")
         self.assertEqual(message["to"], ["recipient@example.com"])
@@ -144,6 +145,7 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
             content_type="text/plain",
         )
         self.assertEqual(command["event_type"], "email.send")
+        self.assertNotIn("schema_version", command)
 
         with self.assertRaises(EmailSchemaError):
             build_email_send_command(

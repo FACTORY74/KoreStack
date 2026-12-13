@@ -6,7 +6,7 @@
   <title>KoreStack</title>
   <link rel="icon" type="image/svg+xml" href="/ui-elements/assets/icons/dazzle-line/layer-group-svgrepo-com.svg" />
   <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d" />
-  <link rel="stylesheet" href="/static/korefile/style.css?v=20261106g" />
+  <link rel="stylesheet" href="/static/korefile/style.css?v=20261213b" />
   <script src="/suite-config.js"></script>
 </head>
 <body class="kcui-shell-bg">
@@ -41,6 +41,7 @@
       <div id="kf-breadcrumb"></div>
 
       <div id="kf-toolbar">
+        <button class="kf-tb-btn" id="btn-all-files" type="button" aria-pressed="false" title="List all supported files in datauser">All files</button>
         <button class="kf-tb-btn" id="btn-new-file" type="button">New file</button>
         <button class="kf-tb-btn" id="btn-import-fs" type="button" title="Import documents from flat file storage">Import files</button>
         <div class="kf-tb-sep"></div>
@@ -89,6 +90,6 @@
     import { initDialogHost } from '/ui-elements/assets/js/chrome.js';
     initDialogHost();
   </script>
-  <script type="module" src="/static/korefile/js/main.js?v=20261111a"></script>
+  <script type="module" src="/static/korefile/js/main.js?v=20261213c"></script>
 </body>
 </html>

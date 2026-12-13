@@ -29,11 +29,11 @@ service card. Disabled or unselected services do not receive dashboard cards.
 
 ## Health contract
 
-A service is running when its `/status` returns success. Each service spec declares its own health URL, and the dashboard uses that URL rather than deriving one. A URL alias never replaces a real service entry in the suite URL map.
+Services expose `/health/live` for process liveness and `/health/ready` for readiness. Readiness reports `ready`, `degraded`, `starting`, or `unready`; `starting` and `unready` return HTTP 503, while a degraded service remains reachable and reports its dependency details. The supervisor consumes this readiness endpoint and keeps plain reachability distinct from readiness when a legacy or unknown response is encountered. Each service spec declares its health URL, and the dashboard uses that URL rather than deriving one.
 
 ## Configuration
 
-Ports, hosts, and enablement come from `config/korestack_config.json` (`services.<name>`), resolved through `KoreCommon/suite_paths.py`.
+Ports, hosts, and enablement come from `config/korestack_config.json` (`services.<name>`), resolved through `KoreCommon/suite_paths.py`. KoreAgent binds to the configured `network.host`, which defaults to `127.0.0.1`. Change it only when intentionally exposing the suite on another interface; `0.0.0.0` listens on all interfaces. When running KoreAgent directly, use `--agenthost` to select its bind address.
 
 ## Troubleshooting
 

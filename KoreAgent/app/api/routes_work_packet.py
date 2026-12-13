@@ -30,6 +30,15 @@ class WorkPacketRequest(BaseModel):
     json_text: str
 
 
+class WorkPacketResponse(BaseModel):
+    response: str
+    model: str
+    finish_reason: str
+    prompt_tokens: int
+    completion_tokens: int
+    tokens_per_second: float
+
+
 # ====================================================================================================
 # MARK: ROUTE REGISTRATION (PUBLIC)
 # ====================================================================================================
@@ -50,7 +59,7 @@ def register_work_packet_routes(
     and System One models are always used; callers cannot select another model.
     """
 
-    @app.post("/api/work-packet")
+    @app.post("/api/work-packet", response_model=WorkPacketResponse)
     def submit_work_packet(body: WorkPacketRequest) -> dict:
         packet_text = body.json_text.strip()
         if not packet_text:

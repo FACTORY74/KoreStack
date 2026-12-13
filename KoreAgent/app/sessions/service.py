@@ -458,6 +458,16 @@ class SessionService:
             if exc.status_code != 404:
                 raise
 
+    def kc_clear_session_history(self, session_id: str) -> None:
+        conv = self.kc_get_conversation_for_session(session_id)
+        if conv is None:
+            return
+        try:
+            self.kc_delete(f"/conversations/{conv['id']}/history")
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+
     def kc_get(self, path: str, *, timeout: float | None = None) -> dict | list | None:
         base = self._kc_client.get_base_url()
         if not base:

@@ -306,7 +306,14 @@ def parse_main_args() -> argparse.Namespace:
         type=int,
         default=8000,
         metavar="PORT",
-        help="Port for the web UI server (default 8000). Always binds to 0.0.0.0.",
+        help="Port for the web UI server (default 8000).",
+    )
+    parser.add_argument(
+        "--agenthost",
+        type=str,
+        default=os.environ.get("KOREAGENT_HOST") or "127.0.0.1",
+        metavar="HOST",
+        help="Interface address for the web UI (loopback by default).",
     )
     parser.add_argument(
         "--llmhost",
@@ -503,7 +510,7 @@ def _run(args, logger, log_path) -> None:
         config             = config,
         logger             = logger,
         log_path           = log_path,
-        host               = "0.0.0.0",
+        host               = args.agenthost,
         port               = args.agentport,
         background_startup = _background_startup,
     )

@@ -67,7 +67,7 @@ def llm(prompt, model="", timeout=60):
     return llm_result(prompt, model=model, timeout=timeout)["response"]
 
 def decide(question, state=None, model="", timeout=60):
-    payload = {"route": "system_one", "state": inputs if state is None else state, "questions": {"verdict": {"type": "noul", "instructions": str(question)}}}
+    payload = {"route": "system_one", "state": {} if state is None else state, "questions": {"verdict": {"type": "noul", "instructions": str(question)}}}
     if str(model).strip():
         payload["model"] = str(model).strip()
     result = api_post("koreagent", "/api/work-packet", {"json_text": json.dumps(payload)}, timeout=min(max(float(timeout), 1), 180))

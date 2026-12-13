@@ -6,13 +6,22 @@ KoreStack is a local-first AI workspace built from cooperating Python services: 
 
 ## Quick start
 
-Requirements: Python 3.11+, a writable data root, and an Ollama host (or other configured LLM endpoint).
+Requirements: Python 3.15 or newer, a writable data root, and an Ollama host (or other configured LLM endpoint). Windows, macOS, and Linux are supported. CI tests Python 3.15 and the latest stable Python 3 release on all three platforms.
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.txt
 python .\main.py
+```
+
+On macOS or Linux, create and activate the environment with:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --require-hashes -r requirements.txt
+python main.py
 ```
 
 Then open the landing page at `http://127.0.0.1:29600/`. It lists every service with its health, and links to each subsystem UI.
@@ -98,6 +107,10 @@ Browser pages share the `KoreUI/UIElements` shell and top bar, which links all s
 | `<dataroot>/datauser/` | User content: documents, sheets, diagrams, files that networks and agents read and write |
 
 `<dataroot>` is `paths.dataroot` in `config/korestack_config.json`, overridden by `KORE_SUITE_DATAROOT`. The repo `Data/` folder is a reference layout only.
+
+KoreStack's manual backup utility snapshots only `datacontrol`; user-owned
+`datauser` content must be backed up externally. See
+[Backup and Recovery](docs/BackupRecovery.md) for setup and tested restore steps.
 
 ## Troubleshooting
 

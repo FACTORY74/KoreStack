@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Optional
 
 from KoreCommon.compress import compress as _compress, decompress as _decompress
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 from app.config import cfg
 from dbutil import fts_build_query, compute_word_count as _compute_word_count
 
@@ -241,7 +242,7 @@ def db_connection(catalog: Optional[str] = None, create: bool = False):
             raise
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
+def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS books (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -312,6 +313,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 SELECT id, COALESCE(title,''), COALESCE(author,''), ''
                 FROM books WHERE body IS NULL
             """)
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    apply_sqlite_migrations(
+        conn,
+        (SQLiteMigration(1, "adopt current library catalog schema", _migrate_legacy_schema),),
+        database_label="KoreLibrary catalog",
+    )
+
 
 def init_db() -> None:
     initialized: set[str] = set()

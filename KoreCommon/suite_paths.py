@@ -20,6 +20,7 @@ from __future__ import annotations
 # - get_suite_dataroot_dir: Returns suite dataroot dir for this module.
 # - get_suite_datacontrol_dir: Returns suite datacontrol dir for this module.
 # - get_suite_datauser_dir: Returns suite datauser dir for this module.
+# - get_suite_backup_dir: Returns suite backup dir for this module.
 # - get_koredata_dir: Returns koredata dir for this module.
 # - get_required_local_datacontrol_dir: Returns required local datacontrol dir for this module.
 # - load_config: Loads config for this module.
@@ -121,6 +122,19 @@ def get_suite_datauser_dir() -> Path:
     if env_path:
         return Path(env_path).resolve()
     return (get_suite_dataroot_dir() / "datauser").resolve()
+
+
+def get_suite_backup_dir() -> Path:
+    env_path = os.environ.get("KORE_SUITE_BACKUP", "").strip()
+    if env_path:
+        return Path(env_path).resolve()
+    configured = _resolve_configured_root("backupdir")
+    if configured is None:
+        raise RuntimeError(
+            "Set paths.backupdir in config/korestack_config.json or KORE_SUITE_BACKUP "
+            "to an external backup directory."
+        )
+    return configured
 
 
 def get_koredata_dir() -> Path:

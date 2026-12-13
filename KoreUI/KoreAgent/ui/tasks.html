@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Persistent tasks | KoreAgent</title>
+    <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
+    <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
+    <link rel="stylesheet" href="/static/tasks.css">
+    <script src="/suite-config.js"></script>
+</head>
+<body class="kcui-shell-bg">
+    <div id="topbar"></div>
+    <header class="kcui-appbar">
+        <a class="kcui-btn kcui-btn-sm kcui-btn-quiet" href="/">← Agent</a>
+        <a href="/tasks">Persistent tasks</a>
+        <span id="live" role="status">Connecting</span>
+    </header>
+    <main id="workspace">
+        <div id="error" role="alert"></div>
+        <div id="overview" class="columns" hidden>
+            <section class="kcui-panel">
+                <h1>All tasks <small id="count"></small></h1>
+                <div id="list"></div>
+            </section>
+            <section class="kcui-panel">
+                <h2>New task</h2>
+                <form id="create">
+                    <label>Objective<textarea class="kcui-input" name="objective" required maxlength="5000" rows="4" placeholder="What should KoreAgent do?"></textarea></label>
+                    <label>Completion criteria<textarea class="kcui-input" name="criteria" required maxlength="2000" rows="3" placeholder="How should it verify success?"></textarea></label>
+                    <div class="limits">
+                        <label>Wait (sec)<input class="kcui-input" name="interval" type="number" min="1" max="86400" value="5" required></label>
+                        <label>Max cycles<input class="kcui-input" name="max_cycles" type="number" min="1" max="500" value="500" required></label>
+                        <label>Time (min)<input class="kcui-input" name="minutes" type="number" min="1" max="10080" value="1440" required></label>
+                        <label>Token budget<input class="kcui-input" name="max_total_tokens" type="number" min="10000" max="100000000" step="10000" value="2000000" required></label>
+                    </div>
+                    <p>Organizes the task, tests up to three approaches in separate conversations, compares their evidence, then continues until a separate no-tools review accepts completion or the task reaches its limits. Exploration runs sequentially with up to eight tool rounds per approach; normal work sessions allow up to 25. The initial objective, criteria and limits are saved so an ended task can be re-tried from its original setup. Token use is based on model-reported prompt and completion tokens and may exceed the budget during the final work session. State resumes after restart; time includes waits and downtime.</p>
+                    <button class="kcui-btn kcui-btn-primary">Start task</button>
+                </form>
+                <hr>
+                <h2>Test persistence</h2>
+                <p>Create ten files 30 seconds apart, then verify a summary. Restart KoreStack after file 03 to test recovery. No model required.</p>
+                <button class="kcui-btn" id="demo">Start ten-file test</button>
+            </section>
+        </div>
+        <div id="detail" class="columns" hidden>
+            <section class="kcui-panel">
+                <div id="inspection"></div>
+                <div id="organization"></div>
+                <div id="plan"></div>
+                <div id="attempts"></div>
+                <label id="notes" hidden>Instructions for resuming or the next run<textarea id="note" class="kcui-input" rows="3" maxlength="2000" placeholder="For timed-out work, summarize the log and side-effect review before resuming."></textarea></label>
+                <div id="controls"></div>
+            </section>
+            <section class="kcui-panel">
+                <h2>Activity history</h2>
+                <div id="history"></div>
+            </section>
+        </div>
+    </main>
+    <script type="module">
+        import { initTopbar } from "/ui-elements/assets/js/chrome.js";
+        initTopbar({ currentService: "koreagent", urls: window.__koreSuiteUrls || {} });
+    </script>
+    <script type="module" src="/static/tasks.js"></script>
+</body>
+</html>

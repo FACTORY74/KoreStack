@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations, execute_sql_script
+
 from .common import _conn
 
 
@@ -84,119 +86,120 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_convs_external_id ON conversations(externa
 """
 
 
+def _migrate_legacy_schema(connection) -> None:
+    cols = {row[1] for row in connection.execute("PRAGMA table_info(conversations)")}
+    if cols and "external_id" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN external_id TEXT")
+    if cols and "input_history" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN input_history TEXT NOT NULL DEFAULT '[]'")
+    if cols and "datasets" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN datasets TEXT NOT NULL DEFAULT '{}'")
+        rows = connection.execute("SELECT id, scratchpad FROM conversations").fetchall()
+        for row in rows:
+            raw_scratchpad = str(row["scratchpad"] or "{}")
+            try:
+                scratchpad_payload = json.loads(raw_scratchpad)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(scratchpad_payload, dict):
+                continue
+            datasets_payload = scratchpad_payload.pop("__datasets", None)
+            if not isinstance(datasets_payload, dict):
+                continue
+            connection.execute(
+                "UPDATE conversations SET scratchpad = ?, datasets = ? WHERE id = ?",
+                (json.dumps(scratchpad_payload), json.dumps(datasets_payload), row["id"]),
+            )
+    if cols and "working_data" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN working_data TEXT NOT NULL DEFAULT '{}'")
+        rows = connection.execute("SELECT id, scratchpad, datasets FROM conversations").fetchall()
+        for row in rows:
+            try:
+                values = json.loads(str(row["scratchpad"] or "{}"))
+                collections = json.loads(str(row["datasets"] or "{}"))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(values, dict):
+                values = {}
+            if not isinstance(collections, dict):
+                collections = {}
+            connection.execute(
+                "UPDATE conversations SET working_data = ? WHERE id = ?",
+                (json.dumps({"values": values, "collections": collections}), row["id"]),
+            )
+    if cols and "workflow" in cols:
+        connection.execute("ALTER TABLE conversations DROP COLUMN workflow")
+    message_cols = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+    canonical_message_cols = {"id", "conversation_id", "content", "metadata"}
+    if message_cols and message_cols != canonical_message_cols:
+        legacy_rows = connection.execute("SELECT * FROM messages ORDER BY id ASC").fetchall()
+        connection.execute("DROP INDEX IF EXISTS idx_messages_summarised")
+        connection.execute("ALTER TABLE messages RENAME TO messages_legacy")
+        connection.execute(
+            """
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                content TEXT NOT NULL,
+                metadata TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
+        for row in legacy_rows:
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                metadata = {}
+            metadata = metadata if isinstance(metadata, dict) else {}
+            metadata.update({
+                "direction": row["direction"],
+                "sender_display": row["sender_display"],
+                "status": row["status"],
+                "delivery_eligible": bool(row["delivery_eligible"]),
+                "tags": json.loads(row["tags"] or "[]"),
+                "created_at": row["created_at"],
+            })
+            connection.execute(
+                "INSERT INTO messages (id, conversation_id, content, metadata) VALUES (?,?,?,?)",
+                (row["id"], row["conversation_id"], row["content"], json.dumps(metadata)),
+            )
+        connection.execute("DROP TABLE messages_legacy")
+    if cols and "tools_active" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN tools_active TEXT NOT NULL DEFAULT '[]'")
+    if cols and "file_cwd" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN file_cwd TEXT NOT NULL DEFAULT ''")
+    if cols and "protected" not in cols:
+        connection.execute("ALTER TABLE conversations ADD COLUMN protected INTEGER NOT NULL DEFAULT 0")
+        if "has_explicit_name" in cols:
+            connection.execute("UPDATE conversations SET protected = coalesce(has_explicit_name, 0)")
+        connection.execute(
+            """
+            UPDATE conversations
+            SET protected = CASE
+                WHEN lower(trim(coalesce(subject, ''))) IN ('', 'new conversation') THEN 0
+                WHEN lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
+                     AND lower(coalesce(external_id, '')) LIKE 'webchat_%' THEN 0
+                ELSE 1
+            END
+            """
+        )
+    elif cols:
+        connection.execute(
+            """
+            UPDATE conversations
+            SET protected = 0
+            WHERE lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
+              AND lower(coalesce(external_id, '')) LIKE 'webchat_%'
+            """
+        )
+    execute_sql_script(connection, _SCHEMA)
+
+
 def init_db() -> None:
     with _conn() as connection:
-        # WAL is a database-wide setting. Configure it during startup, not on every
-        # short-lived request connection, so health probes remain lightweight.
         connection.execute("PRAGMA journal_mode=WAL")
-        cols = {row[1] for row in connection.execute("PRAGMA table_info(conversations)")}
-        if cols and "external_id" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN external_id TEXT")
-        if cols and "input_history" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN input_history TEXT NOT NULL DEFAULT '[]'")
-        if cols and "datasets" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN datasets TEXT NOT NULL DEFAULT '{}'")
-            rows = connection.execute("SELECT id, scratchpad FROM conversations").fetchall()
-            for row in rows:
-                raw_scratchpad = str(row["scratchpad"] or "{}")
-                try:
-                    scratchpad_payload = json.loads(raw_scratchpad)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(scratchpad_payload, dict):
-                    continue
-                datasets_payload = scratchpad_payload.pop("__datasets", None)
-                if not isinstance(datasets_payload, dict):
-                    continue
-                # Migrate the old embedded datasets payload into the dedicated column
-                # once, while leaving unrelated scratchpad keys intact.
-                connection.execute(
-                    "UPDATE conversations SET scratchpad = ?, datasets = ? WHERE id = ?",
-                    (json.dumps(scratchpad_payload), json.dumps(datasets_payload), row["id"]),
-                )
-        if cols and "working_data" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN working_data TEXT NOT NULL DEFAULT '{}'")
-            rows = connection.execute("SELECT id, scratchpad, datasets FROM conversations").fetchall()
-            for row in rows:
-                try:
-                    values = json.loads(str(row["scratchpad"] or "{}"))
-                    collections = json.loads(str(row["datasets"] or "{}"))
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(values, dict):
-                    values = {}
-                if not isinstance(collections, dict):
-                    collections = {}
-                connection.execute(
-                    "UPDATE conversations SET working_data = ? WHERE id = ?",
-                    (json.dumps({"values": values, "collections": collections}), row["id"]),
-                )
-        if cols and "workflow" in cols:
-            connection.execute("ALTER TABLE conversations DROP COLUMN workflow")
-        message_cols = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
-        canonical_message_cols = {"id", "conversation_id", "content", "metadata"}
-        if message_cols and message_cols != canonical_message_cols:
-            # Message lifecycle fields now live together in metadata. Rebuild rather
-            # than relying on SQLite's limited DROP COLUMN support, preserving ids
-            # and all existing message information in the process.
-            legacy_rows = connection.execute("SELECT * FROM messages ORDER BY id ASC").fetchall()
-            connection.execute("DROP INDEX IF EXISTS idx_messages_summarised")
-            connection.execute("ALTER TABLE messages RENAME TO messages_legacy")
-            connection.execute(
-                """
-                CREATE TABLE messages (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                    content TEXT NOT NULL,
-                    metadata TEXT NOT NULL DEFAULT '{}'
-                )
-                """
-            )
-            for row in legacy_rows:
-                try:
-                    metadata = json.loads(row["metadata"] or "{}")
-                except (TypeError, json.JSONDecodeError):
-                    metadata = {}
-                metadata = metadata if isinstance(metadata, dict) else {}
-                metadata.update({
-                    "direction": row["direction"],
-                    "sender_display": row["sender_display"],
-                    "status": row["status"],
-                    "delivery_eligible": bool(row["delivery_eligible"]),
-                    "tags": json.loads(row["tags"] or "[]"),
-                    "created_at": row["created_at"],
-                })
-                connection.execute(
-                    "INSERT INTO messages (id, conversation_id, content, metadata) VALUES (?,?,?,?)",
-                    (row["id"], row["conversation_id"], row["content"], json.dumps(metadata)),
-                )
-            connection.execute("DROP TABLE messages_legacy")
-        if cols and "tools_active" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN tools_active TEXT NOT NULL DEFAULT '[]'")
-        if cols and "file_cwd" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN file_cwd TEXT NOT NULL DEFAULT ''")
-        if cols and "protected" not in cols:
-            connection.execute("ALTER TABLE conversations ADD COLUMN protected INTEGER NOT NULL DEFAULT 0")
-            if "has_explicit_name" in cols:
-                connection.execute("UPDATE conversations SET protected = coalesce(has_explicit_name, 0)")
-            connection.execute(
-                """
-                UPDATE conversations
-                SET protected = CASE
-                    WHEN lower(trim(coalesce(subject, ''))) IN ('', 'new conversation') THEN 0
-                    WHEN lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
-                         AND lower(coalesce(external_id, '')) LIKE 'webchat_%' THEN 0
-                    ELSE 1
-                END
-                """
-            )
-        elif cols:
-            connection.execute(
-                """
-                UPDATE conversations
-                SET protected = 0
-                WHERE lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
-                  AND lower(coalesce(external_id, '')) LIKE 'webchat_%'
-                """
-            )
-        connection.executescript(_SCHEMA)
+        apply_sqlite_migrations(
+            connection,
+            (SQLiteMigration(1, "adopt current conversations and messages schema", _migrate_legacy_schema),),
+            database_label="KoreChat",
+        )

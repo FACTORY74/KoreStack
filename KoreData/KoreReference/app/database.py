@@ -45,6 +45,7 @@
 import json
 import re
 import sqlite3
+from contextlib import nullcontext
 from contextlib import contextmanager
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -52,6 +53,7 @@ from pathlib import Path
 from typing import Optional
 
 from KoreCommon.compress import compress as _compress, decompress as _decompress
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 from app.importers.shared import TABLE_OPEN, TABLE_CLOSE, table_to_fts_text
 from app.config import cfg
 from dbutil import fts_build_query
@@ -108,9 +110,8 @@ def db_connection():
 # Schema
 # ---------------------------------------------------------------------------
 
-def init_db() -> None:
-    with db_connection() as conn:
-        conn.execute("PRAGMA journal_mode = WAL")
+def _migrate_legacy_schema(migration_connection: sqlite3.Connection) -> None:
+    with nullcontext(migration_connection) as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS articles (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -191,6 +192,16 @@ def init_db() -> None:
             conn.execute("DROP TABLE article_categories")
         if "categories" in _tables:
             conn.execute("DROP TABLE categories")
+
+
+def init_db() -> None:
+    with db_connection() as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        apply_sqlite_migrations(
+            conn,
+            (SQLiteMigration(1, "adopt current reference schema", _migrate_legacy_schema),),
+            database_label=str(get_db_path()),
+        )
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

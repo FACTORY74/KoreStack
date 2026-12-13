@@ -32,7 +32,10 @@ _W = 80
 def _listening_pids_on_port(port: int) -> list[int]:
     try:
         output = subprocess.check_output(["netstat", "-ano"], text=True, encoding="utf-8", errors="ignore")
-    except Exception:
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.getLogger("koredatagateway.service").warning(
+            "Could not inspect listeners on port %s: %s", port, exc
+        )
         return []
     pids: list[int] = []
     needle = f":{port}"
@@ -60,13 +63,16 @@ def _listening_pids_on_port(port: int) -> list[int]:
 def _terminate_pid(pid: int, label: str) -> None:
     if pid <= 0 or pid == os.getpid():
         return
-    print(f"  [stale] Clearing {label} listener  (pid {pid})")
+    print(f"  [stale] Attempting to clear {label} listener  (pid {pid})")
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True)
         else:
             os.kill(pid, signal.SIGTERM)
-    except Exception:
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.getLogger("koredatagateway.service").warning(
+            "Could not clear %s listener PID %s: %s", label, pid, exc
+        )
         return
 
 

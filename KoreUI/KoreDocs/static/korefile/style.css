@@ -148,6 +148,7 @@ html, body {
 }
 .kf-tb-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-2); }
 .kf-tb-btn:active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.kf-tb-btn[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
 .kf-tb-btn :is(svg, .kcui-icon) {
   width: 1em;
   height: 1em;
@@ -240,6 +241,8 @@ html, body {
 .col-words  { width: 80px; text-align: right; }
 .col-modified { width: 140px; }
 .col-actions  { width: 184px; text-align: right; padding-right: 8px !important; }
+.kf-file-name { display: block; overflow: hidden; text-overflow: ellipsis; }
+.kf-file-location { display: block; color: var(--text-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
 
 .file-icon {
   color: var(--accent-2);
@@ -265,6 +268,8 @@ html, body {
 
 .row-actions {
   display: flex;
+  min-height: 26px;
+  align-items: center;
   gap: 4px;
   justify-content: flex-end;
   opacity: 0;

@@ -266,6 +266,18 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_email_forwarding(conn: sqlite3.Connection) -> None:
+    conn.execute("DROP INDEX IF EXISTS idx_convs_thread_unique")
+    conn.execute("CREATE UNIQUE INDEX idx_convs_thread_unique ON conversations(interface_id, external_thread_id)")
+    conn.execute("""CREATE TABLE pending_email (
+        id INTEGER PRIMARY KEY, interface_id INTEGER NOT NULL REFERENCES interfaces(id) ON DELETE CASCADE,
+        external_id TEXT NOT NULL UNIQUE, event_json TEXT NOT NULL
+    )""")
+    conn.execute("ALTER TABLE external_messages ADD COLUMN kc_message_id INTEGER")
+    conn.execute("ALTER TABLE external_messages ADD COLUMN email_json TEXT")
+    conn.execute("CREATE INDEX idx_ext_kc_message ON external_messages(conversation_id, kc_message_id)")
+
+
 def init_db() -> None:
     """Create tables, run migrations, and seed the permanent Manual interface."""
     global _SCHEMA_READY
@@ -280,7 +292,8 @@ def init_db() -> None:
             conn.execute("PRAGMA journal_mode=WAL")
             apply_sqlite_migrations(
                 conn,
-                (SQLiteMigration(1, "adopt current KoreComms schema", _ensure_schema),),
+                (SQLiteMigration(1, "adopt current KoreComms schema", _ensure_schema),
+                 SQLiteMigration(2, "recover email forwarding", _migrate_email_forwarding)),
                 database_label=str(get_db_path()),
             )
             _SCHEMA_READY = True
@@ -398,8 +411,8 @@ def conversation_create(
         except sqlite3.IntegrityError:
             if external_thread_id:
                 row = conn.execute(
-                    "SELECT id FROM conversations WHERE external_thread_id=? LIMIT 1",
-                    (external_thread_id,),
+                    "SELECT id FROM conversations WHERE interface_id=? AND external_thread_id=? LIMIT 1",
+                    (interface_id, external_thread_id),
                 ).fetchone()
                 if row is not None:
                     return int(row["id"])
@@ -433,13 +446,13 @@ def conversation_set_name(conv_id: int, chat_name: str) -> None:
         )
 
 
-def conversation_get_by_external_thread(external_thread_id: str) -> dict | None:
+def conversation_get_by_external_thread(external_thread_id: str, interface_id: int | None = None) -> dict | None:
     with get_db() as conn:
         row = conn.execute(
             "SELECT c.*, i.name AS interface_name, i.type AS interface_type "
             "FROM conversations c JOIN interfaces i ON i.id = c.interface_id "
-            "WHERE c.external_thread_id=? LIMIT 1",
-            (external_thread_id,),
+            "WHERE c.external_thread_id=? AND (? IS NULL OR c.interface_id=?) LIMIT 1",
+            (external_thread_id, interface_id, interface_id),
         ).fetchone()
     return _row_to_dict(row)
 
@@ -453,6 +466,16 @@ def conversation_find_email_reply(
     """Find an email conversation by reply references or its normalised subject and sender."""
     subject_key = normalise_email_subject(subject)
     sender_key = _normalise_email_address(sender)
+    with get_db() as conn:
+        for reference in reversed(reply_references or []):
+            match = conn.execute(
+                "SELECT c.* FROM conversations c LEFT JOIN external_messages em ON em.conversation_id=c.id "
+                "WHERE c.interface_id=? AND (c.external_thread_id=? OR "
+                "json_extract(em.email_json, '$.headers.message_id')=?) LIMIT 1",
+                (interface_id, reference, reference),
+            ).fetchone()
+            if match:
+                return dict(match)
     if not subject_key or not sender_key:
         return None
 
@@ -539,19 +562,53 @@ def external_message_exists(external_message_id: str) -> bool:
     return row is not None
 
 
+def queue_email(interface_id: int, events: list[dict]) -> None:
+    with get_db() as conn:
+        for event in events:
+            external_id = event["message"]["external_message_id"]
+            conn.execute(
+                "INSERT INTO pending_email(interface_id, external_id, event_json) "
+                "SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM external_messages WHERE external_message_id=?) "
+                "ON CONFLICT(external_id) DO NOTHING",
+                (interface_id, external_id, json.dumps(event), external_id),
+            )
+
+
+def pending_email(interface_id: int) -> list[dict]:
+    with get_db() as conn:
+        return [json.loads(row[0]) for row in conn.execute(
+            "SELECT event_json FROM pending_email WHERE interface_id=? ORDER BY id", (interface_id,)
+        )]
+
+
+def email_parent(conversation_id: int, kc_message_id: int) -> dict | None:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT email_json FROM external_messages WHERE conversation_id=? AND kc_message_id=? AND direction='inbound'",
+            (conversation_id, kc_message_id),
+        ).fetchone()
+    return json.loads(row[0]) if row and row[0] else None
+
+
 def external_message_create(
     conversation_id:     int,
     external_message_id: str,
     direction:           str,
     sender_display:      str = "",
+    *,
+    kc_message_id: int | None = None,
+    email: dict | None = None,
 ) -> bool:
     with get_db() as conn:
         cur = conn.execute(
             "INSERT OR IGNORE INTO external_messages "
-            "(conversation_id, external_message_id, direction, sender_display, received_at) "
-            "VALUES (?,?,?,?,?)",
-            (conversation_id, external_message_id, direction, sender_display, _now()),
+            "(conversation_id, external_message_id, direction, sender_display, received_at, kc_message_id, email_json) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (conversation_id, external_message_id, direction, sender_display, _now(), kc_message_id,
+             json.dumps(email) if email else None),
         )
+        if direction == "inbound":
+            conn.execute("DELETE FROM pending_email WHERE external_id=?", (external_message_id,))
     return cur.rowcount > 0
 
 

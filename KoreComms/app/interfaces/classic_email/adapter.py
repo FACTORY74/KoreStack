@@ -26,7 +26,6 @@
 from __future__ import annotations
 
 import email
-import html
 import imaplib
 import json
 import logging
@@ -37,18 +36,17 @@ import ssl
 import time
 from email.header import decode_header, make_header
 from email.message import EmailMessage, Message
-from email.utils import getaddresses, parseaddr
+from email.utils import getaddresses, make_msgid, parseaddr
 
 from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
+from app.email_processing import html_email_text, reply_headers
 from app.interfaces.common.base import BaseInterface
 
 logger = logging.getLogger(__name__)
 
 _SECRET_KEYS = ("incoming_password", "outgoing_password")
 _HTML_TAG_RE = re.compile(r"</?(?:article|blockquote|body|br|div|h[1-6]|html|li|ol|p|table|td|th|tr|ul)\b", re.IGNORECASE)
-_HTML_BREAK_RE = re.compile(r"</?(?:br|div|h[1-6]|li|p|tr)\b[^>]*>", re.IGNORECASE)
-_HTML_STRIP_RE = re.compile(r"<[^>]+>")
 _MESSAGE_ID_RE = re.compile(r"<[^>]+>")
 
 
@@ -78,12 +76,6 @@ class ClassicEmailInterface(BaseInterface):
     def _looks_like_html(content: str) -> bool:
         return bool(_HTML_TAG_RE.search(content))
 
-    @staticmethod
-    def _html_to_text(content: str) -> str:
-        text = _HTML_BREAK_RE.sub("\n", content)
-        text = _HTML_STRIP_RE.sub("", text)
-        return html.unescape(text).strip()
-
     @classmethod
     def _body_with_type(cls, message: Message) -> tuple[str, str]:
         if message.is_multipart():
@@ -97,7 +89,7 @@ class ClassicEmailInterface(BaseInterface):
         payload = message.get_payload(decode=True) or b""
         content = payload.decode(message.get_content_charset() or "utf-8", errors="replace").strip()
         content_type = message.get_content_type()
-        return (cls._html_to_text(content) if content_type == "text/html" else content), content_type
+        return (html_email_text(content) if content_type == "text/html" else content), content_type
 
     @classmethod
     def _body(cls, message: Message) -> str:
@@ -188,7 +180,7 @@ class ClassicEmailInterface(BaseInterface):
             messages: list[dict] = []
             cutoff = time.time() - 86400
             for sequence_id in message_ids[0].split():
-                status, parts = client.fetch(sequence_id, "(UID FLAGS INTERNALDATE RFC822)")
+                status, parts = client.fetch(sequence_id, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
                 if status != "OK" or not parts or not isinstance(parts[0], tuple):
                     continue
                 metadata = parts[0][0]
@@ -198,14 +190,22 @@ class ClassicEmailInterface(BaseInterface):
                     internal_date = imaplib.Internaldate2tuple(metadata)
                     if internal_date is None or time.mktime(internal_date) < cutoff:
                         continue
-                uid = metadata.decode(errors="replace").split()[2]
+                uid_match = re.search(rb"\bUID (\d+)", metadata)
+                if not uid_match:
+                    raise RuntimeError("IMAP response missing message UID")
+                uid = uid_match[1].decode()
                 message_id = f"imap:{self.interface_id}:{uid}"
+                if db.external_message_exists(message_id):
+                    if b"\\Seen" not in metadata:
+                        result, _ = client.uid("STORE", uid, "+FLAGS.SILENT", "(\\Seen)")
+                        if result != "OK":
+                            logger.warning("Could not mark imported IMAP message %s read", message_id)
+                    continue
                 message = email.message_from_bytes(parts[0][1])
                 if self._is_self_sent(message, cfg):
                     logger.info("Ignoring self-sent IMAP message %s", message_id)
                     continue
-                if not db.external_message_exists(message_id):
-                    messages.append(self._message_data(message_id, parts[0][1]))
+                messages.append(self._message_data(message_id, parts[0][1]))
             return messages
         finally:
             try:
@@ -219,7 +219,8 @@ class ClassicEmailInterface(BaseInterface):
             client.user(cfg["incoming_username"])
             client.pass_(cfg["incoming_password"])
             messages: list[dict] = []
-            for number, uid in client.uidl()[1]:
+            for item in client.uidl()[1]:
+                number, uid = item.split()
                 message_id = f"pop3:{self.interface_id}:{uid.decode()}"
                 if db.external_message_exists(message_id):
                     continue
@@ -247,7 +248,7 @@ class ClassicEmailInterface(BaseInterface):
             logger.error("Classic email poll failed for interface %d: %s", self.interface_id, exc)
             return []
 
-    def _send(self, recipient: str, subject: str, content: str, *, in_reply_to: str = "") -> str:
+    def _send(self, recipient: str, subject: str, content: str, *, in_reply_to: str = "", references: str = "") -> str:
         command = build_email_send_command(
             recipient=recipient,
             subject=subject,
@@ -261,15 +262,16 @@ class ClassicEmailInterface(BaseInterface):
         if not all(cfg.get(key) for key in required):
             raise RuntimeError("Classic email interface is missing SMTP settings")
         message = EmailMessage()
+        message["Message-ID"] = make_msgid()
         message["From"] = cfg.get("outgoing_from") or cfg["outgoing_username"]
         message["To"] = message_data["recipient"]
         message["Subject"] = message_data["subject"]
         message["X-KoreComms-Auto-Reply"] = "1"
         if message_data.get("in_reply_to"):
             message["In-Reply-To"] = message_data["in_reply_to"]
-            message["References"] = message_data["in_reply_to"]
+            message["References"] = references or message_data["in_reply_to"]
         if message_data["content_type"] == "text/html":
-            message.set_content(self._html_to_text(message_data["content"]))
+            message.set_content(html_email_text(message_data["content"], mark_quotes=False))
             message.add_alternative(message_data["content"], subtype="html")
         else:
             message.set_content(message_data["content"])
@@ -288,6 +290,17 @@ class ClassicEmailInterface(BaseInterface):
         finally:
             client.quit()
         return message["Message-ID"] or "smtp:sent"
+
+    def route_email_reply(self, conversation_id: int, content: str, parent: dict) -> list[dict]:
+        recipient = parseaddr(parent["sender"])[1] or parent["sender"]
+        subject = parent["subject"]
+        anchor, references = reply_headers(parent)
+        message_id = self._send(
+            recipient, subject if subject.lower().startswith("re:") else f"Re: {subject}", content,
+            in_reply_to=anchor or db.email_reply_anchor(conversation_id) or parent["external_thread_id"],
+            references=references,
+        )
+        return [{"recipient": recipient, "message_id": message_id}]
 
     def route_reply(self, conversation_id: int, content: str) -> list[dict]:
         conv = db.conversation_get(conversation_id)

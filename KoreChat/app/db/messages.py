@@ -78,6 +78,16 @@ def message_append(
         "created_at": now,
     }
     with _conn() as connection:
+        email_key = message_metadata.get("email_import_key")
+        if email_key:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM messages WHERE conversation_id=? AND "
+                "json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.email_import_key')=?",
+                (conversation_id, email_key),
+            ).fetchone()
+            if existing:
+                return {**_message_to_dict(existing), "replayed": True}
         cur = connection.execute(
             """
             INSERT INTO messages (conversation_id, content, metadata)
@@ -174,7 +184,22 @@ def _latest_message_tx(connection: sqlite3.Connection, conversation_id: int) -> 
 
 def _conversation_has_unanswered_inbound_tx(connection: sqlite3.Connection, conversation_id: int) -> bool:
     row = _latest_message_tx(connection, conversation_id)
-    return row is not None and _message_to_dict(row).get("direction") == "inbound"
+    if row is None:
+        return False
+    if _message_to_dict(row).get("direction") == "inbound":
+        return True
+    return connection.execute("""
+        SELECT 1 FROM events e
+        WHERE e.conversation_id=? AND e.event_type='response_needed'
+          AND e.status IN ('pending','claimed','failed')
+          AND json_extract(e.payload, '$.inbound_id') IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM messages m WHERE m.conversation_id=e.conversation_id
+              AND m.id > json_extract(e.payload, '$.inbound_id')
+              AND json_extract(CASE WHEN json_valid(m.metadata) THEN m.metadata END, '$.reply_to')
+                  = json_extract(e.payload, '$.inbound_id')
+          ) LIMIT 1
+    """, (conversation_id,)).fetchone() is not None
 
 
 def conversation_has_unanswered_inbound(conversation_id: int) -> bool:
@@ -246,6 +271,7 @@ def message_list(
     after_id: int = 0,
     through_id: int | None = None,
     reply_to: int | None = None,
+    status: str | None = None,
 ) -> list[dict]:
     clauses = ["conversation_id = ?", "id > ?"]
     params  = [conversation_id, after_id]
@@ -258,6 +284,9 @@ def message_list(
     if direction:
         clauses.append("json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.direction') = ?")
         params.append(direction)
+    if status:
+        clauses.append("json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.status') = ?")
+        params.append(status)
     if reply_to is not None:
         clauses.append("json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.reply_to') = ?")
         params.append(reply_to)

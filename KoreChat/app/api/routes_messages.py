@@ -49,6 +49,8 @@ def append_message(conversation_id: int, req: MessageAppendRequest):
         tags            = req.tags,
         response_payload = req.response_payload if correlated else None,
     )
+    if message.pop("replayed", False):
+        return message
     if req.direction == "inbound":
         if not correlated:
             db.ensure_response_needed_event(conversation_id, payload=req.response_payload or {})
@@ -98,6 +100,7 @@ def list_messages(
     after_id: int = Query(default=0, ge=0),
     through_id: int | None = Query(default=None, ge=1),
     reply_to: int | None = Query(default=None, ge=1),
+    status: str | None = None,
 ):
     _require_conversation(conversation_id)
     return db.message_list(
@@ -109,6 +112,7 @@ def list_messages(
         after_id        = after_id,
         through_id      = through_id,
         reply_to        = reply_to,
+        status          = status,
     )
 
 

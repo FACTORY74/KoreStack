@@ -49,7 +49,7 @@ class BaseInterface(ABC):
             content              str       – plain-text body
             channel_type         str       – e.g. "email", "manual"
 
-        Email adapters return the versioned ``email.received`` event defined
+        Email adapters return the ``email.received`` event defined
         by ``schemas/email.received.schema.json``. The poller validates and
         unwraps its ``message`` object before applying the routing contract.
 
@@ -57,6 +57,12 @@ class BaseInterface(ABC):
         Must NOT write to the database directly.
         """
         ...
+
+    def acknowledge_poll(self) -> None:
+        """Advance any provider cursor only after the poller has persisted the batch."""
+
+    def route_email_reply(self, conversation_id: int, content: str, parent: dict) -> list[dict] | None:
+        raise NotImplementedError("This interface cannot deliver correlated email")
 
     @abstractmethod
     def route_reply(self, conversation_id: int, content: str) -> list[dict] | None:

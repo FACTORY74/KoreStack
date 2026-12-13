@@ -38,13 +38,34 @@ KoreComms owns transport adapters and delivery state, while KoreChat remains the
 
 ### Email message contracts
 
-Classic Email and Gmail use versioned JSON Schema contracts shared by their adapters and the KoreComms poller:
+Classic Email and Gmail use JSON Schema contracts shared by their adapters and the KoreComms poller:
 
 - [`schemas/email.received.schema.json`](schemas/email.received.schema.json) describes the `email.received` event. Its `source` identifies the connection; `message` includes sender, From/Reply-To, To/Cc, subject, normalized body, MIME content type, reply references, and a small allow-list of useful headers.
 - [`schemas/email.send.schema.json`](schemas/email.send.schema.json) describes the `email.send` command used by email adapters, including recipient, subject, content, content type, and optional reply/thread references.
 
 The adapters emit or consume these contracts, and KoreComms validates them at the inbound poller and outbound email adapter boundaries. The public `POST /api/send` request remains backward-compatible (`interface_id`, `recipient` or `distribution_list_id`, `subject`, and `content`); KoreComms resolves distribution-list recipients and maps each delivery to an `email.send` command. The message body is normalized to plain text on receipt; quoted prior messages are removed before the latest reply is appended to KoreChat, while `content_type` records the selected MIME body type. When email thread headers do not identify an existing conversation, reply messages can be matched by normalized subject and sender. Raw, unfiltered message headers are not exposed.
 
+
+### Email delivery and recovery
+
+KoreComms queues inbound email in its local database before advancing the Gmail
+poll cursor. IMAP reads use PEEK and mark previously imported messages read on
+the next poll. Pending messages are retried in order. After KoreChat accepts
+an email, KoreComms replaces the queued body with routing metadata. KoreChat
+uses a stable import key to avoid duplicate messages, newsletter context and
+response events if an acknowledgement is lost.
+
+Each email has its own response event. The agent receives the new text,
+participant details and history up to that email. Its draft identifies the
+specific parent, so a later arrival cannot change the reply address or thread
+headers. Failed responses stay in the operator transcript and are not sent.
+The sender polls outstanding drafts by message ID. A recorded delivery is
+not resent if updating KoreChat fails. A provider interruption before a
+delivery receipt is recorded can still leave delivery uncertain.
+
+Restart KoreChat, KoreAgent and KoreComms together for this change. KoreComms
+applies its database migration automatically. Previously lost messages are
+not reconstructed from old deduplication records.
 
 ## Install and configuration
 

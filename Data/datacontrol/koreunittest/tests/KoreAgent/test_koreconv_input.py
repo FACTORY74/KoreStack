@@ -18,7 +18,7 @@ import unittest
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
@@ -41,6 +41,52 @@ from input_layer.slash_processing import process_slash_prompt
 
 
 class KoreConvInputTests(unittest.TestCase):
+    def test_suppressed_reply_does_not_answer_another_participant(self):
+        from sessions.service import _paired_messages
+        first = {"id": 1, "direction": "inbound", "content": "Alice"}
+        second = {"id": 2, "direction": "inbound", "content": "Bob"}
+        failed = {"direction": "outbound", "content": "error", "metadata": {"failed_reply_to": 1}}
+        self.assertEqual(_paired_messages([first, second, failed]), [[first, None], [second, None]])
+
+    def test_email_history_preserves_authors_and_reply_relationships(self):
+        messages = [{"id": n, "direction": "inbound", "content": "I will do it.",
+                     "metadata": json.dumps({"email": {"from": author, "reply_to": "team@example.test",
+                        "to": ["me@example.test"], "headers": {"date": "Monday", "in_reply_to": "<parent>"}}})}
+                    for n, author in enumerate(("Alice", "Bob", "Carol"), 1)]
+        history = _build_conversation_history(messages, current_inbound_id=3)
+        self.assertEqual(len(history), 2)
+        for item, author in zip(history, ("Alice", "Bob")):
+            for value in (author, "team@example.test", "me@example.test", "Monday", "<parent>"):
+                self.assertIn(value, item["content"])
+
+    def test_failed_email_is_neither_a_draft_nor_an_answer(self):
+        module = koreconv_input_module
+        event = {"id": 1, "event_type": "response_needed", "payload": {"inbound_id": 17},
+                 "conversation": {"id": 3, "channel_type": "gmail"}}
+        inbound = {"id": 17, "direction": "inbound", "content": "Latest", "metadata": {"email": {"from": "Alice"}}}
+        for reply, ok in (("workflow failed", False), ("", True), ("real answer", True)):
+            with (self.subTest(reply=reply), patch.object(module, "_get_base_url", return_value="test"),
+                  patch.object(module, "_http_get", side_effect=[[], [inbound]]) as get,
+                  patch.object(module, "_http_post", return_value={}) as post,
+                  patch.object(module, "_http_patch"), patch.object(module, "_queue_compaction_if_needed"),
+                  patch.object(module, "hydrate_working_data"), patch.object(module, "build_persisted_working_data_payload"),
+                  patch.object(module, "make_task_session", return_value=(None, MagicMock(get_turns=lambda: []))),
+                  patch.object(module, "orchestrate_prompt", return_value=(reply, 10, 2, ok, 1.0)) as run):
+                module._handle_event(event, SimpleNamespace(num_ctx=8192), APP_ROOT, MagicMock(),
+                                     MagicMock(), MagicMock(), MagicMock())
+                self.assertIn("through_id=17", get.call_args.args[1])
+                self.assertEqual(run.call_args.kwargs["user_prompt"], "Latest")
+                out = post.call_args_list[0].args[2]
+                if ok and reply:
+                    self.assertEqual(out["metadata"]["reply_to"], 17)
+                    self.assertTrue(out["delivery_eligible"])
+                    self.assertEqual(out["status"], "draft")
+                else:
+                    self.assertFalse(out["delivery_eligible"])
+                    self.assertEqual(out["status"], "suppressed")
+                    self.assertNotIn("reply_to", out["metadata"])
+                    self.assertEqual(post.call_args.args[2]["status"], "failed")
+
     def test_latest_message_uses_timestamp_instead_of_response_list_position(self) -> None:
         messages = [
             {"id": 175, "direction": "outbound", "created_at": "2026-07-18T17:25:44+00:00"},

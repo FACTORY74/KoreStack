@@ -156,10 +156,13 @@ def _resolve_kc_conversation(local_conv: dict) -> dict | None:
 
 def _forward_message(iface_row: dict, msg: dict) -> None:
     """Store routing metadata locally and push the message to KoreChat."""
-    if iface_row["type"] in {"classic_email", "gmail"}:
-        msg = validate_email_received(msg)["message"]
+    is_email = iface_row["type"] in {"classic_email", "gmail"}
+    if is_email:
+        msg = dict(validate_email_received(msg)["message"])
         msg["content"] = extract_latest_reply(msg.get("content", ""))
     ext_msg_id    = msg["external_message_id"]
+    if is_email and db.external_message_exists(ext_msg_id):
+        return
     ext_thread_id = msg["external_thread_id"]
     delivery = db.email_delivery_find_by_references(
         iface_row["id"],
@@ -177,7 +180,7 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
         local_conv_id = local_conv["id"]
     else:
         # Find or create the local routing entry for a non-newsletter email thread.
-        local_conv = db.conversation_get_by_external_thread(ext_thread_id)
+        local_conv = db.conversation_get_by_external_thread(ext_thread_id, iface_row["id"])
         if (
             local_conv is None
             and iface_row["type"] in {"classic_email", "gmail"}
@@ -204,6 +207,8 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
     local_conv["interface_type"] = iface_row["type"]
     kc_conv = _resolve_kc_conversation(local_conv)
     if kc_conv is None:
+        if is_email:
+            raise RuntimeError(f"Email forwarding pending: no KoreChat conversation for {local_conv_id}")
         db.external_message_create(
             conversation_id=local_conv_id,
             external_message_id=ext_msg_id,
@@ -212,22 +217,10 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
         )
         return
 
-    # Record the external message for deduplication and reply anchoring.
-    inserted = db.external_message_create(
-        conversation_id     = local_conv_id,
-        external_message_id = ext_msg_id,
-        direction           = "inbound",
-        sender_display      = msg.get("sender", ""),
-    )
-    if not inserted:
+    sender = msg.get("sender", "")
+    if not is_email and not db.external_message_create(local_conv_id, ext_msg_id, "inbound", sender):
         return
-
-    if not str(msg.get("content") or "").strip():
-        db.log_activity("empty_inbound", f"ext={ext_msg_id} conv={local_conv_id}")
-        logger.warning("Stored empty inbound message %s without invoking KoreAgent", ext_msg_id)
-        return
-
-    if seeded_newsletter and delivery is not None:
+    if delivery is not None and (seeded_newsletter or not db.external_message_get_last_inbound(local_conv_id)):
         kc_client.append_message(
             kc_conversation_id = kc_conv["id"],
             direction          = "outbound",
@@ -236,17 +229,35 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
             status             = "sent",
             delivery_eligible  = False,
             tags               = ["newsletter_context"],
+            metadata           = {"email_import_key": f"newsletter:{delivery['publication_id']}"},
         )
 
-    # Append to KoreChat. The newer KC API raises response_needed itself.
-    kc_client.append_message(
+    if not str(msg.get("content") or "").strip():
+        if is_email:
+            db.external_message_create(local_conv_id, ext_msg_id, "inbound", sender)
+        db.log_activity("empty_inbound", f"ext={ext_msg_id} conv={local_conv_id}")
+        logger.warning("Stored empty inbound message %s without invoking KoreAgent", ext_msg_id)
+        return
+
+    email = {k: v for k, v in msg.items() if k != "content"} if is_email else None
+    appended = kc_client.append_message(
         kc_conversation_id = kc_conv["id"],
         direction          = "inbound",
         content            = msg["content"],
-        sender_display     = msg.get("sender", ""),
+        sender_display     = msg.get("from") or sender,
+        metadata           = {"email_import_key": f"email:{ext_msg_id}", "email": email} if is_email else None,
+        response_payload   = {"correlate_reply": True} if is_email else None,
     )
+    if is_email:
+        db.external_message_create(local_conv_id, ext_msg_id, "inbound", sender,
+                                   kc_message_id=appended["id"], email=email)
     db.log_activity("forwarded", f"ext={ext_msg_id} kc_conv={kc_conv['id']}")
     logger.info("Forwarded message %s → KC conv %d", ext_msg_id, kc_conv["id"])
+
+
+def _drain_email(row: dict) -> None:
+    for event in db.pending_email(row["id"]):
+        _forward_message(row, event)
 
 
 def _poll_inbound() -> None:
@@ -265,8 +276,18 @@ def _poll_inbound() -> None:
                 continue
             _next_receive_polls[row["id"]] = now + interval
         try:
+            is_email = row["type"] in {"classic_email", "gmail"}
+            if is_email:
+                _drain_email(row)
             adapter  = build_adapter(row)
             messages = adapter.poll()
+            if is_email:
+                for event in messages:
+                    validate_email_received(event)
+                db.queue_email(row["id"], messages)
+                adapter.acknowledge_poll()
+                _drain_email(row)
+                continue
             for msg_data in messages:
                 _forward_message(row, msg_data)
         except Exception as exc:
@@ -286,7 +307,7 @@ def _route_outbound_for_conversation(local_conv: dict) -> None:
         return
     kc_conv_id = kc_conv["id"]
     try:
-        messages = kc_client.get_messages(kc_conv_id, direction="outbound")
+        messages = kc_client.get_messages(kc_conv_id, direction="outbound", status="draft")
     except RuntimeError as exc:
         logger.error("KC get_messages failed for conv %d: %s", kc_conv_id, exc)
         return
@@ -304,25 +325,31 @@ def _route_outbound_for_conversation(local_conv: dict) -> None:
 
     for msg in draft_messages:
         content = str(msg.get("content") or "")
-        if not content.strip():
-            kc_client.mark_message_sent(msg["id"])
-            db.log_activity("delivery_suppressed", f"kc_msg={msg['id']} has empty output")
-            logger.warning("Suppressed delivery for empty KC message %d", msg["id"])
-            continue
-        if not msg.get("delivery_eligible", True) or kc_client.has_internal_message_tag(msg):
-            kc_client.mark_message_sent(msg["id"])
-            db.log_activity("delivery_suppressed", f"kc_msg={msg['id']} is internal-only output")
-            logger.info("Suppressed delivery for internal KC message %d", msg["id"])
-            continue
         try:
-            deliveries = adapter.route_reply(local_conv["id"], content)
-            _record_newsletter_publication(local_conv, iface_row, content, deliveries)
+            if not content.strip() or not msg.get("delivery_eligible", True) or kc_client.has_internal_message_tag(msg):
+                kc_client.mark_message_suppressed(msg["id"])
+                db.log_activity("delivery_suppressed", f"kc_msg={msg['id']} empty or internal-only output")
+                continue
+            receipt = f"kc:{msg['id']}"
+            if db.external_message_exists(receipt):
+                kc_client.mark_message_sent(msg["id"])
+                continue
+            parent = None
+            if iface_row["type"] in {"classic_email", "gmail"} and msg.get("reply_to"):
+                parent = db.email_parent(local_conv["id"], msg["reply_to"])
+                if not parent and not (local_conv.get("delivery_recipient") or local_conv.get("delivery_list_id")):
+                    raise RuntimeError(f"Missing parent email for draft {msg['id']}")
+            if parent:
+                deliveries = adapter.route_email_reply(local_conv["id"], content, parent)
+            else:
+                deliveries = adapter.route_reply(local_conv["id"], content)
+            sent_email = None
+            if parent and deliveries:
+                sent_email = {"headers": {"message_id": deliveries[0]["message_id"]}}
+            db.external_message_create(local_conv["id"], receipt, "outbound", email=sent_email)
+            if not parent:
+                _record_newsletter_publication(local_conv, iface_row, content, deliveries)
             kc_client.mark_message_sent(msg["id"])
-            db.external_message_create(
-                conversation_id     = local_conv["id"],
-                external_message_id = f"kc:{msg['id']}",
-                direction           = "outbound",
-            )
             db.log_activity("routed", f"kc_msg={msg['id']} via {iface_row['name']}")
             logger.info("Routed KC message %d via '%s'", msg["id"], iface_row["name"])
         except Exception as exc:

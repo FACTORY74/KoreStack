@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import base64
+import email
+import json
 import queue
 import sys
 import tempfile
@@ -71,6 +74,11 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
 
     def test_latest_reply_excludes_quoted_history(self) -> None:
         bodies = (
+            ("> Friday?\n\nYes, Friday.", "Yes, Friday."),
+            ("First answer\n> Second question?\nSecond answer", "First answer\nSecond answer"),
+            ("On Monday Pat wrote:\n> Question\nBottom answer", "Bottom answer"),
+            ("> Only quotes\n> No reply", ""),
+            ("See below\n-----Forwarded message-----\nOld text", "See below"),
             (
                 "The next step is a pilot.\n\n"
                 "On Tue, 2 Dec 2026, hello@example.com wrote:\n"
@@ -92,6 +100,120 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         for body, expected in bodies:
             with self.subTest(body=body):
                 self.assertEqual(extract_latest_reply(body), expected)
+
+    def test_html_quoted_sections_keep_new_passages(self):
+        message = EmailMessage()
+        message.set_content("<p>First</p><blockquote>old</blockquote><p>Second</p>", subtype="html")
+        self.assertEqual(extract_latest_reply(ClassicEmailInterface._body(message)).split(), ["First", "Second"])
+
+    def test_gmail_orders_html_replies_and_preserves_parent(self):
+        adapter = GmailInterface(8, "Gmail", {})
+        service = MagicMock()
+        api = service.users.return_value.messages.return_value
+        api.list.return_value.execute.return_value = {"messages": [{"id": "b"}, {"id": "a"}]}
+        def mail(n):
+            return {"internalDate": str(n), "threadId": "root", "payload": {
+                "mimeType": "text/html",
+                "body": {"data": base64.urlsafe_b64encode(b"<blockquote>old</blockquote>New").decode()},
+                "headers": [{"name": "Message-ID", "value": f"<{n}@example.test>"},
+                            {"name": "References", "value": "<root@example.test>"},
+                            {"name": "From", "value": "author@example.test"},
+                            {"name": "Subject", "value": "Plan"}]}}
+        api.get.return_value.execute.side_effect = [mail(1), mail(2)]
+        with (patch.object(adapter, "_decrypt_config", return_value={"refresh_token": "token"}),
+              patch.object(adapter, "_build_service", return_value=service),
+              patch.object(database, "interface_update") as advance):
+            events = adapter.poll()
+            advance.assert_not_called()
+            self.assertEqual([e["message"]["external_message_id"] for e in events], ["a", "b"])
+            first = events[0]["message"]
+            self.assertEqual(extract_latest_reply(first["content"]), "New")
+            adapter.route_email_reply(1, "answer", first)
+            sent = api.send.call_args.kwargs["body"]
+            self.assertEqual(sent["threadId"], "root")
+            mime = email.message_from_bytes(base64.urlsafe_b64decode(sent["raw"]))
+            self.assertEqual(mime["In-Reply-To"], "<1@example.test>")
+            self.assertEqual(mime["References"], "<root@example.test> <1@example.test>")
+
+    def test_pending_email_retries_and_routes_to_exact_parent_once(self):
+        interface_id = database.interface_create("classic_email", "Mail", {})
+        row = database.interface_get(interface_id)
+        adapter = ClassicEmailInterface(interface_id, "Mail", {})
+        events = [adapter._message_data(f"imap:1:{n}", (
+            f"From: Author {n} <author{n}@example.test>\r\nReply-To: reply{n}@example.test\r\n"
+            f"To: mailbox@example.test\r\nSubject: Re: Plan\r\nMessage-ID: <{n}@example.test>\r\n"
+            "References: <root@example.test>\r\n\r\nPlease reply."
+        ).encode()) for n in (1, 2)]
+        database.queue_email(interface_id, events)
+        with (patch.object(poller, "_resolve_kc_conversation", return_value={"id": 12}),
+              patch.object(poller.kc_client, "append_message", side_effect=[
+                  RuntimeError("offline"), RuntimeError("lost acknowledgement"), {"id": 41}, {"id": 42}
+              ]) as append):
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    poller._drain_email(row)
+                self.assertEqual(len(database.pending_email(interface_id)), 2)
+                self.assertFalse(database.external_message_exists("imap:1:1"))
+            poller._drain_email(row)
+            self.assertEqual(database.pending_email(interface_id), [])
+            self.assertEqual(append.call_args_list[1], append.call_args_list[2])
+            self.assertTrue(append.call_args.kwargs["response_payload"]["correlate_reply"])
+            self.assertIn("author2", append.call_args.kwargs["sender_display"])
+        conv = database.conversation_get_by_external_thread("<root@example.test>")
+        drafts = [{"id": 43, "status": "draft", "reply_to": 41, "content": "answer"},
+                  {"id": 44, "status": "draft", "tags": ["agent_error"], "content": "internal"}]
+        with (patch.object(poller, "_resolve_kc_conversation", return_value={"id": 12}),
+              patch.object(poller, "build_adapter", return_value=adapter),
+              patch.object(poller.kc_client, "get_messages", return_value=drafts),
+              patch.object(poller.kc_client, "mark_message_suppressed") as suppress,
+              patch.object(poller.kc_client, "mark_message_sent", side_effect=[RuntimeError("offline"), None]),
+              patch.object(adapter, "_send", return_value="<sent@example.test>") as send):
+            poller._route_outbound_for_conversation(conv)
+            poller._route_outbound_for_conversation(conv)
+            send.assert_called_once_with("reply1@example.test", "Re: Plan", "answer",
+                                         in_reply_to="<1@example.test>", references="<root@example.test> <1@example.test>")
+            suppress.assert_called_with(44)
+
+    def test_imap_peeks_until_korechat_accepts_message(self):
+        interface_id = database.interface_create("classic_email", "Mail", {})
+        adapter = ClassicEmailInterface(interface_id, "Mail", {})
+        client = MagicMock()
+        client.search.return_value = ("OK", [b"1"])
+        client.fetch.return_value = ("OK", [(b"1 (FLAGS () UID 123 BODY[]",
+                                             b"From: author@example.test\r\nSubject: Hello\r\n\r\nHello")])
+        client.uid.return_value = ("OK", [])
+        config = {"incoming_host": "example.test", "incoming_port": 993,
+                  "incoming_username": "test", "incoming_password": "test"}
+        with patch("app.interfaces.classic_email.adapter.imaplib.IMAP4_SSL", return_value=client):
+            event, = adapter._imap_messages(config)
+            self.assertIn("BODY.PEEK[]", client.fetch.call_args.args[1])
+            client.uid.assert_not_called()
+            conv = database.conversation_create(interface_id)
+            database.external_message_create(conv, event["message"]["external_message_id"], "inbound")
+            self.assertEqual(adapter._imap_messages(config), [])
+            client.uid.assert_called_once_with("STORE", "123", "+FLAGS.SILENT", "(\\Seen)")
+
+    def test_smtp_uses_parent_not_thread_root(self):
+        adapter = ClassicEmailInterface(1, "Mail", {})
+        config = {"outgoing_host": "example.test", "outgoing_port": 465, "outgoing_security": "ssl",
+                  "outgoing_username": "agent@example.test", "outgoing_password": "test"}
+        parent = {"sender": "author@example.test", "subject": "Plan", "external_thread_id": "<root@example.test>",
+                  "headers": {"message_id": "<parent@example.test>", "references": "<root@example.test>"}}
+        with (patch.object(adapter, "_config", return_value=config),
+              patch("app.interfaces.classic_email.adapter.smtplib.SMTP_SSL") as smtp):
+            receipt, = adapter.route_email_reply(1, "answer", parent)
+            message = smtp.return_value.send_message.call_args.args[0]
+            self.assertEqual(message["In-Reply-To"], "<parent@example.test>")
+            self.assertEqual(message["References"], "<root@example.test> <parent@example.test>")
+            self.assertEqual(receipt["message_id"], message["Message-ID"])
+
+    def test_draft_cursor_retrieves_next_page(self):
+        pages = [(200, json.dumps([{"id": i} for i in range(1, 201)])), (200, '[{"id":205}]')]
+        with patch.object(poller.kc_client, "_get", side_effect=pages) as get:
+            result = poller.kc_client.get_messages(7, "outbound", status="draft")
+        self.assertEqual(result[-1]["id"], 205)
+        self.assertIn("after_id=200", get.call_args.args[0])
+        self.assertIn("status=draft", get.call_args.args[0])
 
     def test_reply_reference_keeps_the_original_thread_identifier(self) -> None:
         raw = (

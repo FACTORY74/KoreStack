@@ -252,6 +252,41 @@ class MessageWindowTests(unittest.TestCase):
         db.init_db()
         self.key = db.conversation_create("webchat", subject="Window", external_id="webchat_w")["id"]
 
+    def test_email_replay_and_delayed_draft_leave_second_event_pending(self):
+        from app.api.routes_messages import append_message, MessageAppendRequest
+        def receive(text):
+            return append_message(self.key, MessageAppendRequest(
+                direction="inbound", content=text, metadata={"email_import_key": text},
+                response_payload={"correlate_reply": True}))
+        first = receive("first")
+        event = db.event_claim_next("agent")
+        second = receive("second")
+        self.assertEqual(receive("first")["id"], first["id"])
+        answer = MessageAppendRequest(direction="outbound", content="answer", status="draft",
+                                      metadata={"reply_to": first["id"], "email_import_key": "answer:1"})
+        self.assertEqual(append_message(self.key, answer)["id"], append_message(self.key, answer)["id"])
+        db.event_complete(event["id"])
+        self.assertTrue(db.conversation_has_unanswered_inbound(self.key))
+        self.assertEqual(json.loads(db.event_claim_next("agent")["payload"])["inbound_id"], second["id"])
+        self.assertIsNone(db.event_claim_next("agent"))
+        self.assertEqual([m["content"] for m in db.message_list(self.key, through_id=first["id"])], ["first"])
+
+    def test_error_is_not_an_answer_when_event_fails(self):
+        msg = db.message_append(self.key, "inbound", "Question", response_payload={"correlate_reply": True})
+        event = db.event_claim_next("agent")
+        db.message_append(self.key, "outbound", "Failed", status="suppressed",
+                          delivery_eligible=False, metadata={"failed_reply_to": msg["id"]})
+        db.event_complete(event["id"], "failed")
+        self.assertTrue(db.conversation_has_unanswered_inbound(self.key))
+        db.message_append(self.key, "outbound", "Answer", status="draft", metadata={"reply_to": msg["id"]})
+        self.assertFalse(db.conversation_has_unanswered_inbound(self.key))
+
+    def test_draft_filter_precedes_pagination(self):
+        for i in range(202):
+            db.message_append(self.key, "outbound", str(i), status="draft" if i in (0, 201) else "sent")
+        drafts = db.message_list(self.key, direction="outbound", status="draft")
+        self.assertEqual([m["content"] for m in drafts], ["0", "201"])
+
     def test_newest_window_keeps_chronology_and_decodes_only_requested_rows(self):
         from app.db import messages
         with db._conn() as conn:

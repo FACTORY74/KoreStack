@@ -50,6 +50,7 @@ from app.config import cfg
 
 
 _INTERNAL_MESSAGE_TAGS = frozenset({"slashcommand", "slashcommand_response"})
+_ERROR_TAGS = frozenset({"agent_error", "agent_workflow_failed", "invalid_model_output"})
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,8 @@ def append_message(
     status:             str = "received",
     delivery_eligible:  bool = True,
     tags:               list[str] | None = None,
+    metadata:           dict | None = None,
+    response_payload:   dict | None = None,
 ) -> dict:
     """Append a message to a KC conversation. Returns the new message record."""
     return _post(
@@ -220,12 +223,14 @@ def append_message(
             "status":         status,
             "delivery_eligible": delivery_eligible,
             "tags":           tags or [],
+            "metadata":       metadata,
+            "response_payload": response_payload,
         },
     )
 
 
-def has_internal_message_tag(message: dict) -> bool:
-    """Return whether a KoreChat message is internal-only to the suite UI."""
+def has_internal_message_tag(message: dict, *, include_errors: bool = True) -> bool:
+    """Exclude errors from delivery but allow them in the operator transcript."""
     tags = message.get("tags") or []
     if isinstance(tags, str):
         try:
@@ -234,19 +239,29 @@ def has_internal_message_tag(message: dict) -> bool:
             tags = []
     if not isinstance(tags, list):
         return False
-    return any(str(tag).strip() in _INTERNAL_MESSAGE_TAGS for tag in tags)
+    excluded = _INTERNAL_MESSAGE_TAGS | _ERROR_TAGS if include_errors else _INTERNAL_MESSAGE_TAGS
+    return any(str(tag).strip() in excluded for tag in tags)
 
 
 def get_messages(
     kc_conversation_id: int,
     direction:          str | None = None,
+    *,
+    status: str | None = None,
 ) -> list[dict]:
-    """Return messages for a KC conversation, optionally filtered by direction."""
-    qs = f"?direction={direction}" if direction else ""
-    status_code, body = _get(f"/conversations/{kc_conversation_id}/messages{qs}")
-    if status_code == 404 or not body:
-        return []
-    return json.loads(body)
+    """Page drafts by ID so changes to earlier messages cannot shift the cursor."""
+    params = {k: v for k, v in {"direction": direction, "status": status}.items() if v}
+    messages = []
+    while True:
+        qs = urllib.parse.urlencode(params)
+        code, body = _get(f"/conversations/{kc_conversation_id}/messages?{qs}")
+        if code == 404 or not body:
+            return messages
+        page = json.loads(body)
+        messages.extend(page)
+        if len(page) < 200:
+            return messages
+        params["after_id"] = str(page[-1]["id"])
 
 
 def append_input_history(kc_conversation_id: int, text: str) -> list[str]:
@@ -259,6 +274,10 @@ def append_input_history(kc_conversation_id: int, text: str) -> list[str]:
 def mark_message_sent(kc_message_id: int) -> None:
     """Mark a KC message status as 'sent'."""
     _patch(f"/messages/{kc_message_id}", {"status": "sent"})
+
+
+def mark_message_suppressed(kc_message_id: int) -> None:
+    _patch(f"/messages/{kc_message_id}", {"status": "suppressed"})
 
 
 # ---------------------------------------------------------------------------

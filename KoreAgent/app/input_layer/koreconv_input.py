@@ -99,6 +99,7 @@ _SESSION_PREFIX         = "kc_conv_"
 _WEBCHAT_PREFIX         = "webchat_"
 _MAX_MODEL_ATTEMPTS     = 2
 _LLM_CONTEXT_OMITTED_TAG = "llm_context_omitted"
+_EMAIL_CHANNELS = {"email", "classic_email", "gmail"}
 _KORECODE_INTERNAL_SENDER = "__korecode_internal__"
 _COMPACTION_STATUS_TAG  = "[compacting]"
 _COMPACTION_THRESHOLD   = 0.80
@@ -428,6 +429,22 @@ def _build_prompt(conv: dict, messages: list[dict], push_log_line=None) -> str:
     return "\n\n".join(parts)
 
 
+def _email_context(message: dict) -> str:
+    metadata = message.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except json.JSONDecodeError:
+            return ""
+    email = metadata.get("email") if isinstance(metadata, dict) else None
+    if not isinstance(email, dict):
+        return ""
+    details = {k: email[k] for k in ("from", "reply_to", "to", "cc", "subject") if email.get(k)}
+    headers = email.get("headers") or {}
+    details.update({k: headers[k] for k in ("date", "message_id", "in_reply_to") if headers.get(k)})
+    return "[Email metadata, reference only] " + json.dumps(details, ensure_ascii=False)[:1200]
+
+
 def _build_conversation_history(
     messages: list[dict],
     *,
@@ -453,6 +470,9 @@ def _build_conversation_history(
         content = str(message.get("content") or "").strip()
         if direction not in {"inbound", "outbound"} or not content:
             continue
+        context = _email_context(message)
+        if context:
+            content = context + "\n" + content
         prior.append(
             {
                 "role": "user" if direction == "inbound" else "assistant",
@@ -634,7 +654,7 @@ def _handle_event(
     push_log_line(f"[KORECHAT] Conv {conv_id}: live run log {run_log_path.name}")
     with session_logger_cls(run_log_path) as run_logger:
 
-        # Web prompts have one event per inbound. Bound the context at that
+        # Correlated prompts have one event per inbound. Bound the context at that
         # message so a second submission cannot displace the first prompt.
         target = event_payload.get("inbound_id")
         path   = f"/conversations/{conv_id}/messages"
@@ -651,7 +671,7 @@ def _handle_event(
                 fresh_messages = _http_get(base, f"{path}?latest=true&limit=500") or []
             except Exception:
                 fresh_messages = conv.get("messages") or []
-        latest_message = _latest_message(fresh_messages)
+        latest_message = fresh_messages[-1] if target else _latest_message(fresh_messages)
         if latest_message and (latest_message.get("direction") or "") == "outbound":
             push_log_line(f"[KORECHAT] Conv {conv_id}: event {event_id} skipped - turn already answered by web API path")
             _complete_event(base, event_id, "completed", push_log_line, context=f"conv {conv_id}")
@@ -677,6 +697,9 @@ def _handle_event(
             messages,
             current_inbound_id=(latest_inbound or {}).get("id"),
         )
+        email_context = _email_context(latest_inbound or {})
+        if email_context:
+            conversation_history.append({"role": "user", "content": email_context})
 
         # KC owns the persisted conversation state. The agent keeps only transient
         # per-run session context in memory for this turn.
@@ -823,13 +846,20 @@ def _handle_event(
         # External replies remain drafts until KoreComms has delivered them.
         channel = conv.get("channel_type", "webchat")
         outbound_status = "sent" if channel in {"webchat", "manual"} else "draft"
-        delivery_eligible = not user_prompt.lstrip().startswith("/")
+        failed_email = (bool(email_context) or channel in _EMAIL_CHANNELS) and (not ok or invalid_model_output)
+        delivery_eligible = not failed_email and not user_prompt.lstrip().startswith("/")
         agent_workflow_failed = not ok
         outbound_tags         = []
         if agent_workflow_failed:
             outbound_tags.extend(["agent_error", "agent_workflow_failed"])
         if invalid_model_output:
             outbound_tags.append("invalid_model_output")
+        if failed_email:
+            outbound_status = "suppressed"
+            outbound_tags.append(_LLM_CONTEXT_OMITTED_TAG)
+        correlation = {"failed_reply_to" if failed_email else "reply_to": target}
+        if email_context and target and not failed_email:
+            correlation["email_import_key"] = f"answer:{target}"
 
         # Write outbound message first - if this fails the event is not completed.
         try:
@@ -840,9 +870,9 @@ def _handle_event(
                 "status":         outbound_status,
                 "delivery_eligible": delivery_eligible,
                 "metadata": {
-                    "reply_to": target,
+                    **correlation,
                     "agent_run": {
-                        "success": bool(ok),
+                        "success": bool(ok) and not failed_email,
                     },
                     "telemetry": {
                             "context_tokens": prompt_tokens,
@@ -884,6 +914,10 @@ def _handle_event(
             config.num_ctx,
             push_log_line,
         )
+
+        if failed_email:
+            _complete_event(base, event_id, "failed", push_log_line, context=f"conv {conv_id}")
+            return
 
         # Complete the event.
         _complete_event(base, event_id, "completed", push_log_line, context=f"conv {conv_id}")
@@ -957,15 +991,16 @@ def start_koreconv_loop(
                             )
                             base_url = _get_base_url()
                             if base_url and failed_conv_id:
+                                email_failure = (_ev.get("conversation") or {}).get("channel_type") in _EMAIL_CHANNELS
                                 try:
                                     _http_post(base_url, f"/conversations/{failed_conv_id}/messages", {
                                         "direction":      "outbound",
                                         "content":        "(Agent response unavailable due to an internal error. Please retry.)",
                                         "sender_display": "agent",
-                                        "status":         "sent",
+                                        "status":         "suppressed" if email_failure else "sent",
                                         "delivery_eligible": False,
-                                        "tags":           ["agent_error"],
-                                        "metadata":       {"reply_to": _event_inbound_id(_ev)},
+                                        "tags":           ["agent_error", _LLM_CONTEXT_OMITTED_TAG],
+                                        "metadata":       {"failed_reply_to" if email_failure else "reply_to": _event_inbound_id(_ev)},
                                     })
                                     _http_patch(base_url, f"/conversations/{failed_conv_id}", {"status": "active"})
                                 except Exception as recovery_exc:

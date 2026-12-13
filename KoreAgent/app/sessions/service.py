@@ -86,6 +86,8 @@ def _paired_messages(messages):
             pending[key] = len(pairs)
             pairs.append([message, None])
         elif message.get("direction") == "outbound" and pending:
+            if message.get("status") == "suppressed" or _metadata(message).get("failed_reply_to"):
+                continue
             target = message.get("reply_to") or _metadata(message).get("reply_to")
             index  = pending.pop(target or next(reversed(pending)), None)
             if index is not None:

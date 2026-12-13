@@ -47,6 +47,7 @@ from googleapiclient.errors import HttpError
 
 from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
+from app.email_processing import html_email_text, reply_headers
 from app.interfaces.common.base import BaseInterface
 from app.interfaces.gmail.oauth import SCOPES
 
@@ -87,15 +88,17 @@ class GmailInterface(BaseInterface):
         return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
     @staticmethod
-    def _extract_body(payload: dict) -> str:
-        """Recursively extract plain-text body from a Gmail message payload."""
+    def _extract_body(payload: dict, wanted: str = "text/plain") -> str:
+        if payload.get("filename"):
+            return ""
         mime_type = payload.get("mimeType", "")
-        if mime_type == "text/plain":
+        if mime_type == wanted:
             data = payload.get("body", {}).get("data", "")
-            return base64.urlsafe_b64decode(data + "==").decode("utf-8", errors="replace")
+            text = base64.urlsafe_b64decode(data + "==").decode("utf-8", errors="replace")
+            return html_email_text(text) if wanted == "text/html" else text
         if "parts" in payload:
             for part in payload["parts"]:
-                text = GmailInterface._extract_body(part)
+                text = GmailInterface._extract_body(part, wanted)
                 if text:
                     return text
         return ""
@@ -109,6 +112,8 @@ class GmailInterface(BaseInterface):
         return ""
 
     def poll(self) -> list[dict]:
+        self._poll_epoch = None
+        started = int(time.time())
         cfg = self._decrypt_config()
         if not cfg.get("refresh_token"):
             logger.warning("Gmail interface %d: no refresh token — skipping poll", self.interface_id)
@@ -127,8 +132,14 @@ class GmailInterface(BaseInterface):
             logger.error("Gmail poll failed for interface %d: %s", self.interface_id, exc)
             return []
 
+        refs = result.get("messages", [])
+        while token := result.get("nextPageToken"):
+            result = service.users().messages().list(userId="me", q=query, maxResults=100, pageToken=token).execute()
+            refs.extend(result.get("messages", []))
         messages: list[dict] = []
-        for ref in result.get("messages", []):
+        received = {}
+        complete = True
+        for ref in reversed(refs):
             gm_id = ref["id"]
             if db.external_message_exists(gm_id):
                 continue
@@ -138,6 +149,7 @@ class GmailInterface(BaseInterface):
                 ).execute()
             except HttpError as exc:
                 logger.error("Gmail get message %s failed: %s", gm_id, exc)
+                complete = False
                 continue
 
             headers = gm_msg.get("payload", {}).get("headers", [])
@@ -147,6 +159,11 @@ class GmailInterface(BaseInterface):
             sender = reply_to if reply_to and parseaddr(reply_to)[1] else from_header
             thread_id = gm_msg.get("threadId", gm_id)
             body = self._extract_body(gm_msg.get("payload", {}))
+            content_type = "text/plain"
+            if not body.strip():
+                body = self._extract_body(gm_msg.get("payload", {}), "text/html")
+                content_type = "text/html"
+            received[gm_id] = int(gm_msg.get("internalDate") or 0)
             header_values = {
                 name: self._header_value(headers, name) or None
                 for name in ("Message-ID", "In-Reply-To", "References", "Date")
@@ -169,7 +186,7 @@ class GmailInterface(BaseInterface):
                     "cc": [address for _, address in getaddresses([self._header_value(headers, "Cc")]) if address],
                     "subject": subject,
                     "content": body,
-                    "content_type": "text/plain",
+                    "content_type": content_type,
                     "headers": {
                         "message_id": header_values["Message-ID"],
                         "in_reply_to": header_values["In-Reply-To"],
@@ -179,8 +196,15 @@ class GmailInterface(BaseInterface):
                 },
             ))
 
+        if complete:
+            self._poll_epoch = started
+        return sorted(messages, key=lambda event: received[event["message"]["external_message_id"]])
+
+    def acknowledge_poll(self) -> None:
+        if self._poll_epoch is None:
+            return
         raw_cfg = json.loads(self.config.get("config_json", "{}"))
-        raw_cfg["last_poll_epoch"] = int(time.time())
+        raw_cfg["last_poll_epoch"] = self._poll_epoch
         db.interface_update(
             self.interface_id,
             self.config.get("name", self.name),
@@ -188,27 +212,36 @@ class GmailInterface(BaseInterface):
             bool(self.config.get("enabled", True)),
         )
 
-        return messages
-
     def route_reply(self, conversation_id: int, content: str) -> None:
         conv = db.conversation_get(conversation_id)
         last_msg = db.external_message_get_last_inbound(conversation_id)
 
         thread_id = conv["external_thread_id"] if conv else None
         to = last_msg["sender_display"] if last_msg else ""
-        subject = conv.get("subject", "") if conv else ""
+        subject = (conv.get("korechat_id") or "") if conv else ""
+        self._send_reply(to, subject, content, thread_id)
+
+    def route_email_reply(self, conversation_id: int, content: str, parent: dict) -> None:
+        anchor, references = reply_headers(parent)
+        self._send_reply(parent["sender"], parent["subject"], content, parent["external_thread_id"], anchor, references)
+
+    def _send_reply(self, to, subject, content, thread_id, anchor="", references="") -> None:
 
         command = build_email_send_command(
             recipient=to,
-            subject=f"Re: {subject}" if not subject.startswith("Re:") else subject,
+            subject=f"Re: {subject}" if not subject.lower().startswith("re:") else subject,
             content=content,
             content_type="text/plain",
             thread_id=thread_id,
+            in_reply_to=anchor or None,
         )
         message_data = command["message"]
         mime = MIMEText(message_data["content"])
         mime["To"] = message_data["recipient"]
         mime["Subject"] = message_data["subject"]
+        if anchor:
+            mime["In-Reply-To"] = anchor
+            mime["References"] = references
         raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
 
         body: dict = {"raw": raw}

@@ -69,6 +69,39 @@ class DeagelIngestTests(unittest.TestCase):
 
         self.assertFalse(is_article)
 
+    def test_one_good_page_does_not_hide_mostly_failed_feed(self):
+        status, stats = ingest._content_stats([1, 0, 0, 0], 0, 1)
+        self.assertEqual(status, "poor")
+        self.assertEqual(stats["average_quality"], .25)
+        self.assertEqual(stats["empty"], 3)
+
+    def test_json_graph_body_survives_empty_generic_extraction(self):
+        body = "An article with enough text. " * 55
+        html = '<script type="application/ld+json">{"@graph":[{"articleBody":"' + body + '"}]}</script>'
+        with patch.object(ingest.trafilatura, "bare_extraction", return_value=None):
+            accepted, _, text, _, meta = ingest._assess_html(html, "https://example.test/story")
+        self.assertTrue(accepted)
+        self.assertEqual(text, body.strip())
+        self.assertEqual(meta["extraction_method"], "json_ld")
+
+    def test_embedded_body_survives_short_summary(self):
+        entry = {"summary":"Teaser", "content":[{"value":"short"}, {"value":"<p>Long article body</p>"}]}
+        self.assertEqual(ingest._rss_entry_summary(entry), "Teaser")
+        self.assertEqual(ingest._embedded_body(entry), "Long article body")
+
+    def test_duplicate_link_does_not_end_crawl(self):
+        from types import SimpleNamespace
+        base = "https://example.test/"
+        def links(html, url):
+            return [base + str(i) for i in range(5)] if url == base else [base, base + "story"]
+        with (patch.object(ingest, "_extract_links", side_effect=links),
+              patch.object(ingest.httpx, "get", side_effect=lambda u, **kw: SimpleNamespace(url=u,text=u,raise_for_status=lambda:None)) as get,
+              patch.object(ingest, "_assess_html", return_value=(False,"","","",{})),
+              patch.object(ingest, "_log"), patch.object(ingest, "update_feed_status"),
+              patch.object(ingest, "update_feed_last_fetched")):
+            ingest.ingest_web_feed({"id":"test","name":"test","url":base})
+        self.assertEqual([c.args[0] for c in get.call_args_list].count(base + "story"), 1)
+
     def test_rss_entry_summary_prefers_summary_then_atom_content(self) -> None:
         self.assertEqual(
             ingest._rss_entry_summary({"summary": "<p>Public &amp; useful summary.</p>"}),

@@ -499,7 +499,12 @@ def extract_content(html_text: str) -> tuple[str, str]:
     Uses BeautifulSoup when available; falls back to the stdlib html.parser extractor.
     """
     if BS4_AVAILABLE:
-        return _extract_with_bs4(html_text)
+        from KoreCommon.article_text import extract_article
+        title, formatted = _extract_with_bs4(html_text)
+        if "|" in formatted and "<table" in html_text.lower():
+            return title, formatted
+        article = extract_article(html_text, formatted=formatted, title=title)
+        return title or article["title"], article["text"]
     return _extract_with_stdlib(html_text)
 
 

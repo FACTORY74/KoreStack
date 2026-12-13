@@ -43,6 +43,7 @@ UI_ASSETS        = ROOT / "KoreUI" / "UIElements" / "assets"
 STOP             = threading.Event()
 NAME_RE          = re.compile(r"^(?=.{1,120}$)[A-Za-z0-9][A-Za-z0-9 _-]*$")
 RUN_LOCK         = threading.Lock()
+HISTORY_LOCK     = threading.Lock()
 RUN_STATUSES: dict[str, dict] = {}
 TARGET_LABELS    = {"system_test": "System tests", "unit_test": "Unit tests", "network": "Network"}
 
@@ -137,13 +138,12 @@ def _finish_status(trigger: dict, *, error: str = "", detail: str = "") -> None:
 
 
 def _record_run(trigger: dict, *, attempted_at: datetime, error: str = "") -> None:
-    history = _read(RUN_HISTORY_FILE, {})
-    if not isinstance(history, dict):
-        history = {}
-    entries = history.get(trigger["id"], [])
-    entries.append({"attempted_at": attempted_at.isoformat(timespec="seconds"), "succeeded": not error, "error": error})
-    history[trigger["id"]] = entries[-50:]
-    _write(RUN_HISTORY_FILE, history)
+    with HISTORY_LOCK:
+        history = json.loads(RUN_HISTORY_FILE.read_text(encoding="utf-8")) if RUN_HISTORY_FILE.exists() else {}
+        entries = history.get(trigger["id"], [])
+        entries.append({"attempted_at": attempted_at.isoformat(timespec="seconds"), "succeeded": not error, "error": error})
+        history[trigger["id"]] = entries[-50:]
+        _write(RUN_HISTORY_FILE, history)
 
 
 def _fire(trigger: dict) -> str:
@@ -159,6 +159,8 @@ def _fire(trigger: dict) -> str:
         network_id = urllib.parse.quote(str(trigger.get("network_id") or ""), safe="")
         run = _http("POST", f"{_service_url('koreagentnetwork')}/api/networks/{network_id}/run", timeout=3600)
         nodes = ((run or {}).get("run") or {}).get("nodes", {})
+        if not isinstance(nodes, dict) or not nodes or run.get("ok") is False:
+            raise RuntimeError("Network returned no valid block results.")
         failed = [node_id for node_id, result in nodes.items() if result.get("status") != "completed"]
         if failed:
             raise RuntimeError(f"{len(failed)} block(s) failed: {', '.join(failed)}")
@@ -222,9 +224,9 @@ def _scheduler() -> None:
         now   = datetime.now()
         for trigger in _triggers():
             if trigger.get("enabled", True) and _due(trigger, state.get(trigger["id"]), now):
-                state[trigger["id"]] = now.isoformat(timespec="seconds")
-                _write(STATE_FILE, state)
-                _dispatch(trigger)
+                if _dispatch(trigger):
+                    state[trigger["id"]] = now.isoformat(timespec="seconds")
+                    _write(STATE_FILE, state)
         STOP.wait(20)
 
 

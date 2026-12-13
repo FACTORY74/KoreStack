@@ -79,6 +79,7 @@ from functools import lru_cache
 from uuid import uuid4
 
 import httpx
+from concurrent.futures import ThreadPoolExecutor
 
 from KoreCommon.suite_paths import get_suite_urls_map
 from system_skills.WorkingData.collections import store as datasets_store
@@ -190,34 +191,34 @@ def _expand_records_with_full_text(
     *,
     client: httpx.Client | None = None,
     base_url: str = "",
+    preserve_failed: bool = False,
 ) -> tuple[list[dict], list[str]]:
     resolved_base = str(base_url or _get_koredata_gateway_base_url()).strip()
     expanded: list[dict] = []
     failures: list[str] = []
 
-    for index, record in enumerate(records, start=1):
+    def fetch(record: dict) -> tuple[dict, str]:
         if any(str(record.get(field) or "").strip() for field in ("page_text", "body", "content", "text")):
-            expanded.append(dict(record))
-            continue
+            return dict(record), ""
         refid = str(record.get("artifact_ref") or "").strip()
         if not refid:
-            failures.append(f"row {index} missing artifact_ref")
-            continue
+            return dict(record), "missing artifact_ref"
         try:
             payload = _fetch_full_text_payload(refid, client=client, base_url=resolved_base)
-        except Exception as exc:
-            failures.append(f"row {index} fetch failed: {exc}")
-            continue
+        except (RuntimeError, httpx.HTTPError, OSError) as exc:
+            return dict(record), f"fetch failed: {exc}"
 
         error_text = str(payload.get("error") or "").strip()
         if error_text:
-            failures.append(f"row {index} fetch failed: {error_text}")
-            continue
+            return dict(record), f"fetch failed: {error_text}"
+        return {**record, **payload, "artifact_ref": refid}, ""
 
-        merged = dict(record)
-        merged.update(payload)
-        merged["artifact_ref"] = refid
-        expanded.append(merged)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for index, (row, error) in enumerate(pool.map(fetch, records, buffersize=4), start=1):
+            if error:
+                failures.append(f"row {index} {error}")
+            if not error or preserve_failed:
+                expanded.append(row)
 
     return expanded, failures
 
@@ -1107,14 +1108,17 @@ def dataset_expand_full_text(
 
     try:
         with httpx.Client(timeout=_FULL_TEXT_TIMEOUT_SECS) as client:
-            expanded_records, failures = _expand_records_with_full_text(selected, client=client)
+            expanded_records, failures = _expand_records_with_full_text(selected, client=client, preserve_failed=replace)
     except Exception as exc:
         return f"Error during dataset_expand_full_text: {exc}"
 
-    if not expanded_records:
+    successful = len(selected) - len(failures)
+    if not successful:
         detail = f" First failure: {failures[0]}." if failures else ""
         return f"Error during dataset_expand_full_text: no records were expanded.{detail}"
 
+    if replace:
+        expanded_records = records[:start] + expanded_records + records[start + len(selected):]
     target_name = dataset["name"] if replace else (save_as.strip().lower() if save_as else _derive_name(dataset["name"], "fulltext", session_id))
     history = list(dataset.get("history") or [])
     history.append(
@@ -1122,7 +1126,7 @@ def dataset_expand_full_text(
             op="expand_full_text",
             prompt=f"offset={selection['offset']}, limit={selection['limit']}",
             kept=len(expanded_records),
-            dropped=len(selected) - len(expanded_records),
+            dropped=0 if replace else len(failures),
             fields=["artifact_ref"],
             replaced=replace,
         )
@@ -1145,7 +1149,7 @@ def dataset_expand_full_text(
     action = "Replaced" if replace else "Created"
     message = (
         f"{action} dataset '{saved['name']}' from '{dataset['name']}' via full-text expansion - "
-        f"expanded {len(expanded_records)}/{len(selected)} selected records."
+        f"expanded {successful}/{len(selected)} selected records."
     )
     message += (
         f" Full text is stored in Working Data; call working_data_get(name='{saved['name']}') "
@@ -1431,7 +1435,7 @@ def dataset_rank(
     fields: list[str] = None,
     excerpt_chars: int = 700,
     offset: int = 0,
-    limit: int = _MAX_RANK_CANDIDATES,
+    limit: int = 0,
     session_id: str | None = None,
 ) -> str:
     """Rank records and save the top bounded subset; score uses direct numeric ordering."""
@@ -1453,8 +1457,7 @@ def dataset_rank(
     if not records:
         return f"Error: dataset '{dataset['name']}' is empty."
     start = _coerce_non_negative_int(offset)
-    candidate_limit = _coerce_non_negative_int(limit) or _MAX_RANK_CANDIDATES
-    candidate_limit = min(candidate_limit, _MAX_RANK_CANDIDATES)
+    candidate_limit = _coerce_non_negative_int(limit) or len(records)
     candidate_slice, selection = _select_records(records, offset=start, limit=candidate_limit)
     if not candidate_slice:
         return f"Error: dataset '{dataset['name']}' ranking selection is empty."
@@ -1477,21 +1480,20 @@ def dataset_rank(
                 )[:requested_count]
             ]
         except (KeyError, TypeError, ValueError):
-            ranked_indices = []
+            return "Error: score ranking requires a numeric score on every selected record."
 
-    candidate_records = []
+    cursor = start if not ranked_indices else start + len(candidate_slice)
+    end = start + len(candidate_slice)
     safe_excerpt_chars = min(max(0, _coerce_non_negative_int(excerpt_chars)), 700)
-    for index, record in enumerate(candidate_slice, start=selection["offset"]):
-        projected = _project_record(record, fields, safe_excerpt_chars)
-        candidate_records.append({"index": index, **projected})
-    candidate_payload = json.dumps(candidate_records, ensure_ascii=False)
-    if len(candidate_payload) > _MAX_RANK_PAYLOAD_CHARS:
-        return (
-            f"Error: ranking selection is {len(candidate_payload):,} characters. Narrow fields or use a smaller "
-            f"offset/limit page (maximum {_MAX_RANK_CANDIDATES} candidates)."
-        )
-
-    if not ranked_indices:
+    while cursor < end:
+        stop = min(end, cursor + _MAX_RANK_CANDIDATES - len(ranked_indices))
+        batch = ranked_indices + list(range(cursor, stop))
+        candidate_payload = json.dumps([
+            {**_project_record(records[i], fields, safe_excerpt_chars), "index": i} for i in batch
+        ], ensure_ascii=False)
+        if len(candidate_payload) > _MAX_RANK_PAYLOAD_CHARS:
+            return "Error: ranking batch too large. Narrow fields or reduce excerpt_chars."
+        cursor = stop
         try:
             from llm_client import call_llm_chat as _call_llm_chat
             from llm_client import get_active_model as _get_active_model
@@ -1529,14 +1531,14 @@ def dataset_rank(
         except Exception as exc:
             return f"Error during dataset ranking: {exc}"
 
+        ranked_indices = []
         for raw_index in raw_indices:
-            if isinstance(raw_index, int) and 0 <= raw_index < len(records) and raw_index not in ranked_indices:
+            if type(raw_index) is int and raw_index in batch and raw_index not in ranked_indices:
                 ranked_indices.append(raw_index)
             if len(ranked_indices) >= requested_count:
                 break
-    required_count = requested_count
-    if len(ranked_indices) != required_count:
-        return f"Error during dataset ranking: expected {required_count} valid distinct indices, got {len(ranked_indices)}."
+        if len(ranked_indices) != requested_count:
+            return f"Error during dataset ranking: expected {requested_count} valid distinct indices, got {len(ranked_indices)}."
 
     selected = [records[index] for index in ranked_indices]
     target_name = save_as.strip().lower() if save_as else _derive_name(dataset["name"], "ranked", session_id)
@@ -1589,7 +1591,7 @@ def ingest_auto_dataset(source_tool: str, source_args: dict, records: list[dict]
 
 def auto_route_tool_result(tool_name: str, arguments: dict, raw_result: object, session_id: str | None = None) -> str | None:
     normalized_tool = str(tool_name or "").strip().lower()
-    if normalized_tool.startswith("dataset_"):
+    if normalized_tool.startswith(("dataset_", "working_data_")):
         return None
 
     records: list[dict] | None = None

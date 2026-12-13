@@ -615,7 +615,6 @@ def _run_network(network: dict) -> dict[str, Any]:
     started  = time.monotonic()
     excluded = 0.0
     order    = _execution_order(network)
-    nodes    = {node["id"]: node for node in network["nodes"]}
     incoming = _incoming(network)
     session  = _new_session(network)
     results  = session["results"]

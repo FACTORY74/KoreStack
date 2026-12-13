@@ -20,7 +20,6 @@ from __future__ import annotations
 # - _rebuild_schema: Implements the  rebuild schema operation for this module.
 # - _write_metadata: Implements the  write metadata operation for this module.
 # - _counts: Implements the  counts operation for this module.
-# - _iter_indexed_files: Implements the  iter indexed files operation for this module.
 # - _insert_file: Implements the  insert file operation for this module.
 # - _insert_symbols: Implements the  insert symbols operation for this module.
 # - _insert_symbol_row: Implements the  insert symbol row operation for this module.
@@ -31,7 +30,6 @@ from __future__ import annotations
 # - _attribute_chain: Implements the  attribute chain operation for this module.
 # - _module_name_for: Implements the  module name for operation for this module.
 # - _decode_source: Implements the  decode source operation for this module.
-# - _should_skip: Implements the  should skip operation for this module.
 # - _rel_path: Implements the  rel path operation for this module.
 # - _format_class_signature: Implements the  format class signature operation for this module.
 # - _format_function_signature: Implements the  format function signature operation for this module.
@@ -42,6 +40,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import sqlite3
 from contextlib import closing
 from contextlib import contextmanager
@@ -73,11 +72,11 @@ def index_path_for(root: Path) -> Path:
     return root / WORKSPACE_INDEX_FILENAME
 
 
-def build_workspace_index(root: Path) -> dict:
+def build_workspace_index(root: Path, *, inventory=None) -> dict:
     root       = root.resolve()
     index_path = index_path_for(root)
     now        = datetime.now(timezone.utc).isoformat()
-    entries    = list(_iter_indexed_files(root))
+    entries    = (inventory or scan_workspace(root)).files
 
     with closing(sqlite3.connect(index_path)) as conn:
         conn.row_factory = sqlite3.Row
@@ -376,15 +375,25 @@ def _counts(conn: sqlite3.Connection) -> dict:
     }
 
 
-def _iter_indexed_files(root: Path):
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if _should_skip(path, root):
-            continue
-        if path.suffix.lower() not in {".py", ".pyi"}:
-            continue
+@dataclass(slots=True)
+class WorkspaceInventory:
+    directories: list[Path]
+    files:       list[IndexedFile]
+
+
+def scan_workspace(root: Path) -> WorkspaceInventory:
+    directories = []
+    candidates  = []
+    for current, subdirs, filenames in os.walk(root):
+        subdirs[:] = [name for name in subdirs if name not in _SKIP_DIRS]
+        folder = Path(current)
+        directories.append(folder)
+        candidates.extend(folder / name for name in filenames if name.lower().endswith((".py", ".pyi")))
+    entries = []
+    for path in sorted(candidates):
         try:
+            if not path.is_file() or path.stat().st_size > _MAX_FILE_BYTES:
+                continue
             raw = path.read_bytes()
         except OSError:
             continue
@@ -395,14 +404,15 @@ def _iter_indexed_files(root: Path):
             tree = ast.parse(source, filename=str(path))
         except SyntaxError:
             continue
-        yield IndexedFile(
+        entries.append(IndexedFile(
             path         = _rel_path(path, root),
             size_bytes   = len(raw),
             content_hash = hashlib.sha256(raw).hexdigest(),
             module_name  = _module_name_for(path, root),
             source       = source,
             tree         = tree,
-        )
+        ))
+    return WorkspaceInventory(sorted(directories), entries)
 
 
 def _insert_file(conn: sqlite3.Connection, entry: IndexedFile) -> int:
@@ -651,20 +661,12 @@ def _module_name_for(path: Path, root: Path) -> str:
 
 
 def _decode_source(raw: bytes) -> str:
-    for encoding in ("utf-8", "utf-8-sig", "cp1252"):
+    for encoding in ("utf-8-sig", "cp1252"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:
             continue
     return raw.decode("utf-8", errors="ignore")
-
-
-def _should_skip(path: Path, root: Path) -> bool:
-    try:
-        rel_parts = path.relative_to(root).parts
-    except ValueError:
-        return True
-    return any(part in _SKIP_DIRS for part in rel_parts)
 
 
 def _rel_path(path: Path, root: Path) -> str:

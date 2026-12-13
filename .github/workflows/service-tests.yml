@@ -1,4 +1,4 @@
-name: Focused service tests
+name: KoreStack regression suite
 
 on:
   push:
@@ -21,7 +21,5 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: python -m pip install --require-hashes -r requirements.txt
-      - name: Test KoreLiveWeb service boundary
-        run: python -m KoreUnitTest.run_file Data/datacontrol/koreunittest/tests/KoreLiveWeb/test_web_fetch_result.py
-      - name: Test KoreCron service boundary
-        run: python -m KoreUnitTest.run_file Data/datacontrol/koreunittest/tests/KoreCron/test_api.py
+      - name: Run versioned regression suite
+        run: python -m KoreUnitTest.run_suite

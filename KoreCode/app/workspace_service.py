@@ -691,7 +691,7 @@ def read_file_payload(workspace: WorkspaceService, path: str) -> dict:
     }
 
 
-def context_payload(workspace: WorkspaceService, path: str, start_line: int | None, end_line: int | None, include_workspace: bool) -> dict:
+def context_payload(workspace: WorkspaceService, path: str, start_line: int | None, end_line: int | None, include_workspace: bool, query: str | None = None) -> dict:
     candidate = workspace.resolve_relative_path(path)
     if not candidate.exists():
         raise HTTPException(status_code=404, detail='File not found')
@@ -699,7 +699,7 @@ def context_payload(workspace: WorkspaceService, path: str, start_line: int | No
         raise HTTPException(status_code=400, detail='Path is not a file')
     if not is_probably_text(candidate):
         raise HTTPException(status_code=415, detail='Binary files are not supported')
-    return build_context_pack(workspace, candidate, start_line, end_line, query=None, include_workspace=include_workspace)
+    return build_context_pack(workspace, candidate, start_line, end_line, query=query, include_workspace=include_workspace)
 
 
 def python_function_payload(workspace: WorkspaceService, path: str, symbol: str) -> dict:

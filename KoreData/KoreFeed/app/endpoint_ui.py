@@ -8,7 +8,6 @@
 # - _add_next_mins: Implements the  add next mins operation for this module.
 # - _normalise_entry_text: Implements the  normalise entry text operation for this module.
 # - _normalise_entry_for_display: Implements the  normalise entry for display operation for this module.
-# - _filter_results_by_date: Implements the  filter results by date operation for this module.
 # - register_feed_ui: Registers feed ui for this module.
 # - route_root: Implements the route root operation for this module.
 # - route_ui: Implements the route ui operation for this module.
@@ -145,20 +144,6 @@ def _normalise_entry_for_display(entry: dict) -> dict:
         if isinstance(metadata.get("tags"), list):
             metadata["tags"] = [_normalise_entry_text(tag) for tag in metadata["tags"]]
     return entry
-
-
-def _filter_results_by_date(results: list[dict], since: Optional[str], until: Optional[str]) -> list[dict]:
-    filtered: list[dict] = []
-    since_prefix = str(since or "").strip()
-    until_prefix = str(until or "").strip()
-    for result in results:
-        published = str(result.get("published") or "")
-        if since_prefix and (not published or published[:10] < since_prefix):
-            continue
-        if until_prefix and (not published or published[:10] > until_prefix):
-            continue
-        filtered.append(result)
-    return filtered
 
 
 def register_feed_ui(app: FastAPI) -> None:

@@ -64,6 +64,35 @@ from conversation_state import encode_background_context
 from sessions.tool_selection import clear_session_tools_active
 
 
+def _metadata(message):
+    raw = message.get("metadata")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _paired_messages(messages):
+    """Pair overlapping web prompts by ID, with latest-inbound fallback for older turns."""
+    pairs   = []
+    pending = {}
+    for message in messages:
+        if not (message.get("content") or "").strip():
+            continue
+        if message.get("direction") == "inbound":
+            key = message.get("id") or -len(pairs) - 1
+            pending[key] = len(pairs)
+            pairs.append([message, None])
+        elif message.get("direction") == "outbound" and pending:
+            target = message.get("reply_to") or _metadata(message).get("reply_to")
+            index  = pending.pop(target or next(reversed(pending)), None)
+            if index is not None:
+                pairs[index][1] = message
+    return pairs
+
+
 class SessionService:
     def __init__(
         self,
@@ -199,7 +228,7 @@ class SessionService:
         try:
             conv_id = self.kc_conversation_id_for_session(session_id)
             if conv_id is not None:
-                messages = self.kc_get(f"/conversations/{conv_id}/messages?limit=1000")
+                messages = self.kc_get(f"/conversations/{conv_id}/messages?latest=true&limit=1000")
                 result   = {"messages": messages if isinstance(messages, list) else []}
             else:
                 external_id = self.kc_external_id_for_session(session_id)
@@ -211,39 +240,22 @@ class SessionService:
         if not isinstance(result, dict):
             return []
         messages = result.get("messages") or []
-        turns: list[dict] = []
-        pending_prompt: dict | None = None
-        for message in messages:
-            direction = message.get("direction")
-            content   = (message.get("content") or "").strip()
-            if not content:
-                continue
-            if direction == "inbound":
-                pending_prompt = {
-                    "role":       "user",
-                    "content":    content,
+        turns = []
+        for prompt, reply in _paired_messages(messages):
+            for role, message in (("user", prompt), ("assistant", reply)):
+                if message is None:
+                    continue
+                turn = {
+                    "role":       role,
+                    "content":    message["content"].strip(),
                     "created_at": message.get("created_at"),
                     "message_id": message.get("id"),
                 }
-            elif direction == "outbound" and pending_prompt is not None:
-                turns.append(pending_prompt)
-                try:
-                    metadata = json.loads(message.get("metadata") or "{}")
-                except (TypeError, json.JSONDecodeError):
-                    metadata = {}
-                telemetry = metadata.get("telemetry") if isinstance(metadata, dict) else None
-                assistant_turn = {
-                    "role":       "assistant",
-                    "content":    content,
-                    "created_at": message.get("created_at"),
-                    "message_id": message.get("id"),
-                }
-                if isinstance(telemetry, dict):
-                    assistant_turn["telemetry"] = telemetry
-                turns.append(assistant_turn)
-                pending_prompt = None
-        if pending_prompt is not None:
-            turns.append(pending_prompt)
+                if role == "assistant":
+                    telemetry = _metadata(message).get("telemetry")
+                    if isinstance(telemetry, dict):
+                        turn["telemetry"] = telemetry
+                turns.append(turn)
         return turns
 
     def kc_ensure_conversation(self, session_id: str) -> dict | None:
@@ -279,8 +291,9 @@ class SessionService:
             return None
         message = self.kc_post(f"/conversations/{conv['id']}/messages", {
             "direction":      "inbound",
-            "content":        content,
-            "sender_display": session_id,
+            "content":          content,
+            "response_payload": {"correlate_reply": True},
+            "sender_display":   session_id,
             "status":         "received",
         })
         if not isinstance(message, dict):
@@ -331,22 +344,13 @@ class SessionService:
         )
 
         try:
-            messages = self.kc_get(f"/conversations/{conv['id']}/messages?summarised=0&limit=1000") or []
+            messages = self.kc_get(f"/conversations/{conv['id']}/messages?summarised=0&latest=true&limit=1000") or []
         except HTTPException:
             messages = []
 
-        pending_prompt: str | None = None
-        for message in messages:
-            direction = message.get("direction")
-            content   = (message.get("content") or "").strip()
-            if not content:
-                continue
-            if direction == "inbound":
-                pending_prompt = content
-                continue
-            if direction == "outbound" and pending_prompt is not None:
-                history.add(pending_prompt, content)
-                pending_prompt = None
+        for prompt, reply in _paired_messages(messages):
+            if reply is not None:
+                history.add(prompt["content"].strip(), reply["content"].strip())
         return history
 
     def _history_turns(self, history) -> list[dict]:

@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -62,6 +63,23 @@ class KoreDocsAgentProposalTests(unittest.TestCase):
             ["file_id", "expected_revision", "proposed_content", "summary"],
         )
         self.assertNotIn("koredocs_proposal_apply", tools)
+
+    def test_repeated_write_timestamp_advances_revision(self) -> None:
+        created  = korefile.create_file(1, "collision.koredoc", "# Original")
+        revision = created["revision"]
+        write    = korefile.write_text_file
+
+        def same_tick(path, *args, **kwargs):
+            result = write(path, *args, **kwargs)
+            if path.name == "collision.koredoc":
+                os.utime(path, ns=(revision, revision))
+            return result
+
+        with patch.object(korefile, "write_text_file", side_effect=same_tick):
+            updated = korefile.update_file(created["id"], "# Updated")
+        self.assertGreater(updated["revision"], revision)
+        with self.assertRaises(korefile.ConflictError):
+            korefile.update_file(created["id"], "# Stale", expected_revision=revision)
 
     def test_stale_proposal_cannot_replace_newer_content(self) -> None:
         created = korefile.create_file(1, "stale-proposal.koredoc", "# Original")

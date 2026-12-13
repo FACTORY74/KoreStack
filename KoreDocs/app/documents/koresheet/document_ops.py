@@ -41,7 +41,6 @@ from .core import (
     _sheet_ensure_headers,
     _sheet_find_label_matches,
     _sheet_header_map,
-    _sheet_headers_for_range,
     _sheet_last_used_row,
     _sheet_next_append_row,
     _sheet_parse_addr,
@@ -51,8 +50,6 @@ from .core import (
     _sheet_summary,
     _sheet_table_headers,
     _sheet_table_rows,
-    _sheet_unique_headers,
-    _sheet_used_range,
     _sheet_write_headers,
     _sheet_write_row_values,
 )
@@ -446,7 +443,7 @@ def create_sheet_table(
     doc_title = title or name.rsplit('.', 1)[0]
     doc = _sheet_build_table_doc(doc_title, headers, rows or [], header_row=header_row, start_col=start_col)
     content = json.dumps(doc, indent=2)
-    return _create_serialized_file(folder_path, name, 'koresheet', content, {'title': doc_title})
+    return korefile.create_serialized_file(folder_path, name, 'koresheet', content, {'title': doc_title})
 
 
 def create_compounding_schedule(
@@ -462,7 +459,7 @@ def create_compounding_schedule(
     doc_title = title or name.rsplit('.', 1)[0]
     doc = _sheet_compounding_doc(doc_title, principal, annual_rate, years)
     content = json.dumps(doc, indent=2)
-    created = _create_serialized_file(folder_path, name, 'koresheet', content, {'title': doc_title})
+    created = korefile.create_serialized_file(folder_path, name, 'koresheet', content, {'title': doc_title})
     final_row = years + 4
     return {
         **created,

@@ -19,6 +19,7 @@
 # - to_dict: Implements the to dict operation for this module.
 # - display_name: Implements the display name operation for this module.
 # ====================================================================================================
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,22 @@ class ToolCallResult:
     def is_error(self) -> bool:
         return self.status != "ok"
 
+    def failure_details(self) -> dict:
+        payload = self.result
+        if isinstance(payload, str) and payload.lstrip().startswith("{"):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError:
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        error = payload.get("error")
+        detail = error if isinstance(error, dict) else payload
+        category = str(detail.get("code") or "tool_error")
+        retryable = detail.get("retryable", category in {"network_error", "timeout", "unavailable"}) is True
+        return {"category": category, "retryable": retryable,
+                "guidance": "Check current state before retrying." if retryable else "Correct the request or choose another approach."}
+
     def get(self, key: str, default: Any = None) -> Any:
         return self.to_dict().get(key, default)
 
@@ -54,6 +71,7 @@ class ToolCallResult:
             "status": self.status,
             "error": self.error,
             "is_error": self.is_error,
+            **(self.failure_details() if self.is_error else {}),
         }
 
     def display_name(self) -> str:

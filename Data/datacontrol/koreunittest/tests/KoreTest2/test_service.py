@@ -54,6 +54,11 @@ class KoreTest2ServiceTests(unittest.TestCase):
                 service._run_case(case, "Build 1", service.time.monotonic() + 60)
                 service._run_case(case, "Build 2", service.time.monotonic() + 60)
                 result = service.grid()
+                case["path"].write_text('{"prompt":"changed"}', encoding="utf-8")
+                self.assertEqual(service.summary()["pending"], 1)
+                self.assertNotIn("Build 2", service.grid()["tests"][0]["results"])
+                self.assertEqual(service.run_detail(case["id"])["status"], "pending")
+                self.assertEqual(service.run_detail(case["id"], "Build 1")["status"], "passed")
         self.assertEqual(result["builds"], ["Build 2", "Build 1"])
         self.assertEqual(result["tests"][0]["results"]["Build 1"]["status"], "passed")
 
@@ -110,15 +115,24 @@ class KoreTest2ServiceTests(unittest.TestCase):
         self.assertEqual(judge.call_args_list[0].args[1:], ("Capital of France?", "Paris"))
 
     def test_summary_counts_the_current_build(self) -> None:
-        with patch.object(service, "grid", return_value={
-            "build_id": "Build 1",
-            "active": True,
-            "tests": [
-                {"results": {"Build 1": {"status": "passed"}}},
-                {"results": {"Build 1": {"status": "timeout"}}},
-                {"results": {}},
-            ],
-        }):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(service, "DB_PATH", Path(tmp) / "results.sqlite3"),
+            patch.object(service, "build_id", return_value="Build 1"),
+            patch.object(service, "_ACTIVE", True),
+            patch.object(service, "cases", return_value=[{"id": name, "prompt": name, "spec": {}} for name in ("a", "b", "c")]),
+        ):
+            conn = service._db()
+            try:
+                for name, state in (("a", "passed"), ("b", "timeout")):
+                    conn.execute(
+                        "INSERT INTO results (test_id, build_id, status, started_at, log_path, summary_json, case_hash) "
+                        "VALUES (?, 'Build 1', ?, '2026-12-13', '', '{}', ?)",
+                        (name, state, service._case_hash({"id": name, "prompt": name, "spec": {}})),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
             result = service.summary()
         self.assertEqual({k: result[k] for k in ("build_id", "active", "total", "passed", "failed", "pending")}, {"build_id": "Build 1", "active": True, "total": 3, "passed": 1, "failed": 1, "pending": 1})
 

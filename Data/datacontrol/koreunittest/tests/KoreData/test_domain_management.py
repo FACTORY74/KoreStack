@@ -41,6 +41,16 @@ class DomainManagementTests(unittest.TestCase):
             if path.is_file():
                 path.unlink()
 
+    def test_feed_quality_survives_status_reload(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(feed_manager, "FEEDS_DIR", Path(folder)):
+            feed = feed_manager.add_feed("Quality", "News", "https://example.test/news", 60)
+            status, stats = ingest._content_stats([.7, .2, 0], 1, 1)
+            feed_manager.update_feed_status(feed["id"], "ok", content_status=status, diagnostics=stats)
+            feed_manager.update_feed_last_fetched(feed["id"])
+            saved = feed_manager.get_feed(feed["id"])
+            self.assertEqual(saved["diagnostics"], stats)
+            self.assertEqual(saved["content_status"], "summary")
+
     def test_legacy_dot_db_deletion_does_not_delete_underscore_db(self) -> None:
         legacy_path = database.DATA_DIR / ".db"
         sqlite3.connect(legacy_path).close()

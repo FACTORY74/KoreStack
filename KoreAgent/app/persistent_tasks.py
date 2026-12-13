@@ -58,6 +58,7 @@ class PlanItem(BaseModel):
 
 class TaskOrganization(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    strategy: Literal["direct", "batch", "research", "monitor", "investigate"] = "research"
     task_summary: str = Field(min_length=1, max_length=1000)
     deliverable: str = Field(min_length=1, max_length=1000)
     acceptance_checks: list[str] = Field(min_length=1, max_length=20)
@@ -127,6 +128,8 @@ class Step(BaseModel):
     summary: str = Field(min_length=1, max_length=8000)
     next_action: str | None = Field(default="", max_length=2000)
     organization: TaskOrganization | None = None
+    batch_items: list[str] = Field(default_factory=list, max_length=10000)
+    batch_results: dict[str, str] = Field(default_factory=dict, max_length=10)
     exploration_plan: list[ExplorationApproach] | None = Field(default=None, min_length=2, max_length=MAX_EXPLORATION_BRANCHES)
     exploration_result: ExplorationResult | None = None
     exploration_decision: ExplorationDecision | None = None
@@ -207,6 +210,170 @@ def demonstrate(task, folder):
     return Step(status="continue", summary=f"Verified {names[-1]}", next_action=f"Create {number+1:02}.txt")
 
 
+def evaluate_step(task, runner, clock):
+    """Run one step outside the transaction and apply checkpoint and retry rules."""
+    try:
+        step = demonstrate(task, Path(task["folder"])) if task["kind"] == "demo" else runner(task)
+        task["prompt_tokens_used"] = task.get("prompt_tokens_used", 0) + step.prompt_tokens
+        task["completion_tokens_used"] = task.get("completion_tokens_used", 0) + step.completion_tokens
+        task["tokens_used"] = task["prompt_tokens_used"] + task["completion_tokens_used"]
+        if step.retryable and step.status != "continue":
+            raise ValueError("Retryable checkpoints must use status=continue")
+        if step.status == "continue" and not step.next_action:
+            raise ValueError("Missing next action. Review the reported result. " + step.summary)
+        previous_attempt = {
+            name: value for name, value in (task.get("attempts") or [{}])[-1].items()
+            if name not in ("cycle", "at")
+        }
+        structured_progress = (
+            bool(step.batch_items or step.batch_results) or
+            (bool(step.plan) and [item.model_dump() for item in step.plan] != task.get("plan", []))
+            or (step.attempt is not None and step.attempt.model_dump() != previous_attempt)
+            or (step.exploration_plan is not None and [
+                item.model_dump() for item in step.exploration_plan
+            ] != task.get("exploration_plan", []))
+            or step.exploration_result is not None
+            or step.exploration_decision is not None
+            or step.completion_evidence != task.get("completion_evidence", "")
+            or step.unmet_criteria != task.get("unmet_criteria", [])
+        )
+        if (step.status == "continue" and step.summary == task["summary"]
+                and step.next_action == task["next_action"] and not structured_progress):
+            raise ValueError("Repeated checkpoint without progress")
+        if step.batch_items:
+            task["batch_items"] = step.batch_items
+        if step.batch_results:
+            task.setdefault("batch_results", {}).update(step.batch_results)
+        if step.plan:
+            updated_plan = [item.model_dump() for item in step.plan]
+            if updated_plan != task.get("plan", []):
+                revisions = task.get("plan_history", [])
+                revisions.append({
+                    "cycle": task["cycles"],
+                    "at": clock(),
+                    "steps": updated_plan,
+                })
+                task["plan_history"] = revisions[-50:]
+            task["plan"] = updated_plan
+        if step.organization is not None:
+            task["organization"] = step.organization.model_dump()
+        if step.exploration_plan is not None:
+            task["exploration_plan"] = [item.model_dump() for item in step.exploration_plan]
+        if step.exploration_result is not None:
+            results = task.get("exploration_results", [])
+            result = step.exploration_result.model_dump()
+            results = [item for item in results if item.get("branch_id") != result["branch_id"]]
+            results.append(result)
+            task["exploration_results"] = results
+        if step.exploration_decision is not None:
+            task["exploration_decision"] = step.exploration_decision.model_dump()
+        if step.attempt:
+            attempts = task.get("attempts", [])
+            attempt = step.attempt.model_dump()
+            attempt.update(cycle=task["cycles"], at=clock())
+            attempts.append(attempt)
+            task["attempts"] = attempts[-100:]
+        if step.quality_review:
+            task["quality_review"] = step.quality_review
+        if step.reviewer_verdict:
+            task["reviewer_verdict"] = step.reviewer_verdict
+            task["reviewer_findings"] = step.reviewer_findings
+            reviews = task.get("review_history", [])
+            reviews.append({
+                "cycle": task["cycles"],
+                "at": clock(),
+                "verdict": step.reviewer_verdict,
+                "findings": step.reviewer_findings,
+            })
+            task["review_history"] = reviews[-50:]
+        task.update(summary=step.summary, next_action=step.next_action or "",
+                    retries=task["retries"] + 1 if step.retryable else 0,
+                    criteria_met=step.criteria_met, completion_evidence=step.completion_evidence,
+                    unmet_criteria=step.unmet_criteria)
+        if not step.retryable:
+            task["last_valid_summary"] = step.summary
+        if step.retryable:
+            if task["retries"] <= MAX_AUTOMATIC_RECOVERY_ATTEMPTS:
+                status, delay, event = "sleeping", task["interval"], "Retry"
+                message = (
+                    f"Automatic recovery {task['retries']}/{MAX_AUTOMATIC_RECOVERY_ATTEMPTS} "
+                    "scheduled after the agent failed to return a usable checkpoint."
+                )
+            else:
+                status, delay, event = "blocked", 0, "Review required"
+                message = (
+                    f"Automatic recovery exhausted after {MAX_AUTOMATIC_RECOVERY_ATTEMPTS} attempts. "
+                    "Review the latest log and any file changes before resuming."
+                )
+        else:
+            unfinished_plan = [
+                item for item in task.get("plan", [])
+                if item.get("status") not in ("completed", "skipped")
+            ]
+            completion_verified = (
+                step.criteria_met is True
+                and bool(step.completion_evidence.strip())
+                and not step.unmet_criteria
+                and not unfinished_plan
+                and (task["kind"] != "agent" or step.reviewer_verdict == "accepted")
+            )
+            if step.status == "completed" and not completion_verified:
+                issues = []
+                if step.criteria_met is not True:
+                    issues.append("all success criteria were not explicitly verified")
+                if not step.completion_evidence.strip():
+                    issues.append("completion evidence was missing")
+                if step.unmet_criteria:
+                    issues.append("unmet criteria: " + "; ".join(step.unmet_criteria))
+                if unfinished_plan:
+                    issues.append("persistent plan has unfinished steps")
+                if task["kind"] == "agent" and step.reviewer_verdict != "accepted":
+                    issues.append("separate completion review was not accepted")
+                reason = "Completion rejected: " + "; ".join(issues) + "."
+                if step.next_action or step.unmet_criteria or unfinished_plan:
+                    task["criteria_met"] = False
+                    if unfinished_plan:
+                        remaining = "; ".join(
+                            str(item.get("title") or item.get("id") or "untitled")
+                            for item in unfinished_plan[:5]
+                        )
+                        task["unmet_criteria"] = list(dict.fromkeys(
+                            task["unmet_criteria"] + ["Complete remaining plan steps: " + remaining]
+                        ))
+                    if not task["next_action"]:
+                        task["next_action"] = (
+                            "Complete plan step: "
+                            + str(unfinished_plan[0].get("title") or unfinished_plan[0].get("id"))
+                            if unfinished_plan
+                            else "Address the unmet success criteria and verify the result."
+                        )
+                    status, delay, event = "sleeping", task["interval"], "Checkpoint"
+                    message = reason + " Continuing with: " + task["next_action"]
+                else:
+                    status, delay, event = "blocked", 0, "Review required"
+                    message = reason + " Review the checkpoint and resume with a specific next action."
+            else:
+                status  = "sleeping" if step.status == "continue" else step.status
+                delay   = task["interval"]
+                event   = "Review required" if step.status == "blocked" else "Checkpoint"
+                message = step.summary
+            if (status == "sleeping" and task.get("max_total_tokens") is not None
+                    and task["tokens_used"] >= task["max_total_tokens"]):
+                status, delay, event = "failed", 0, "Limit"
+                message += " Total model-token budget reached."
+    except Unavailable as exc:
+        task["retries"] += 1
+        status  = "sleeping" if task["retries"] <= 3 else "failed"
+        delay   = 30 * 2 ** (task["retries"] - 1)
+        event   = "Retry" if status == "sleeping" else "Failed"
+        message = str(exc)
+    except Exception as exc:
+        status, delay, event, message = "blocked", 0, "Review required", str(exc) or type(exc).__name__
+        if task["kind"] == "demo":
+            task["cycles"] -= 1
+    return status, delay, event, message
+
+
 class TaskStore:
     def __init__(self, root: Path, output: Path, clock=time.time):
         self.path   = root / "persistent_tasks.sqlite3"
@@ -273,8 +440,19 @@ class TaskStore:
             self.save(db, task, "Created", "Waiting for the execution queue")
         return task
 
-    def listing(self):
+    def listing(self, summary=False):
         with self.connect() as db:
+            if summary:
+                db.row_factory = sqlite3.Row
+                return [dict(row) for row in db.execute("""
+                    SELECT id, status, json_extract(body, '$.kind') AS kind,
+                           substr(json_extract(body, '$.objective'), 1, 180) AS objective,
+                           json_extract(body, '$.cycles') AS cycles,
+                           json_extract(body, '$.max_cycles') AS max_cycles,
+                           json_extract(body, '$.updated') AS updated,
+                           json_extract(body, '$.run_number') AS run_number
+                    FROM tasks ORDER BY rowid DESC
+                """)]
             return [json.loads(row[0]) for row in db.execute("SELECT body FROM tasks ORDER BY rowid DESC")]
 
     @staticmethod
@@ -284,12 +462,15 @@ class TaskStore:
             raise KeyError(key)
         return json.loads(row[0])
 
-    def detail(self, key):
+    def detail(self, key, after=0):
         with self.connect() as db:
             db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
             task = self.load(db, key)
+            if after and not db.execute("SELECT 1 FROM events WHERE task=? AND rowid>?", (key, after)).fetchone():
+                return None
             task["events"] = [dict(r) for r in db.execute(
-                "SELECT at,event,message FROM events WHERE task=? ORDER BY rowid DESC", (key,))]
+                "SELECT rowid AS seq,at,event,message FROM events WHERE task=? AND rowid>? ORDER BY rowid DESC", (key, after))]
             return task
 
     def delete(self, key, queue=None):
@@ -336,6 +517,8 @@ class TaskStore:
                     "plan": task.get("plan", []),
                     "plan_history": task.get("plan_history", []),
                     "organization": task.get("organization"),
+                    "batch_items": task.get("batch_items", []),
+                    "batch_results": task.get("batch_results", {}),
                     "exploration_plan": task.get("exploration_plan", []),
                     "exploration_results": task.get("exploration_results", []),
                     "exploration_decision": task.get("exploration_decision"),
@@ -359,6 +542,7 @@ class TaskStore:
                             next_action="Organize the task before execution", note=note, criteria_met=None,
                             last_valid_summary="",
                             completion_evidence="", unmet_criteria=[], organization=None,
+                            batch_items=[], batch_results={},
                             exploration_plan=[], exploration_results=[], exploration_decision=None,
                             plan=[], plan_history=[],
                             attempts=[], quality_review="", reviewer_verdict=None,
@@ -473,160 +657,7 @@ class TaskStore:
             task["cycles"] += 1
             task["status"]  = "running"
             self.save(db, task, "Started", task["next_action"])
-        try:
-            step = demonstrate(task, Path(task["folder"])) if task["kind"] == "demo" else runner(task)
-            task["prompt_tokens_used"] = task.get("prompt_tokens_used", 0) + step.prompt_tokens
-            task["completion_tokens_used"] = task.get("completion_tokens_used", 0) + step.completion_tokens
-            task["tokens_used"] = task["prompt_tokens_used"] + task["completion_tokens_used"]
-            if step.retryable and step.status != "continue":
-                raise ValueError("Retryable checkpoints must use status=continue")
-            if step.status == "continue" and not step.next_action:
-                raise ValueError("Missing next action. Review the reported result. " + step.summary)
-            previous_attempt = {
-                name: value for name, value in (task.get("attempts") or [{}])[-1].items()
-                if name not in ("cycle", "at")
-            }
-            structured_progress = (
-                (bool(step.plan) and [item.model_dump() for item in step.plan] != task.get("plan", []))
-                or (step.attempt is not None and step.attempt.model_dump() != previous_attempt)
-                or (step.exploration_plan is not None and [
-                    item.model_dump() for item in step.exploration_plan
-                ] != task.get("exploration_plan", []))
-                or step.exploration_result is not None
-                or step.exploration_decision is not None
-                or step.completion_evidence != task.get("completion_evidence", "")
-                or step.unmet_criteria != task.get("unmet_criteria", [])
-            )
-            if (step.status == "continue" and step.summary == task["summary"]
-                    and step.next_action == task["next_action"] and not structured_progress):
-                raise ValueError("Repeated checkpoint without progress")
-            if step.plan:
-                updated_plan = [item.model_dump() for item in step.plan]
-                if updated_plan != task.get("plan", []):
-                    revisions = task.get("plan_history", [])
-                    revisions.append({
-                        "cycle": task["cycles"],
-                        "at": self.clock(),
-                        "steps": updated_plan,
-                    })
-                    task["plan_history"] = revisions[-50:]
-                task["plan"] = updated_plan
-            if step.organization is not None:
-                task["organization"] = step.organization.model_dump()
-            if step.exploration_plan is not None:
-                task["exploration_plan"] = [item.model_dump() for item in step.exploration_plan]
-            if step.exploration_result is not None:
-                results = task.get("exploration_results", [])
-                result = step.exploration_result.model_dump()
-                results = [item for item in results if item.get("branch_id") != result["branch_id"]]
-                results.append(result)
-                task["exploration_results"] = results
-            if step.exploration_decision is not None:
-                task["exploration_decision"] = step.exploration_decision.model_dump()
-            if step.attempt:
-                attempts = task.get("attempts", [])
-                attempt = step.attempt.model_dump()
-                attempt.update(cycle=task["cycles"], at=self.clock())
-                attempts.append(attempt)
-                task["attempts"] = attempts[-100:]
-            if step.quality_review:
-                task["quality_review"] = step.quality_review
-            if step.reviewer_verdict:
-                task["reviewer_verdict"] = step.reviewer_verdict
-                task["reviewer_findings"] = step.reviewer_findings
-                reviews = task.get("review_history", [])
-                reviews.append({
-                    "cycle": task["cycles"],
-                    "at": self.clock(),
-                    "verdict": step.reviewer_verdict,
-                    "findings": step.reviewer_findings,
-                })
-                task["review_history"] = reviews[-50:]
-            task.update(summary=step.summary, next_action=step.next_action or "",
-                        retries=task["retries"] + 1 if step.retryable else 0,
-                        criteria_met=step.criteria_met, completion_evidence=step.completion_evidence,
-                        unmet_criteria=step.unmet_criteria)
-            if not step.retryable:
-                task["last_valid_summary"] = step.summary
-            if step.retryable:
-                if task["retries"] <= MAX_AUTOMATIC_RECOVERY_ATTEMPTS:
-                    status, delay, event = "sleeping", task["interval"], "Retry"
-                    message = (
-                        f"Automatic recovery {task['retries']}/{MAX_AUTOMATIC_RECOVERY_ATTEMPTS} "
-                        "scheduled after the agent failed to return a usable checkpoint."
-                    )
-                else:
-                    status, delay, event = "blocked", 0, "Review required"
-                    message = (
-                        f"Automatic recovery exhausted after {MAX_AUTOMATIC_RECOVERY_ATTEMPTS} attempts. "
-                        "Review the latest log and any file changes before resuming."
-                    )
-            else:
-                unfinished_plan = [
-                    item for item in task.get("plan", [])
-                    if item.get("status") not in ("completed", "skipped")
-                ]
-                completion_verified = (
-                    step.criteria_met is True
-                    and bool(step.completion_evidence.strip())
-                    and not step.unmet_criteria
-                    and not unfinished_plan
-                    and (task["kind"] != "agent" or step.reviewer_verdict == "accepted")
-                )
-                if step.status == "completed" and not completion_verified:
-                    issues = []
-                    if step.criteria_met is not True:
-                        issues.append("all success criteria were not explicitly verified")
-                    if not step.completion_evidence.strip():
-                        issues.append("completion evidence was missing")
-                    if step.unmet_criteria:
-                        issues.append("unmet criteria: " + "; ".join(step.unmet_criteria))
-                    if unfinished_plan:
-                        issues.append("persistent plan has unfinished steps")
-                    if task["kind"] == "agent" and step.reviewer_verdict != "accepted":
-                        issues.append("separate completion review was not accepted")
-                    reason = "Completion rejected: " + "; ".join(issues) + "."
-                    if step.next_action or step.unmet_criteria or unfinished_plan:
-                        task["criteria_met"] = False
-                        if unfinished_plan:
-                            remaining = "; ".join(
-                                str(item.get("title") or item.get("id") or "untitled")
-                                for item in unfinished_plan[:5]
-                            )
-                            task["unmet_criteria"] = list(dict.fromkeys(
-                                task["unmet_criteria"] + ["Complete remaining plan steps: " + remaining]
-                            ))
-                        if not task["next_action"]:
-                            task["next_action"] = (
-                                "Complete plan step: "
-                                + str(unfinished_plan[0].get("title") or unfinished_plan[0].get("id"))
-                                if unfinished_plan
-                                else "Address the unmet success criteria and verify the result."
-                            )
-                        status, delay, event = "sleeping", task["interval"], "Checkpoint"
-                        message = reason + " Continuing with: " + task["next_action"]
-                    else:
-                        status, delay, event = "blocked", 0, "Review required"
-                        message = reason + " Review the checkpoint and resume with a specific next action."
-                else:
-                    status  = "sleeping" if step.status == "continue" else step.status
-                    delay   = task["interval"]
-                    event   = "Review required" if step.status == "blocked" else "Checkpoint"
-                    message = step.summary
-                if (status == "sleeping" and task.get("max_total_tokens") is not None
-                        and task["tokens_used"] >= task["max_total_tokens"]):
-                    status, delay, event = "failed", 0, "Limit"
-                    message += " Total model-token budget reached."
-        except Unavailable as exc:
-            task["retries"] += 1
-            status  = "sleeping" if task["retries"] <= 3 else "failed"
-            delay   = 30 * 2 ** (task["retries"] - 1)
-            event   = "Retry" if status == "sleeping" else "Failed"
-            message = str(exc)
-        except Exception as exc:
-            status, delay, event, message = "blocked", 0, "Review required", str(exc) or type(exc).__name__
-            if task["kind"] == "demo":
-                task["cycles"] -= 1
+        status, delay, event, message = evaluate_step(task, runner, self.clock)
         with self.connect(True) as db:
             current = self.load(db, key)
             if current["status"] not in ("running", "pausing"):

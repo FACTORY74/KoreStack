@@ -541,9 +541,10 @@ def update_feed_last_fetched(feed_id: str) -> None:
     feed = get_feed(feed_id)
     if not feed:
         return
-    state = _load_domain_state(feed["domain"])
-    state.setdefault(feed_id, {})["last_fetched_at"] = now
-    _save_domain_state(feed["domain"], state)
+    with _state_cache_lock:
+        state = _load_domain_state(feed["domain"])
+        state.setdefault(feed_id, {})["last_fetched_at"] = now
+        _save_domain_state(feed["domain"], state)
 
 
 def update_feed_status(
@@ -553,22 +554,25 @@ def update_feed_status(
     duration_s: Optional[float] = None,
     new_entries: Optional[int] = None,
     content_status: Optional[str] = None,  # "good" | "summary" | "poor" | "none"
+    diagnostics: Optional[dict] = None,
 ) -> None:
     """Persist the outcome of the most recent ingest attempt for a feed."""
     FEEDS_DIR.mkdir(exist_ok=True)
     feed = get_feed(feed_id)
     if not feed:
         return
-    state = _load_domain_state(feed["domain"])
-    state.setdefault(feed_id, {}).update({
-        "last_status":      status,
-        "last_error":       error,
-        "last_duration_s":  round(duration_s, 1) if duration_s is not None else None,
-        "last_new_entries": new_entries,
-    })
-    if content_status is not None:
-        state[feed_id]["content_status"] = content_status
-    _save_domain_state(feed["domain"], state)
+    with _state_cache_lock:
+        state = _load_domain_state(feed["domain"])
+        state.setdefault(feed_id, {}).update({
+            "last_status":      status,
+            "last_error":       error,
+            "last_duration_s":  round(duration_s, 1) if duration_s is not None else None,
+            "last_new_entries": new_entries,
+            "diagnostics":      diagnostics,
+        })
+        if content_status is not None:
+            state[feed_id]["content_status"] = content_status
+        _save_domain_state(feed["domain"], state)
 
 def update_feed_rate(feed_id: str, minutes: int) -> bool:
     """Update update_rate for a feed and persist. Returns True if found."""

@@ -60,9 +60,7 @@ from .shared import (
     _folder_tree,
     _folder_tree_with_files,
     _folder_id_for_path,
-    _file_summary,
     _create_serialized_file,
-    _ensure_extension,
     _require_revision,
 )
 

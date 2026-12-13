@@ -42,6 +42,7 @@ from ..documents.koresheet.cell_ops import (
 from ..documents.koresheet.document_ops import (
     create_sheet as _create_sheet,
     create_sheet_table as _create_sheet_table,
+    create_compounding_schedule as _create_compounding_schedule,
     append_sheet_rows as _append_sheet_rows,
     append_sheet_table_rows as _append_sheet_table_rows,
     describe_sheet as _describe_sheet,
@@ -71,6 +72,18 @@ def koredocs_sheet_create(
 ) -> dict:
     """Canonical prefixed alias for create_sheet."""
     return _create_sheet(folder_path=folder_path, name=name, cells=cells, title=title, cols=cols, rows=rows)
+
+
+def koredocs_sheet_compounding_schedule_create(
+    folder_path: str,
+    name: str,
+    principal: float,
+    annual_rate: float,
+    years: int,
+    title: Optional[str] = None,
+) -> dict:
+    """Create a yearly compounding schedule with editable principal and annual rate."""
+    return _create_compounding_schedule(folder_path, name, principal, annual_rate, years, title)
 
 
 def koredocs_sheet_table_create(

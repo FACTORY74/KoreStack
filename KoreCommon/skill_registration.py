@@ -101,7 +101,7 @@ def register_manifest(manifest_path: Path, *, service_base_url: str, attempts: i
             last_error = exc
             if attempt + 1 < attempts:
                 time.sleep(min(5, attempt + 1))
-    raise RuntimeError(f"could not register '{service}' skills with KoreAgent: {last_error}")
+    raise RuntimeError(f"could not register '{payload['service']}' skills with KoreAgent: {last_error}") from last_error
 
 
 def start_manifest_registration(

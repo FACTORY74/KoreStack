@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from .config             import cfg
-from .web_search_ddg     import reset_search_session
+from .web_search_ddg     import reset_search_session as reset_search_session
 from .web_search_ddg     import search_web      as _search_web_ddg
 from .web_search_ddg     import search_web_text as _search_web_text_ddg
 from .web_search_ollama  import search_web      as _search_web_ollama

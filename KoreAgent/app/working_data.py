@@ -265,8 +265,8 @@ def working_data_filter(name: str, prompt: str, save_as: str = "", replace: bool
     return _filter_collection(name, prompt, save_as, replace, fields, excerpt_chars, session_id)
 
 
-def working_data_rank(name: str, criteria: str, count: int = 5, save_as: str = "", fields: list[str] = None, excerpt_chars: int = 700, offset: int = 0, limit: int = 30, session_id: str | None = None) -> str:
-    """Rank records in one isolated pass and save the top subset for a report or synthesis."""
+def working_data_rank(name: str, criteria: str, count: int = 5, save_as: str = "", fields: list[str] = None, excerpt_chars: int = 700, offset: int = 0, limit: int = 0, session_id: str | None = None) -> str:
+    """Rank all remaining records unless a limit is specified, carrying finalists across batches."""
     return _rank_collection(name, criteria, count, save_as, fields, excerpt_chars, offset, limit, session_id)
 
 

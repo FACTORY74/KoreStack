@@ -37,6 +37,7 @@ def _require_conversation(conversation_id: int) -> None:
 @router.post("/conversations/{conversation_id}/messages", status_code=201, include_in_schema=False)
 def append_message(conversation_id: int, req: MessageAppendRequest):
     _require_conversation(conversation_id)
+    correlated = bool((req.response_payload or {}).get("correlate_reply"))
     message = db.message_append(
         conversation_id = conversation_id,
         direction       = req.direction,
@@ -46,9 +47,11 @@ def append_message(conversation_id: int, req: MessageAppendRequest):
         delivery_eligible = req.delivery_eligible,
         metadata        = req.metadata,
         tags            = req.tags,
+        response_payload = req.response_payload if correlated else None,
     )
     if req.direction == "inbound":
-        db.ensure_response_needed_event(conversation_id, payload=req.response_payload or {})
+        if not correlated:
+            db.ensure_response_needed_event(conversation_id, payload=req.response_payload or {})
         db.conversation_update(conversation_id=conversation_id, status="waiting_agent")
     elif req.direction == "outbound":
         db.clear_pending_response_needed_events(conversation_id)
@@ -90,12 +93,22 @@ def list_messages(
     conversation_id: int,
     direction: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
+    latest: bool = False,
+    summarised: bool | None = None,
+    after_id: int = Query(default=0, ge=0),
+    through_id: int | None = Query(default=None, ge=1),
+    reply_to: int | None = Query(default=None, ge=1),
 ):
     _require_conversation(conversation_id)
     return db.message_list(
         conversation_id = conversation_id,
         direction       = direction,
         limit           = limit,
+        latest          = latest,
+        summarised      = summarised,
+        after_id        = after_id,
+        through_id      = through_id,
+        reply_to        = reply_to,
     )
 
 

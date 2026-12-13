@@ -100,7 +100,7 @@ def register_korechat_proxy_routes(
     @app.get("/api/kc/conversations/{conv_id}/messages")
     @app.get("/kc/conversations/{conv_id}/messages", include_in_schema=False)
     async def kc_get_messages(conv_id: int, limit: int = 100):
-        return await kc_get_async(f"/conversations/{conv_id}/messages?limit={limit}") or []
+        return await kc_get_async(f"/conversations/{conv_id}/messages?latest=true&limit={limit}") or []
 
     @app.get("/api/kc/conversations/{conv_id}")
     @app.get("/kc/conversations/{conv_id}", include_in_schema=False)

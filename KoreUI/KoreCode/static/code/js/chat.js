@@ -630,22 +630,6 @@ export function initChat({
     }
   }
 
-  function _resetConversationState({ keepPanel = true } = {}) {
-    _threads.clear();
-    _pendingRuns.clear();
-    _conversationExternalIds.clear();
-    _conversationTitles.clear();
-    _setConversationTitle(null);
-    _setExecutionContract(null);
-    _resetPromptHistoryCursor();
-    _manualStopRequested = false;
-    _continueControllerApi.resetState?.();
-    _save();
-    _syncThinkingNote();
-    if (keepPanel) {
-      renderThread(currentThreadPath());
-    }
-  }
 
   async function _applySlashActions(path, actions) {
     for (const action of Array.isArray(actions) ? actions : []) {
@@ -917,9 +901,6 @@ export function initChat({
     return _threadUI.appendThinking(label);
   }
 
-  function _appendLivePre() {
-    return _threadUI.appendLivePre();
-  }
 
   function renderThread(path) {
     _threadUI.renderThread(path, path ? _threadMessages(path) : []);

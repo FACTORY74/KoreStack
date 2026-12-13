@@ -22,6 +22,7 @@ from typing import Any
 from typing import Callable
 
 from fastapi import HTTPException
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from pydantic import Field
 
@@ -44,7 +45,10 @@ def register_skill_invocation_routes(app, handlers: dict[str, Callable[..., Any]
         if handler is None:
             raise HTTPException(status_code=404, detail=f"Unknown skill '{skill_name}'")
         try:
-            result = handler(**body.arguments)
+            if inspect.iscoroutinefunction(handler):
+                result = handler(**body.arguments)
+            else:
+                result = await run_in_threadpool(handler, **body.arguments)
             if inspect.isawaitable(result):
                 result = await result
         except HTTPException:

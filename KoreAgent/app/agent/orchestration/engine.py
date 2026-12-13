@@ -61,17 +61,18 @@ import json
 import os
 import re
 import threading
+from agent.orchestration.history import ConversationHistory as ConversationHistory
 from pathlib import Path
 
 from agent.orchestration.config import OrchestratorConfig
 from agent.orchestration.runtime_flags import filter_web_skills as _filter_web_skills
 from agent.orchestration.runtime_flags import get_runtime_policy
-from agent.orchestration.runtime_flags import get_sandbox_enabled
-from agent.orchestration.runtime_flags import get_skill_guidance_enabled
-from agent.orchestration.runtime_flags import get_web_skills_enabled
-from agent.orchestration.runtime_flags import set_sandbox_enabled
-from agent.orchestration.runtime_flags import set_skill_guidance_enabled
-from agent.orchestration.runtime_flags import set_web_skills_enabled
+from agent.orchestration.runtime_flags import get_sandbox_enabled as get_sandbox_enabled
+from agent.orchestration.runtime_flags import get_skill_guidance_enabled as get_skill_guidance_enabled
+from agent.orchestration.runtime_flags import get_web_skills_enabled as get_web_skills_enabled
+from agent.orchestration.runtime_flags import set_sandbox_enabled as set_sandbox_enabled
+from agent.orchestration.runtime_flags import set_skill_guidance_enabled as set_skill_guidance_enabled
+from agent.orchestration.runtime_flags import set_web_skills_enabled as set_web_skills_enabled
 from context_manager import format_context_map as _context_manager_format_context_map
 from context_manager import store_last_run_state
 from conversation_state import decode_semantic_summary
@@ -176,46 +177,6 @@ def _requested_koredata_tools(user_prompt: str) -> list[str]:
     if re.search(r"\b(?:last|past|previous)\s+\d+\s+(?:hours?|days?)\b", user_prompt, re.IGNORECASE):
         requested_tools.append("koredata_search_recent")
     return requested_tools
-
-
-class ConversationHistory:
-    """Unbounded or capped store of user / assistant turn pairs.
-
-    max_turns=0 (the default) means unlimited - turns accumulate without eviction.
-    Any positive value caps the rolling window to that many complete rounds.
-    """
-
-    def __init__(self, max_turns: int = 0):
-        self._max_turns = max_turns
-        self._turns: list[dict] = []
-
-    # ----------------------------------------------------------------------------------------------------
-
-    def add(self, user: str, assistant: str) -> None:
-        if len(self._turns) % 2 != 0:
-            raise RuntimeError(
-                f"ConversationHistory is misaligned - expected even turn count, "
-                f"got {len(self._turns)}. A prior add() call is missing its assistant response."
-            )
-        self._turns.append({"role": "user",      "content": user})
-        self._turns.append({"role": "assistant", "content": assistant})
-        if self._max_turns > 0:
-            cap = self._max_turns * 2
-            if len(self._turns) > cap:
-                self._turns = self._turns[-cap:]
-
-    def clear(self) -> None:
-        self._turns = []
-
-    def as_list(self) -> list[dict]:
-        """Return the history as a list suitable for passing to orchestrate_prompt."""
-        return list(self._turns)
-
-    def __len__(self) -> int:
-        return len(self._turns) // 2   # number of complete turns
-
-    def __bool__(self) -> bool:
-        return bool(self._turns)
 
 
 # ====================================================================================================

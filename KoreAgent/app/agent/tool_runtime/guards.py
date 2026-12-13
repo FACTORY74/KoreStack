@@ -11,6 +11,9 @@
 # ====================================================================================================
 
 import json
+import re
+
+
 def _coerce_graph_connection_item(item: object) -> dict | None:
     if isinstance(item, (list, tuple)) and len(item) >= 3:
         start, connection, end = item[0], item[1], item[2]
@@ -80,4 +83,9 @@ def extract_graph_connection_batch_from_text(text: str) -> list[dict]:
     return []
 
 
-__all__ = ["extract_graph_connection_batch_from_text"]
+def is_unsubmitted_graph_batch(prompt: str, candidate: str) -> bool:
+    """Only correct explicit graph edits. Printed triples are never executed directly."""
+    return bool(
+        re.match(r"(?i)^\s*(?:please\s+)?(?:add|insert|save|write|import)\b[^.!?]*\bgraph\b", prompt)
+        and extract_graph_connection_batch_from_text(candidate)
+    )

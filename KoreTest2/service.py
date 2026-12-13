@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from KoreCommon.test_results import result_page
 from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
@@ -63,6 +64,7 @@ def _db() -> sqlite3.Connection:
     except Exception:
         conn.close()
         raise
+    conn.execute("CREATE INDEX IF NOT EXISTS results_build ON results(build_id, started_at)")
     return conn
 
 
@@ -448,27 +450,19 @@ def start_session() -> dict:
     return {"started": True, "build_id": build}
 
 
-MAX_BUILD_COLUMNS = 10
 
 
-def grid() -> dict:
+def grid(page: int = 0) -> dict:
     current_build = build_id()
+    tests = cases()
     conn = _db()
     try:
-        historic_builds = [
-            row["build_id"]
-            for row in conn.execute(
-                "SELECT build_id, MAX(started_at) AS latest "
-                "FROM results GROUP BY build_id ORDER BY latest DESC"
-            )
-        ]
-        rows = [dict(row) for row in conn.execute("SELECT * FROM results")]
+        builds, has_more, by_key = result_page(conn, current_build, page, {t["id"]: _case_hash(t) for t in tests})
     finally:
         conn.close()
-
-    builds = [current_build, *[build for build in historic_builds if build != current_build]][:MAX_BUILD_COLUMNS]
-    by_test_and_build = {(row["test_id"], row["build_id"]): row for row in rows}
     return {
+        "page": max(0, page),
+        "has_more": has_more,
         "build_id": current_build,
         "builds": builds,
         "active": _ACTIVE,
@@ -477,30 +471,33 @@ def grid() -> dict:
                 "id": case["id"],
                 "results": {
                     build: {
-                        "status": by_test_and_build[(case["id"], build)]["status"],
-                        "finished_at": by_test_and_build[(case["id"], build)]["finished_at"],
+                        "status": by_key[(case["id"], build)]["status"],
+                        "finished_at": by_key[(case["id"], build)]["finished_at"],
                     }
                     for build in builds
-                    if (case["id"], build) in by_test_and_build
+                    if (case["id"], build) in by_key
                 },
             }
-            for case in cases()
+            for case in tests
         ],
     }
 
 
 def summary(build: str | None = None) -> dict:
-    result = grid()
-    selected = build or result["build_id"]
-    statuses = [
-        test["results"].get(selected, {}).get("status", "pending")
-        for test in result["tests"]
-    ]
+    selected = build or build_id()
     conn = _db()
     try:
-        rows = conn.execute("SELECT summary_json, elapsed_seconds FROM results WHERE build_id=?", (selected,)).fetchall()
+        rows = conn.execute(
+            "SELECT test_id, status, summary_json, elapsed_seconds, case_hash FROM results WHERE build_id=?", (selected,),
+        ).fetchall()
     finally:
         conn.close()
+    tests = cases()
+    if not build or selected == build_id():
+        hashes = {t["id"]: _case_hash(t) for t in tests}
+        rows = [r for r in rows if hashes.get(r["test_id"]) == r["case_hash"]]
+    by_id    = {row["test_id"]: row["status"] for row in rows}
+    statuses = [by_id.get(case["id"], "pending") for case in tests]
     tokens, tps_values, elapsed = 0, [], 0.0
     for row in rows:
         data = json.loads(row["summary_json"] or "{}")
@@ -512,7 +509,7 @@ def summary(build: str | None = None) -> dict:
     finished = len(statuses) - statuses.count("pending")
     return {
         "build_id": selected,
-        "active":   result["active"],
+        "active":   _ACTIVE,
         "total":    len(statuses),
         "passed":   passed,
         "failed":   statuses.count("failed") + statuses.count("error") + statuses.count("timeout"),
@@ -539,6 +536,10 @@ def run_detail(test_id: str, build: str | None = None) -> dict:
         ).fetchone()
     finally:
         conn.close()
+    if row and selected_build == build_id():
+        case = next((t for t in cases() if t["id"] == test_id), None)
+        if not case or row["case_hash"] != _case_hash(case):
+            row = None
     if not row:
         return {"test_id": test_id, "build_id": selected_build, "status": "pending", "events": []}
     path = Path(row["log_path"])

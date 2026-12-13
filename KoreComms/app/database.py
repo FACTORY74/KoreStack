@@ -25,8 +25,6 @@
 # - init_db: Implements the init db operation for this module.
 # - _now: Implements the  now operation for this module.
 # - _row_to_dict: Implements the  row to dict operation for this module.
-# - config_get: Implements the config get operation for this module.
-# - config_set: Implements the config set operation for this module.
 # - interface_list: Implements the interface list operation for this module.
 # - interface_get: Implements the interface get operation for this module.
 # - interface_get_manual: Implements the interface get manual operation for this module.
@@ -215,6 +213,9 @@ CREATE TABLE IF NOT EXISTS activity_log (
     logged_at TEXT NOT NULL
 );
 
+"""
+
+_INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_convs_iface        ON conversations(interface_id);
 CREATE INDEX IF NOT EXISTS idx_convs_kc_id        ON conversations(kc_chat_id);
 CREATE INDEX IF NOT EXISTS idx_convs_thread       ON conversations(external_thread_id);
@@ -255,6 +256,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "SET chat_name = COALESCE(NULLIF(external_thread_id, ''), 'kccomms:' || id) "
         "WHERE chat_name IS NULL OR chat_name = ''"
     )
+    execute_sql_script(conn, _INDEXES)
     row = conn.execute("SELECT id FROM interfaces WHERE type='manual' LIMIT 1").fetchone()
     if row is None:
         conn.execute(
@@ -307,21 +309,6 @@ def _row_to_dict(row: sqlite3.Row | None) -> dict | None:
 # ---------------------------------------------------------------------------
 # Config table
 # ---------------------------------------------------------------------------
-
-def config_get(key: str, default: str | None = None) -> str | None:
-    with get_db() as conn:
-        row = conn.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
-    return row["value"] if row else default
-
-
-def config_set(key: str, value: str) -> None:
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO config(key,value) VALUES(?,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, value),
-        )
-
 
 # ---------------------------------------------------------------------------
 # Interfaces

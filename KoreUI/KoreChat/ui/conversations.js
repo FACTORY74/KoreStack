@@ -804,7 +804,7 @@ async function renameConversation() {
 async function reloadMessages() {
     if (_selectedId === null) return;
     try {
-        const r    = await fetch(`/api/conversations/${_selectedId}/messages?limit=1000`);
+        const r    = await fetch(`/api/conversations/${_selectedId}/messages?latest=true&limit=1000`);
         const msgs = r.ok ? await r.json() : [];
         renderMessages(msgs);
     } catch (e) {

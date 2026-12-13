@@ -186,7 +186,7 @@
                                              "type": "object",
                                              "properties": {
                                                  "book_id": {"type": "string"},
-                                                 "library_base_url": {"type": "string", "default": "http://127.0.0.1:9605"},
+                                                 "library_base_url": {"type": "string", "default": "", "description": "Defaults to the configured KoreLibrary service."},
                                                  "chunk_size": {"type": "integer", "default": 16000},
                                                  "max_chunks": {"type": "integer", "default": 500}
                                              },

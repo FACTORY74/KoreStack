@@ -30,7 +30,6 @@
 # - route_create_database: Implements the route create database operation for this module.
 # - route_delete_database: Implements the route delete database operation for this module.
 # - _delete_runtime_artifacts: Implements the  delete runtime artifacts operation for this module.
-# - _reset_ingestor_descriptor: Implements the  reset ingestor descriptor operation for this module.
 # - route_sync: Implements the route sync operation for this module.
 # - route_stop: Implements the route stop operation for this module.
 # ====================================================================================================
@@ -57,7 +56,7 @@ from app.database import (
     update_chunk,
 )
 from app.navigation import get_navigation_type, has_navigation, provider_call, provider_supports
-from app.registry import get_descriptor, list_database_ids, list_databases, reload as _registry_reload
+from app.registry import reset_ingestor_descriptor, get_descriptor, list_database_ids, list_databases, reload as _registry_reload
 
 
 class ChunkCreate(BaseModel):
@@ -430,18 +429,6 @@ def register_rag_api(
                 if candidate.exists():
                     candidate.unlink()
 
-        def _reset_ingestor_descriptor(base_dir: Path, db_id: str) -> None:
-            json_path = base_dir / f"{db_id}.json"
-            if not json_path.exists():
-                return
-            try:
-                descriptor_data = json.loads(json_path.read_text(encoding="utf-8"))
-            except Exception:
-                descriptor_data = {}
-            descriptor_data["schedule"] = str(descriptor_data.get("schedule") or "manual").strip().lower() or "manual"
-            descriptor_data["sync"]     = {"status": "not_started"}
-            json_path.write_text(json.dumps(descriptor_data, indent=2), encoding="utf-8")
-
         dbs_dir             = Path(cfg["data_dir"]) / "databases"
         subdir              = dbs_dir / name
         is_ingestor_managed = descriptor.get("managed_by") == "ingestor"
@@ -449,13 +436,13 @@ def register_rag_api(
             import shutil
             if is_ingestor_managed:
                 _delete_runtime_artifacts(subdir, name)
-                _reset_ingestor_descriptor(subdir, name)
+                reset_ingestor_descriptor(subdir, name)
             else:
                 shutil.rmtree(subdir)
         else:
             if is_ingestor_managed:
                 _delete_runtime_artifacts(dbs_dir, name)
-                _reset_ingestor_descriptor(dbs_dir, name)
+                reset_ingestor_descriptor(dbs_dir, name)
             else:
                 for ext in (".db", ".json"):
                     candidate = dbs_dir / (name + ext)

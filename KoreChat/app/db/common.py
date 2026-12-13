@@ -123,7 +123,7 @@ def _decode_message_metadata(record: dict) -> None:
         metadata = {}
     metadata = metadata if isinstance(metadata, dict) else {}
     record["metadata"] = json.dumps(metadata)
-    for key in ("direction", "sender_display", "status", "delivery_eligible", "created_at"):
+    for key in ("direction", "sender_display", "status", "delivery_eligible", "created_at", "summarised", "reply_to"):
         if key in metadata:
             record[key] = metadata[key]
     tags = metadata.get("tags")

@@ -36,6 +36,8 @@
 # MARK: IMPORTS
 # ====================================================================================================
 import importlib.util
+import json
+import re
 import sys
 
 from prompt_tokens import resolve_tokens
@@ -199,6 +201,8 @@ def _is_local_system_tool(skills_payload: dict, tool_name: str) -> bool:
 # the orchestration layer can prepend [SKILL_ERROR] before feeding the result back to the model.
 _SKILL_ERROR_PREFIXES: tuple[str, ...] = (
     "Error:",
+    "Error during ",
+    "[SKILL_ERROR]",
     "File not found:",
     "Directory not found:",
     "Could not extract",
@@ -210,16 +214,25 @@ _SKILL_ERROR_PREFIXES: tuple[str, ...] = (
 # ----------------------------------------------------------------------------------------------------
 def _is_skill_error(result: object) -> bool:
     """Recognise explicit structured failures as well as legacy text errors."""
+    if isinstance(result, str) and result.lstrip().startswith("{"):
+        try:
+            result = json.loads(result)
+        except json.JSONDecodeError:
+            return False
     if isinstance(result, dict):
         return (
             result.get("status") == "error"
             or result.get("isError") is True
             or result.get("is_error") is True
             or result.get("success") is False
+            or result.get("ok") is False
+            or (bool(result.get("error")) and not result.get("ok") and not result.get("success"))
         )
     if not isinstance(result, str):
         return False
-    return result.strip().startswith(_SKILL_ERROR_PREFIXES)
+    return result.strip().startswith(_SKILL_ERROR_PREFIXES) or bool(
+        re.match(r"^(Dataset|Working Data item) '.+' not found\b", result.strip())
+    )
 
 
 # ====================================================================================================

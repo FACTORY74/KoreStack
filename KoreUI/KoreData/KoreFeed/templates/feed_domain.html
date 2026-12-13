@@ -42,6 +42,9 @@
                 {% elif cs == 'none' %}<span style="color:var(--red);">No Content Found</span>
                 {% else %}<span>Good Feed</span>
                 {% endif %}
+                {% if f.diagnostics %}<br>Quality {{ f.diagnostics.average_quality }} / 1
+                <br>{{ f.diagnostics.assessed }} assessed, {{ f.diagnostics.empty }} without article,
+                {{ f.diagnostics.summaries }} summaries, {{ f.diagnostics.duplicates }} duplicates{% endif %}
               </td>
               <td data-col="entries" style="text-align:center;">
                 {% set cnt = feed_counts.get(f.name, 0) %}

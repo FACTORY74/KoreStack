@@ -229,12 +229,6 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
     background: rgba(240, 192, 96, 0.12);
 }
 
-.timeline-body {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-}
-
 /* ============================================================
    LOG PANEL  (col 2, row 1)
    ============================================================ */

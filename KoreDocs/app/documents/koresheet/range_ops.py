@@ -21,7 +21,6 @@ from .core import (
     _sheet_cell_in_bounds,
     _sheet_cell_scalar,
     _sheet_headers_for_range,
-    _sheet_parse_addr,
     _sheet_range_bounds,
     _sheet_recompute_all,
     _sheet_summary,

@@ -178,3 +178,16 @@ def get_descriptor(db: str) -> Optional[dict]:
     if entry is None:
         return None
     return {k: v for k, v in entry.items() if k != "db_path"}
+
+
+def reset_ingestor_descriptor(base_dir: Path, db_id: str) -> None:
+    json_path = base_dir / f"{db_id}.json"
+    if not json_path.exists():
+        return
+    try:
+        descriptor_data = json.loads(json_path.read_text(encoding="utf-8"))
+    except Exception:
+        descriptor_data = {}
+    descriptor_data["schedule"] = str(descriptor_data.get("schedule") or "manual").strip().lower() or "manual"
+    descriptor_data["sync"]     = {"status": "not_started"}
+    json_path.write_text(json.dumps(descriptor_data, indent=2), encoding="utf-8")

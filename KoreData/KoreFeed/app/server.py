@@ -128,6 +128,7 @@ def _warm_feed_domains() -> None:
         except ValueError:
             continue
         sync_domain_spec(_domain)
+        init_db(_domain)
 
 
 @asynccontextmanager

@@ -19,11 +19,13 @@
 
 import json
 import re
+import uuid
 
 from agent.orchestration.context_window import choose_context_window
 from agent.tool_runtime.formatting import build_fallback_answer
 from agent.tool_runtime.formatting import format_tool_outputs
 from agent.tool_runtime.formatting import strip_cot_preamble
+from agent.tool_runtime.guards import is_unsubmitted_graph_batch
 from agent.tool_runtime.recovery import build_tool_recovery_message as _build_tool_recovery_message
 from agent.tool_runtime.recovery import build_tool_recovery_reminder as _build_tool_recovery_reminder
 from agent.tool_runtime.recovery import classify_tool_recovery as _classify_tool_recovery
@@ -149,7 +151,7 @@ def _derive_auto_working_data_key(func_name: str, arguments: dict, round_num: in
         return f"_working_data_get_{item_name}_{selector}"
 
     safe_name = normalized_name[:24]
-    return f"_wd_r{round_num}_{tool_ordinal}_{safe_name}"
+    return f"_wd_r{round_num}_{tool_ordinal}_{safe_name}_{uuid.uuid4().hex[:16]}"
 
 
 def _is_textual_tool_call_attempt(text: str, active_tool_names: set[str]) -> bool:
@@ -216,7 +218,7 @@ def run_tool_loop(
     final_tps = 0.0
     run_success = False
     final_response = ""
-    prev_round_tc_fingerprints: frozenset = frozenset()
+    recent_calls: dict[tuple[str, str], int] = {}
     recovery_pending: dict[str, object] | None = None
     textual_tool_call_corrections = 0
     publication_reminders = 0
@@ -327,12 +329,26 @@ def run_tool_loop(
                     for tool_def in current_tool_defs
                 }
                 active_names.discard("")
-                if _is_textual_tool_call_attempt(candidate, active_names):
+                graph_batch = (
+                    "graph_connection_create_many" in active_names
+                    and not tool_outputs
+                    and is_unsubmitted_graph_batch(user_prompt, candidate)
+                )
+                if graph_batch or _is_textual_tool_call_attempt(candidate, active_names):
                     if textual_tool_call_corrections < 1:
                         correction = (
                             "You attempted to express a tool call as ordinary text. That did not execute anything. "
                             "Do not print JSON or function-call syntax. Use the native structured tool-call interface for the required active tool now."
                         )
+                        if graph_batch:
+                            correction = (
+                                "The graph batch was only printed. If the requested edit is appropriate, "
+                                "use graph_connection_create_many through the native tool interface. "
+                                "Otherwise explain what prevents the edit."
+                            )
+                            messages.append({"role": "assistant", "content": candidate})
+                            context_map.append({"round": round_num, "role": "asst", "label": "proposed graph batch",
+                                                "chars": len(candidate), "auto_key": None, "msg_idx": len(messages) - 1})
                         textual_tool_call_corrections += 1
                         _log_file_only(f"[warn] Round {round_num}: rejected textual tool-call attempt; requesting a native structured call.")
                         messages.append({"role": "user", "content": correction})
@@ -369,7 +385,7 @@ def run_tool_loop(
                     if reminders_sent < 1:
                         reminder = _build_tool_recovery_reminder(recovery_pending)
                         recovery_pending["reminders_sent"] = reminders_sent + 1
-                        prev_round_tc_fingerprints = frozenset()
+                        recent_calls.clear()
                         _log_file_only(f"[warn] Round {round_num}: model attempted to finish while tool recovery was still pending - injecting reminder.")
                         messages.append({"role": "user", "content": reminder})
                         context_map.append({"round": round_num, "role": "user", "label": "[tool recovery reminder]", "chars": len(reminder), "auto_key": None, "msg_idx": len(messages) - 1})
@@ -393,22 +409,7 @@ def run_tool_loop(
 
             _log(f"Round {round_num}: model requested {len(tool_calls)} tool call(s).")
             _log_file_only("[progress] Executing tool calls...")
-            current_tc_fingerprints = frozenset(
-                tool_call_fingerprint(tc)
-                for tc in tool_calls
-            )
-            if current_tc_fingerprints and current_tc_fingerprints == prev_round_tc_fingerprints:
-                correction = (
-                    "You have requested the exact same tool call(s) as the previous round. "
-                    "The results will not change. Please use the information you already have "
-                    "to answer the question, or try a different approach (different query, different tool, or synthesize an answer from existing results)."
-                )
-                _log(f"[warn] Round {round_num}: identical tool calls repeated from previous round - injecting correction.")
-                messages.append({"role": "user", "content": correction})
-                context_map.append({"round": round_num, "role": "user", "label": "[duplicate tool-call correction]", "chars": len(correction), "auto_key": None, "msg_idx": len(messages) - 1})
-                prev_round_tc_fingerprints = frozenset()
-                continue
-            prev_round_tc_fingerprints = current_tc_fingerprints
+            recent_calls = {key: n for key, n in recent_calls.items() if round_num - n <= 3}
             recovery_pending = None
 
             # Strip planning text when tool calls are present - the spec allows empty content
@@ -449,6 +450,14 @@ def run_tool_loop(
                     messages.append({"role": "tool", "tool_call_id": tc_id, "name": func_name, "content": error_content})
                     context_map.append({"round": round_num, "role": "tool", "label": func_name, "chars": len(error_content), "auto_key": None, "msg_idx": len(messages) - 1})
                     continue
+                key = tool_call_fingerprint({"function": {"name": func_name, "arguments": arguments}})
+                if key in recent_calls:
+                    correction = (f"[Duplicate request skipped] {func_name} already ran in round {recent_calls[key]}. "
+                                  "Use that result, change the request or try another approach.")
+                    _log(f"  {correction}")
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": func_name, "content": correction})
+                    context_map.append({"round": round_num, "role": "tool", "label": func_name, "chars": len(correction), "auto_key": None, "msg_idx": len(messages) - 1})
+                    continue
                 _log(f"  -> {func_name}({', '.join(f'{k}={v!r}' for k, v in arguments.items())})")
                 if normalization_note:
                     _log_file_only(f"[tool-normalize] {normalization_note}")
@@ -468,6 +477,12 @@ def run_tool_loop(
                     result_content = f"Error executing {func_name}: {exc}"
                     output = ToolCallResult(tool=func_name, function=func_name, module="", arguments=arguments, result=result_content, status="error", error=str(exc))
 
+                # Unknown tools may change state, so don't suppress reads across them.
+                if not output.is_error and not func_name.endswith(("_get", "_read", "_search", "_list", "_inspect", "_ls")):
+                    recent_calls.clear()
+                if (func_name != "get_datetime_data" and not func_name.endswith(("_status", "_poll"))
+                        and not (output.is_error and output.failure_details()["retryable"])):
+                    recent_calls[key] = round_num
                 raw_result_content = output["result"]
                 if (
                     func_name == "delivery_publish_html"
@@ -490,13 +505,14 @@ def run_tool_loop(
                 if not isinstance(result_content, str):
                     result_content = json.dumps(result_content, default=str)
                 if output.get("is_error"):
-                    result_content = f"[SKILL_ERROR] {result_content}"
+                    result_content = f"[SKILL_ERROR] {result_content}\n{json.dumps(output.failure_details())}"
 
                 is_working_data_reader = func_name.lower().startswith("working_data_")
                 auto_working_data_key = None
                 preserve_exact_python_output = func_name.lower() == "python_execute"
                 if not output.get("is_error") and not is_working_data_reader and isinstance(result_content, str) and (len(result_content) >= TOOL_MSG_AUTO_WORKING_DATA_MIN or preserve_exact_python_output) and not auto_collection_manifest:
                     auto_working_data_key = _derive_auto_working_data_key(func_name, arguments, round_num, tc_idx + 1)
+                    recent_calls = {k: n for k, n in recent_calls.items() if not k[0].startswith("working_data_")}
                     working_data_auto_save(auto_working_data_key, result_content)
                     working_data_pin(auto_working_data_key)
 

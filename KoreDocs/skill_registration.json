@@ -1318,6 +1318,49 @@
           "invoke_path": "/api/skills/koredocs_sheet_rows_upsert/invoke"
         },
         {
+          "name": "koredocs_sheet_compounding_schedule_create",
+          "purpose": "Create a yearly compounding schedule with editable principal and annual rate.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "folder_path": {
+                "type": "string",
+                "description": "Folder path in the shared KoreDocs/datauser tree, such as \"/Projects/Calcs\". Missing folders are created."
+              },
+              "name": {
+                "type": "string",
+                "description": "Filename, with or without the .koresheet extension."
+              },
+              "title": {
+                "type": "string",
+                "description": "Optional sheet title. Defaults to the filename stem.",
+                "default": null
+              },
+              "principal": {
+                "type": "number"
+              },
+              "annual_rate": {
+                "type": "number",
+                "description": "Annual rate expressed as a decimal."
+              },
+              "years": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              }
+            },
+            "required": [
+              "folder_path",
+              "name",
+              "principal",
+              "annual_rate",
+              "years"
+            ]
+          },
+          "returns": "A KoreDocs operation result.",
+          "invoke_path": "/api/skills/koredocs_sheet_compounding_schedule_create/invoke"
+        },
+        {
           "name": "koredocs_sheet_table_create",
           "purpose": "Create a spreadsheet from headers plus initial rows, using table semantics instead of raw cells.",
           "parameters": {

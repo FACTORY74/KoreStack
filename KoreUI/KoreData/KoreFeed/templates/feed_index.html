@@ -212,6 +212,9 @@
             {% elif cs == "none" %}<span style="color:var(--red);">No Content Found</span>
             {% else %}<span class="meta">Good Feed</span>
             {% endif %}
+            {% if f.diagnostics %}<br>Quality {{ f.diagnostics.average_quality }} / 1
+            <br>{{ f.diagnostics.assessed }} assessed, {{ f.diagnostics.empty }} without article,
+            {{ f.diagnostics.summaries }} summaries, {{ f.diagnostics.duplicates }} duplicates{% endif %}
           </td>
           <td class="meta kcui-text-center">
             {% if status == "ok" %}{{ f.get("last_new_entries", "-") }}{% else %}-{% endif %}
@@ -365,6 +368,14 @@ function confirmDeleteDomain(form) {
   }
 
   function contentCell(feed) {
+    var d = feed.diagnostics;
+    var stats = d ? '<br>Quality ' + esc(d.average_quality) + ' / 1<br>' + esc(d.assessed) +
+      ' assessed, ' + esc(d.empty) + ' without article, ' + esc(d.summaries) +
+      ' summaries, ' + esc(d.duplicates) + ' duplicates' : '';
+    return contentLabel(feed) + stats;
+  }
+
+  function contentLabel(feed) {
     var cs = feed.content_status || 'good';
     if (cs === 'poor') return '<span style="color:var(--amber);">Poor Content</span>';
     if (cs === 'summary') return '<span style="color:var(--amber);">RSS Summary</span>';

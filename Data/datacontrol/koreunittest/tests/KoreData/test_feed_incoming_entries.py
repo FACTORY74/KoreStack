@@ -32,6 +32,15 @@ from app.database import get_incoming_entries, insert_entry, list_domains, relea
 
 
 class IncomingEntryLedgerTests(unittest.TestCase):
+    def test_interrupted_receipt_is_replayed_once(self):
+        domain = f"incoming-{uuid.uuid4().hex}"
+        with patch.object(feed_database, "_record_incoming_entry", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                insert_entry(domain, "feed", "title", "https://example.test/replay", "", {}, "body")
+        feed_database.init_db(domain)
+        feed_database.init_db(domain)
+        self.assertEqual(len([r for r in get_incoming_entries() if r["domain"] == domain]), 1)
+
     @classmethod
     def tearDownClass(cls) -> None:
         release_all_cached_connections()
@@ -60,6 +69,19 @@ class IncomingEntryLedgerTests(unittest.TestCase):
         self.assertTrue(receipt["incoming_id"])
         self.assertTrue(receipt["received_at"].endswith("Z"))
         self.assertNotIn("incoming_entries", list_domains())
+
+    def test_upgrade_refreshes_search_without_duplicate_receipt(self):
+        domain = f"upgrade-{uuid.uuid4().hex}"
+        def save(body):
+            return insert_entry(domain, "feed", "Story", "https://example.test/a", "", {}, body)
+        self.assertTrue(save("teaser"))
+        self.assertFalse(save("Searchable complete text. " * 60))
+        self.assertFalse(save("short"))
+        with feed_database.db_connection(domain) as db:
+            self.assertEqual(db.execute("SELECT rowid FROM entries_fts WHERE entries_fts MATCH 'searchable'").fetchone()[0], 1)
+            db.execute("UPDATE entries SET deleted=1")
+        self.assertFalse(save("Even more searchable complete text. " * 200))
+        self.assertEqual(sum(r["domain"] == domain for r in get_incoming_entries()), 1)
 
     def test_receipt_ledger_keeps_only_its_newest_entries(self) -> None:
         domain = f"ledger-cap-{uuid.uuid4().hex}"

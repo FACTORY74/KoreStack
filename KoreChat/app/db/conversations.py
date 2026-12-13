@@ -120,7 +120,7 @@ def conversation_get_turns_by_external_id(external_id: str) -> list[dict] | None
         if conv_row is None:
             return None
         msg_rows = connection.execute(
-            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 1000",
+            "SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1000) ORDER BY id",
             (conv_row["id"],),
         ).fetchall()
     return [_message_to_dict(row) for row in msg_rows]
@@ -134,7 +134,7 @@ def conversation_get_detail(conversation_id: int) -> dict | None:
         conv = _row_to_dict(conv_row)
         _decode_session_state_fields(conv, label=f"conversation {conversation_id}")
         msg_rows = connection.execute(
-            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500",
+            "SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 500) ORDER BY id",
             (conversation_id,),
         ).fetchall()
         evt_rows = connection.execute(
@@ -206,6 +206,7 @@ def conversation_update(
     background_context: str | None = None,
     token_estimate: int | None = None,
     turn_count: int | None = None,
+    summarised_ids: list[int] | None = None,
 ) -> dict | None:
     now    = _now()
     fields = ["updated_at = ?", "last_activity_at = ?"]
@@ -254,6 +255,12 @@ def conversation_update(
     params.append(conversation_id)
     with _conn() as connection:
         connection.execute(f"UPDATE conversations SET {', '.join(fields)} WHERE id = ?", params)
+        if summarised_ids and background_context:
+            connection.executemany(
+                "UPDATE messages SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.summarised', 1) "
+                "WHERE conversation_id=? AND id=?",
+                [(conversation_id, message_id) for message_id in summarised_ids],
+            )
     return conversation_get(conversation_id)
 
 

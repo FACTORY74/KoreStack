@@ -22,7 +22,7 @@ large tool output across steps and retrieve only the relevant part later.
   - `working_data_query(name: str, query: str, save_result_name: str = "", instructions: str = "")`
   - `working_data_rename(name: str, new_name: str)`
   - `working_data_filter(name: str, prompt: str, save_as: str = "", replace: bool = False, fields: list[str] = None, excerpt_chars: int = 300)`
-  - `working_data_rank(name: str, criteria: str, count: int = 5, save_as: str = "", fields: list[str] = None, excerpt_chars: int = 700, offset: int = 0, limit: int = 30)`
+  - `working_data_rank(name: str, criteria: str, count: int = 5, save_as: str = "", fields: list[str] = None, excerpt_chars: int = 700, offset: int = 0, limit: int = 0)`
   - `working_data_select(name: str, indices: list[int], save_as: str = "")`
   - `working_data_fetch_full_text(name: str, indices: list[int] = None, save_as: str = "")`
   - `working_data_drop_where(name: str, predicate: str, save_as: str = "", replace: bool = False)`
@@ -57,10 +57,10 @@ canonical `{"values": ..., "collections": ...}` envelope.
   objects for a record collection.
 - `working_data_get` returns at most five records by default and excerpts text fields. Pass explicit
   `indices`, `fields`, `limit`, and `excerpt_chars` when a different bounded view is needed.
-- `working_data_rank` makes one isolated ranking pass over compact record views and saves the selected
+- `working_data_rank` ranks compact record views and saves the selected
   subset. Use `criteria="score"` when records already carry a relevance score; this is a direct
-  deterministic ranking. It ranks at most 30 candidates at once; use `offset` and `limit` to process
-  a larger collection in pages before ranking the finalists.
+  deterministic ranking. Limit zero includes all remaining rows. Subjective ranking carries
+  finalists into each subsequent batch of at most 30 candidates.
 - `working_data_select` saves known record indices as a subset. `working_data_fetch_full_text` retrieves
   full text only for that subset (at most five records per call). Split a larger shortlist into batches
   of five or fewer.

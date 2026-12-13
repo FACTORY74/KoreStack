@@ -130,9 +130,6 @@ def build_all_tool_catalog(
     session_id: str | None = None,
     conversation_entry: dict | None = None,
 ) -> list[dict]:
-    from agent.orchestration.engine import get_web_skills_enabled
-
-    web_enabled = get_web_skills_enabled()
     selected = get_selected_tools(session_id=session_id, conversation_entry=conversation_entry)
     active_names = set(selected) | set(ALWAYS_ON_TOOL_NAMES) | _system_tool_names(skills_payload)
     registered_tools = [tool for tool in skill_manager.list_tools() if tool.get("transport") == "http"]

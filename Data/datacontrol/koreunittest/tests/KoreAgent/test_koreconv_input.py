@@ -221,7 +221,8 @@ class KoreConvInputTests(unittest.TestCase):
         message_patches = [path for path, _payload in patches if path.startswith("/messages/")]
         self.assertIn("first request", summary)
         self.assertEqual(metadata["source_message_ids"], [1, 2])
-        self.assertEqual(message_patches, ["/messages/1", "/messages/2"])
+        self.assertEqual(conversation_patch["summarised_ids"], [1, 2])
+        self.assertEqual(message_patches, [])
         self.assertTrue(any(line.startswith("[compacting] Context compacting...") for line in logs))
         self.assertEqual(completed, [{"status": "completed"}])
 

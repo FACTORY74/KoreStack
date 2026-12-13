@@ -316,8 +316,6 @@ def build_child_env(config: dict) -> dict[str, str]:
     env["KORE_SUITE_DATAUSER"] = str(stack_paths["datauser"])
     env["KORE_UIELEMENTS_ASSETS_DIR"] = str(get_ui_assets_dir())
 
-    korechat = services.get("korechat") if isinstance(services.get("korechat"), dict) else {}
-    korecomms = services.get("korecomms") if isinstance(services.get("korecomms"), dict) else {}
 
     if network.get("host"):
         env["KORECHAT_HOST"] = str(network["host"])
@@ -378,7 +376,6 @@ def build_child_env(config: dict) -> dict[str, str]:
 
 
 def build_services(config: dict) -> dict[str, ServiceSpec]:
-    services_cfg = config.get("services") if isinstance(config.get("services"), dict) else {}
     result: dict[str, ServiceSpec] = {}
     for slug, meta in SERVICE_META.items():
         if not is_service_enabled(config, slug):
@@ -537,6 +534,18 @@ def probe_http_with_retry(url: str, attempts: int = 3, interval: float = 0.8) ->
             return True, detail
         time.sleep(interval)
     return False, detail
+
+
+def changed_service_slugs(before, after, roots):
+    """KoreCommon is shared by every service. Include deleted and renamed paths."""
+    changed = set()
+    for path in before.keys() | after.keys():
+        if before.get(path) == after.get(path):
+            continue
+        if path.is_relative_to(SUITE_ROOT / "KoreCommon"):
+            return set(roots.values())
+        changed.update(slug for root, slug in roots.items() if path.is_relative_to(root))
+    return changed
 
 
 class StackManager:
@@ -730,7 +739,7 @@ class StackManager:
 
         def _scan() -> dict[Path, float]:
             result: dict[Path, float] = {}
-            for cwd in cwd_to_slug:
+            for cwd in (*cwd_to_slug, SUITE_ROOT / "KoreCommon"):
                 for py_file in cwd.rglob("*.py"):
                     if "__pycache__" in py_file.parts:
                         continue
@@ -740,36 +749,19 @@ class StackManager:
                         pass
             return result
 
-        def _slug_for(py_file: Path) -> str | None:
-            for cwd, slug in cwd_to_slug.items():
-                try:
-                    py_file.relative_to(cwd)
-                    return slug
-                except ValueError:
-                    continue
-            return None
-
         mtimes = _scan()
         while not self._refresh_stop.is_set():
             self._refresh_stop.wait(2.0)
             if self._refresh_stop.is_set():
                 break
             new_mtimes = _scan()
-            changed_slugs: set[str] = set()
-            for py_file, mtime in new_mtimes.items():
-                if mtimes.get(py_file) != mtime:
-                    slug = _slug_for(py_file)
-                    if slug:
-                        changed_slugs.add(slug)
-                        try:
-                            rel = py_file.relative_to(SUITE_ROOT)
-                        except ValueError:
-                            rel = py_file
-                        log.info("source changed: %s", rel)
+            changed_slugs = changed_service_slugs(mtimes, new_mtimes, cwd_to_slug)
             mtimes = new_mtimes
             if changed_slugs:
                 self._refresh_stop.wait(0.5)  # debounce cascading saves
-                for slug in sorted(changed_slugs):
+                with self._lock:
+                    running = {slug for slug, process in self._processes.items() if process.poll() is None}
+                for slug in sorted(changed_slugs & running):
                     spec = self._service_map.get(slug)
                     label = spec.label if spec else slug
                     log.info("auto-restarting %s (source changed)", label)

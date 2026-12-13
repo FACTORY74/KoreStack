@@ -76,7 +76,7 @@ def event_claim_next(claimed_by: str) -> dict | None:
                 SELECT * FROM events
                 WHERE status = 'pending'
                 {type_clause}
-                ORDER BY priority DESC, created_at ASC
+                ORDER BY priority DESC, created_at ASC, id ASC
                 LIMIT 1
                 """,
                 type_params,
@@ -90,6 +90,7 @@ def event_claim_next(claimed_by: str) -> dict | None:
             if (
                 row["event_type"] == "response_needed"
                 and conversation_id is not None
+                and not json.loads(row["payload"] or "{}").get("inbound_id")
                 and not _conversation_has_unanswered_inbound_tx(connection, conversation_id)
             ):
                 # The inbound message was answered before this stale event reached the

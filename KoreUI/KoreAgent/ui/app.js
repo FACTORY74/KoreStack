@@ -26,7 +26,6 @@ const MAX_CHAT_MESSAGES = 200;
 const CSS_NOWRAP       = "kcui-panel-body--nowrap";
 const CSS_LIVE_FOLLOW  = "kcui-panel-body--live-follow";
 const CSS_WRAP_ACTIVE  = "is-on";
-const CSS_TAG_INACTIVE = "kcui-tag--inactive";
 
 // All registered slash commands - used for command-name tab completion.
 const _ALL_COMMANDS = [
@@ -81,7 +80,6 @@ let _inputHistory   = [];     // loaded per conversation from server on init or 
 let _historyIdx        = -1;     // -1 = not browsing history
 let _historyDraft      = null;   // unsent text preserved while browsing input history
 let _ollamaReachable   = true;   // updated by refreshOllamaStatus; used in submitPrompt
-let _timelineRefreshTimer = null;
 let _queueResizeObserver  = null;
 let _currentLogPath       = "";
 let _logScrollCtl      = null;
@@ -371,139 +369,6 @@ function _applySessionSwitch(sessionId, name) {
     return historyLoad;
 }
 
-function _queueItemLabel(item) {
-    const metadata = item.metadata || {};
-    if (metadata.workflow === "worker_chat") {
-        const label = item.label || "Worker chat";
-        if (metadata.chain_stage === "parent") return "Parent: " + label;
-        return "Worker chat: " + (label.length > 28 ? label.slice(0, 28) + "..." : label);
-    }
-    if (metadata.workflow === "delegate") {
-        if (metadata.chain_stage === "parent") {
-            const label = item.label || "Parent prompt";
-            return "Parent: " + (label.length > 34 ? label.slice(0, 34) + "..." : label);
-        }
-        if (metadata.chain_stage === "child") {
-            const label = item.label || "Delegated task";
-            return "Delegate: " + (label.length > 32 ? label.slice(0, 32) + "..." : label);
-        }
-        if (metadata.chain_stage === "continuation") {
-            const label = metadata.parent_queue_label || item.label || "parent prompt";
-            return "Resume parent: " + (label.length > 28 ? label.slice(0, 28) + "..." : label);
-        }
-    }
-    if (item.label) return item.label.length > 40 ? item.label.slice(0, 40) + "..." : item.label;
-    if (item.kind && item.kind !== "api_chat") return item.name;
-    return item.name.slice(-8);  // last 8 chars of run_id as fallback
-}
-
-function _queueItemTitle(item) {
-    const metadata = item.metadata || {};
-    if (metadata.workflow !== "delegate" && metadata.workflow !== "worker_chat") return "";
-    const taskLabel = metadata.workflow === "worker_chat" ? "Worker chat" : "Delegate task";
-    const details = [
-        metadata.delegate_task_id ? taskLabel + ": " + metadata.delegate_task_id : "",
-        metadata.child_session_id ? "Child chat: " + metadata.child_session_id : "",
-        metadata.parent_session_id ? "Parent chat: " + metadata.parent_session_id : "",
-    ].filter(Boolean);
-    return details.join("\n");
-}
-
-function _renderTimelineQueue(queueData) {
-    const el           = dom.timelineQueue();
-    if (!el) return;
-    const nextPrompts  = queueData.next_prompts || [];
-    const queuedTotal  = queueData.queued_prompt_count !== undefined ? String(queueData.queued_prompt_count) : "?";
-    const previewLimit = queueData.next_prompts_limit !== undefined ? queueData.next_prompts_limit : MAX_QUEUE_ITEMS;
-    el.innerHTML       = "";
-    if (queuedTotal === "0" && nextPrompts.length === 0) return;
-
-    const totalRow = document.createElement("div");
-    totalRow.className   = "tl-sep";
-    totalRow.textContent = "Queued tasks: " + queuedTotal;
-    el.appendChild(totalRow);
-
-    for (const item of nextPrompts) {
-        const row = document.createElement("div");
-        row.className   = item.state === "active" ? "tl-q-active" : "tl-q-pending";
-        row.textContent = item.state === "active"
-            ? "\u25B6 " + _queueItemLabel(item)
-            : "  \u00B7 " + _queueItemLabel(item);
-        row.title = _queueItemTitle(item);
-        el.appendChild(row);
-    }
-}
-
-// ----------------------------------------------------------------------------------------------------
-function _scheduleTimelineRefresh() {
-    clearTimeout(_timelineRefreshTimer);
-    _timelineRefreshTimer = setTimeout(() => {
-        refreshTimeline();
-    }, 50);
-}
-
-// ====================================================================================================
-// MARK: TIMELINE
-// ====================================================================================================
-
-// Row height matches .tl-row: font-size 11px * line-height 1.55 = ~17px.
-const TL_ROW_H = 17;
-
-function _buildTimelineRow(slot, activeTask) {
-    const row = document.createElement("div");
-    row.className = "tl-row" + (slot.is_now ? " tl-now" : "");
-    if (slot.task_name && slot.task_name === activeTask) row.classList.add("tl-active");
-
-    const marker = document.createElement("span");
-    marker.className   = "tl-marker";
-    marker.textContent = slot.is_now ? "\u25BA" : " ";
-
-    const time = document.createElement("span");
-    time.className   = "tl-time";
-    time.textContent = slot.hhmm;
-
-    row.appendChild(marker);
-    row.appendChild(time);
-
-    if (slot.task_name) {
-        const task = document.createElement("span");
-        task.className   = "tl-task";
-        task.textContent = slot.task_name;
-        row.appendChild(task);
-    }
-    return row;
-}
-
-async function refreshTimeline() {
-    const data = await apiFetch("/timeline");
-    if (!data) return;
-    const slots      = data.slots || [];
-    const activeTask = data.active_task || null;
-    const el         = dom.timeline();
-
-    // Find the NOW slot.
-    const nowIdx = slots.findIndex(s => s.is_now);
-    if (nowIdx < 0) { el.innerHTML = ""; return; }
-
-    // Calculate how many rows fit in the available height, then slice the window
-    // so NOW sits at the vertical midpoint - exactly like the TUI's h//2 logic.
-    // Use the measured height when available, otherwise fall back to a safe default.
-    const availH = el.offsetHeight > 0 ? el.offsetHeight - 8 : 300;  // 8px = 4px top+bottom padding
-    const nRows  = Math.max(1, Math.floor(availH / TL_ROW_H));
-    const half   = Math.floor(nRows / 2);
-    const start  = Math.max(0, nowIdx - half);
-    const end    = Math.min(slots.length, start + nRows);
-    const visible = slots.slice(start, end);
-
-    el.innerHTML = "";
-    for (const slot of visible) {
-        el.appendChild(_buildTimelineRow(slot, activeTask));
-    }
-}
-
-// ====================================================================================================
-// MARK: PANEL SPLITTERS
-// ====================================================================================================
 function resetLayout() {
     resetWorkspaceLayout("koreagent-main-v1");
 }
@@ -636,16 +501,6 @@ function _setLogPanelTitle(path) {
     titleEl.textContent = displayPath ? "Log: " + displayPath : "Log";
 }
 
-function _setChatMessageMeta(wrap, meta) {
-    if (!wrap || !meta) return;
-    let metaEl = wrap.querySelector(".msg-meta");
-    if (!metaEl) {
-        metaEl = document.createElement("div");
-        metaEl.className = "msg-meta";
-        wrap.appendChild(metaEl);
-    }
-    metaEl.textContent = meta;
-}
 
 function startLogStream() {
     if (_logEventSource) _logEventSource.close();
@@ -784,38 +639,6 @@ async function toggleWebSkills() {
 async function _initWebSkillsBtn() {
     const data = await apiFetch("/settings/webskills");
     if (data) _updateWebSkillsBtn(data.webskills);
-}
-
-// ----------------------------------------------------------------------------------------------------
-
-function _updateDirectBtn(directOn) {
-    const btn = $('direct-btn');
-    if (!btn) return;
-    if (directOn) {
-        btn.textContent = "LLM-DIRECT on";
-        btn.classList.remove("direct-off");
-        btn.classList.add("direct-on");
-    } else {
-        btn.textContent = "LLM-DIRECT";
-        btn.classList.remove("direct-on");
-        btn.classList.add("direct-off");
-    }
-    // Grey out settings that don't apply in direct mode.
-    $('sandbox-btn')?.classList.toggle(CSS_TAG_INACTIVE, directOn);
-    $('webskills-btn')?.classList.toggle(CSS_TAG_INACTIVE, directOn);
-}
-
-async function toggleDirect() {
-    const current = await apiFetch("/settings/llmdirect");
-    if (!current) return;
-    const next = !current.llmdirect;
-    const result = await apiFetch("/settings/llmdirect?enabled=" + next, { method: "POST" });
-    if (result) _updateDirectBtn(result.llmdirect);
-}
-
-async function _initDirectBtn() {
-    const data = await apiFetch("/settings/llmdirect");
-    if (data) _updateDirectBtn(data.llmdirect);
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -1098,25 +921,6 @@ async function _dispatchPrompt(text) {
     listenRun(data.run_id);
 }
 
-async function _pollKcReply(thinkKey, convId, afterMsgId) {
-    const MAX_POLLS   = 120;  // 2 minutes at 1-second intervals
-    const POLL_MS     = 1000;
-    for (let i = 0; i < MAX_POLLS; i++) {
-        await new Promise(r => setTimeout(r, POLL_MS));
-        const messages = await apiFetch("/kc/conversations/" + convId + "/messages");
-        if (!Array.isArray(messages)) continue;
-        const replies = messages.filter(m => m.direction === "outbound" && m.id > afterMsgId);
-        if (replies.length > 0) {
-            removeThinking(thinkKey);
-            for (const m of replies) {
-                appendChatMessage("agent", m.content);
-            }
-            return;
-        }
-    }
-    removeThinking(thinkKey);
-    appendChatMessage("agent", "[No response received within timeout]");
-}
 
 // ====================================================================================================
 // MARK: TAB COMPLETE
@@ -1484,9 +1288,6 @@ function init() {
     // Read web skills state from server and reflect it in the button.
     _initWebSkillsBtn();
 
-    // Read LLM Direct state from server and reflect it in the button.
-    _initDirectBtn();
-
     // Wire up input events.
     dom.input().addEventListener("keydown", onInputKeydown);
     dom.input().addEventListener("input", () => { _historyIdx = -1; _historyDraft = null; _saveInputDraft(dom.input().value); onInputChange(); });
@@ -1497,7 +1298,6 @@ function init() {
     $("wrap-btn-log")?.addEventListener("click", () => { toggleWrap("log-body", "wrap-btn-log"); });
     $("sandbox-btn")?.addEventListener("click", toggleSandbox);
     $("webskills-btn")?.addEventListener("click", toggleWebSkills);
-    $("direct-btn")?.addEventListener("click", toggleDirect);
     $("wrap-btn-chat")?.addEventListener("click", () => { toggleWrap("chat-body", "wrap-btn-chat"); });
     $("btn-tasks")?.addEventListener("click", () => window.location.assign("/tasks"));
     $("btn-skills-catalog")?.addEventListener("click", () => {

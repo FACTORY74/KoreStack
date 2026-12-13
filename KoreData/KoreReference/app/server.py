@@ -48,7 +48,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
-import threading
 from typing import Optional
 
 import httpx
@@ -73,10 +72,8 @@ from app.database import (
     get_random_article,
     get_status,
     get_unresolved_link_titles,
-    init_db,
     list_articles,
     resolve_article,
-    resolve_links,
     search_articles,
     upsert_article,
 )

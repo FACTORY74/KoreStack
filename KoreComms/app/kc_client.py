@@ -33,10 +33,8 @@
 # - append_message: Appends message for this module.
 # - has_internal_message_tag: Checks whether internal message tag is true.
 # - get_messages: Returns messages for this module.
-# - get_input_history: Returns input history for this module.
 # - append_input_history: Appends input history for this module.
 # - mark_message_sent: Marks message sent for this module.
-# - create_event: Creates event for this module.
 # - claim_next_event: Claims next event for this module.
 # - complete_event: Implements the complete event operation for this module.
 # ====================================================================================================
@@ -251,16 +249,6 @@ def get_messages(
     return json.loads(body)
 
 
-def get_input_history(kc_conversation_id: int) -> list[str]:
-    """Return stored input-history entries for a KC conversation."""
-    status_code, body = _get(f"/conversations/{kc_conversation_id}/input-history")
-    if status_code == 404 or not body:
-        return []
-    payload = json.loads(body)
-    entries = payload.get("entries", [])
-    return entries if isinstance(entries, list) else []
-
-
 def append_input_history(kc_conversation_id: int, text: str) -> list[str]:
     """Append a prompt to KC input history and return the updated entries."""
     payload = _patch(f"/conversations/{kc_conversation_id}/input-history", {"text": text})
@@ -276,18 +264,6 @@ def mark_message_sent(kc_message_id: int) -> None:
 # ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
-
-def create_event(
-    kc_conversation_id: int,
-    event_type:         str,
-    payload:            dict | None = None,
-) -> dict:
-    return _post("/events", {
-        "conversation_id": kc_conversation_id,
-        "event_type":      event_type,
-        "payload":         payload or {},
-    })
-
 
 def claim_next_event() -> dict | None:
     """Atomically claim the next pending event addressed to KoreComms.

@@ -65,6 +65,7 @@ def message_append(
     delivery_eligible: bool = True,
     metadata: dict | None = None,
     tags: list[str] | None = None,
+    response_payload: dict | None = None,
 ) -> dict:
     now = _now()
     message_metadata = {
@@ -84,6 +85,13 @@ def message_append(
             """,
             (conversation_id, content, json.dumps(message_metadata)),
         )
+        if response_payload is not None and direction == "inbound":
+            payload = {**response_payload, "inbound_id": cur.lastrowid}
+            connection.execute(
+                "INSERT INTO events (conversation_id, event_type, status, priority, payload, created_at) "
+                "VALUES (?, 'response_needed', 'pending', 0, ?, ?)",
+                (conversation_id, json.dumps(payload), now),
+            )
         row = connection.execute("SELECT * FROM messages WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _message_to_dict(row)
 
@@ -143,6 +151,7 @@ def conversation_append_turn(
             SET status = 'completed', completed_at = ?
             WHERE conversation_id = ?
               AND event_type = 'response_needed'
+              AND json_extract(payload, '$.inbound_id') IS NULL
               AND status IN ('pending', 'claimed')
             """,
             (now, conversation_id),
@@ -189,6 +198,7 @@ def ensure_response_needed_event(conversation_id: int, payload: dict | None = No
             SELECT 1 FROM events
             WHERE conversation_id = ?
               AND event_type = 'response_needed'
+              AND json_extract(payload, '$.inbound_id') IS NULL
               AND status IN ('pending', 'claimed')
               AND created_at >= ?
             LIMIT 1
@@ -218,6 +228,7 @@ def clear_pending_response_needed_events(conversation_id: int) -> int:
             SET status = 'completed', completed_at = ?
             WHERE conversation_id = ?
               AND event_type = 'response_needed'
+              AND json_extract(payload, '$.inbound_id') IS NULL
               AND status IN ('pending', 'claimed')
             """,
             (now, conversation_id),
@@ -229,16 +240,34 @@ def message_list(
     conversation_id: int,
     direction: str | None = None,
     limit: int = 200,
+    *,
+    latest: bool = False,
+    summarised: bool | None = None,
+    after_id: int = 0,
+    through_id: int | None = None,
+    reply_to: int | None = None,
 ) -> list[dict]:
-    query  = "SELECT * FROM messages WHERE conversation_id = ?"
-    params: list = [conversation_id]
-    query += " ORDER BY id ASC"
-    with _conn() as connection:
-        rows = connection.execute(query, params).fetchall()
-    messages = [_message_to_dict(row) for row in rows]
+    clauses = ["conversation_id = ?", "id > ?"]
+    params  = [conversation_id, after_id]
+    if summarised is not None:
+        clauses.append("COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.summarised'), 0) = ?")
+        params.append(int(summarised))
+    if through_id is not None:
+        clauses.append("id <= ?")
+        params.append(through_id)
     if direction:
-        messages = [message for message in messages if message.get("direction") == direction]
-    return messages[:limit]
+        clauses.append("json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.direction') = ?")
+        params.append(direction)
+    if reply_to is not None:
+        clauses.append("json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.reply_to') = ?")
+        params.append(reply_to)
+    order = "DESC" if latest else "ASC"
+    query = f"SELECT * FROM messages WHERE {' AND '.join(clauses)} ORDER BY id {order} LIMIT ?"
+    with _conn() as connection:
+        rows = connection.execute(query, [*params, limit]).fetchall()
+    if latest:
+        rows.reverse()
+    return [_message_to_dict(row) for row in rows]
 
 
 def message_update(

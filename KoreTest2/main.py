@@ -41,8 +41,8 @@ def start_session() -> dict:
 
 
 @app.get("/api/grid")
-def grid() -> dict:
-    return service.grid()
+def grid(page: int = 0) -> dict:
+    return service.grid(page)
 
 
 @app.get("/api/runs/{test_id}")

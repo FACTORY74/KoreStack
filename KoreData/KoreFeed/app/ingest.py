@@ -64,6 +64,7 @@ import threading
 import feedparser
 import httpx
 import trafilatura
+from KoreCommon.article_text import article_quality, best_text, extract_article
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -196,6 +197,14 @@ def _normalise_feed_text(value: str) -> str:
     return text.strip()
 
 
+def _embedded_body(entry: dict) -> str:
+    return max((
+        _normalise_feed_text(re.sub(r"<[^>]+>", " ", str(item.get("value") or "")))
+        for item in entry.get("content") or [] if isinstance(item, dict)
+        and item.get("type", "text/plain") in ("text/html", "text/plain", "application/xhtml+xml")
+    ), key=len, default="")
+
+
 def _rss_entry_summary(entry: dict) -> str:
     """Return an RSS entry's public summary, including Atom content fallbacks."""
     def clean(value: object) -> str:
@@ -204,21 +213,18 @@ def _rss_entry_summary(entry: dict) -> str:
     summary = clean(entry.get("summary", ""))
     if summary:
         return summary
-    for item in entry.get("content", []):
-        if isinstance(item, dict):
-            summary = clean(item.get("value", ""))
-            if summary:
-                return summary
-    return ""
+    return _embedded_body(entry)
 
 
-def _fetch_page_text(url: str) -> str:
+def _fetch_page_text(url: str) -> tuple[str, str]:
     try:
         resp = httpx.get(url, timeout=20, follow_redirects=True, headers=_HTTP_HEADERS)
         resp.raise_for_status()
-        return trafilatura.extract(resp.text) or ""
-    except Exception:
-        return ""
+        article = extract_article(resp.text, str(resp.url))
+        return article["extraction_method"], article["text"]
+    except (httpx.HTTPError, ValueError) as exc:
+        _log(f"Article retrieval failed for {url}: {exc}")
+        return "failed", ""
 
 
 # ---------------------------------------------------------------------------
@@ -480,11 +486,7 @@ def _assess_deagel_html(html: str, url: str) -> tuple[bool, str, str, str, dict]
 
 def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
     """Return whether *html* is an article and the content suitable for storage."""
-    result = trafilatura.bare_extraction(
-        html, url=url, include_comments=False, include_tables=True, as_dict=True
-    )
-    if not result:
-        return False, "", "", "", {}
+    result = extract_article(html, url)
     text = result.get("text") or ""
     title = _html.unescape(result.get("title") or "")
     # Fallback title extraction from <h1> or <title> tag
@@ -507,6 +509,7 @@ def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
     except ValueError:
         published = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     metadata = {
+        "extraction_method": result["extraction_method"],
         "author": result.get("author") or "",
         "tags": list(result.get("categories") or []) + list(result.get("tags") or []),
         "summary": text[:300] if text else "",
@@ -515,6 +518,14 @@ def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
     if word_count >= _MIN_ARTICLE_WORDS:
         return True, title, text, published, metadata
     return _assess_deagel_html(html, url) or (False, title, text, published, metadata)
+
+
+def _content_stats(scores: list[float], summaries: int, duplicates: int) -> tuple[str, dict]:
+    total = len(scores)
+    average = round(sum(scores) / total, 3) if total else 0
+    status = "none" if not total else "good" if average >= .5 else "summary" if summaries else "poor"
+    return status, {"assessed": total, "empty": scores.count(0), "summaries": summaries,
+                    "duplicates": duplicates, "average_quality": average}
 
 
 def ingest_web_feed(feed: dict) -> None:
@@ -538,12 +549,14 @@ def ingest_web_feed(feed: dict) -> None:
         return
 
     visited: set[str] = {base_url}
+    scores = []
     new_entries = pages_assessed = pages_with_content = 0
 
     def _try_save(url: str, html: str) -> bool:
         nonlocal pages_assessed, pages_with_content, new_entries
         pages_assessed += 1
         is_art, title, text, published, meta = _assess_html(html, url)
+        scores.append(article_quality(text, title, published, meta.get("extraction_method", "site"))["quality"] if is_art else 0)
         if is_art:
             pages_with_content += 1
             if _feed_is_current(feed) and insert_entry(
@@ -579,27 +592,33 @@ def ingest_web_feed(feed: dict) -> None:
             r1 = httpx.get(url1, timeout=12, follow_redirects=True, headers=_HTTP_HEADERS)
             r1.raise_for_status()
             html1, final1 = r1.text, str(r1.url)
-        except Exception:
+        except httpx.HTTPError as exc:
+            scores.append(0)
+            _log(f"Article request failed: {url1}: {exc}")
             continue
         is_art = _try_save(final1, html1)
         if not is_art and l2_budget > 0:
             for url2 in _extract_links(html1, final1)[:10]:
-                if url2 in visited or l2_budget <= 0:
+                if l2_budget <= 0:
                     break
+                if url2 in visited:
+                    continue
                 visited.add(url2)
                 l2_budget -= 1
                 try:
                     r2 = httpx.get(url2, timeout=12, follow_redirects=True, headers=_HTTP_HEADERS)
                     r2.raise_for_status()
                     _try_save(str(r2.url), r2.text)
-                except Exception:
+                except httpx.HTTPError as exc:
+                    scores.append(0)
+                    _log(f"Article request failed: {url2}: {exc}")
                     continue
 
-    content_status = "none" if pages_assessed == 0 else ("good" if pages_with_content > 0 else "poor")
+    content_status, stats = _content_stats(scores, 0, pages_with_content - new_entries)
     duration = (datetime.utcnow() - t_start).total_seconds()
     update_feed_last_fetched(feed["id"])
     update_feed_status(feed["id"], "ok", error=None, duration_s=duration,
-                       new_entries=new_entries, content_status=content_status)
+                       new_entries=new_entries, content_status=content_status, diagnostics=stats)
     _log(f"  {feed['name']}: +{new_entries} articles from {pages_assessed} pages in {duration:.1f}s [{content_status}]")
 
 
@@ -639,6 +658,7 @@ def ingest_json_listing_feed(feed: dict) -> None:
     visited: set[str] = set()
     new_entries = pages_assessed = pages_with_content = 0
 
+    scores = []
     for abs_url, json_title, json_date in candidates:
         if abs_url in visited:
             continue
@@ -648,7 +668,9 @@ def ingest_json_listing_feed(feed: dict) -> None:
             r = httpx.get(abs_url, timeout=15, follow_redirects=True, headers=_HTTP_HEADERS)
             r.raise_for_status()
             html = r.text
-        except Exception:
+        except httpx.HTTPError as exc:
+            _log(f"Article request failed: {abs_url}: {exc}")
+            scores.append(0)
             continue
         _is_art, title, text, published, meta = _assess_html(html, abs_url)
         # Supplement missing title / date from the JSON listing.
@@ -658,6 +680,7 @@ def ingest_json_listing_feed(feed: dict) -> None:
             title = json_title
         if json_date:
             published = _parse_date_flexible(json_date)
+        scores.append(article_quality(text, title, published, meta.get("extraction_method", "site"))["quality"])
         if text:
             pages_with_content += 1
             if _feed_is_current(feed) and insert_entry(
@@ -667,11 +690,11 @@ def ingest_json_listing_feed(feed: dict) -> None:
             ):
                 new_entries += 1
 
-    content_status = "none" if pages_assessed == 0 else ("good" if pages_with_content > 0 else "poor")
+    content_status, stats = _content_stats(scores, 0, pages_with_content - new_entries)
     duration = (datetime.utcnow() - t_start).total_seconds()
     update_feed_last_fetched(feed["id"])
     update_feed_status(feed["id"], "ok", error=None, duration_s=duration,
-                       new_entries=new_entries, content_status=content_status)
+                       new_entries=new_entries, content_status=content_status, diagnostics=stats)
     _log(f"  {feed['name']}: +{new_entries} articles from {pages_assessed} pages in {duration:.1f}s [{content_status}]")
 
 
@@ -726,7 +749,7 @@ def ingest_feed(feed: dict) -> None:
         parsed = feedparser.parse(rss_resp.text)
         new_entries = 0
         entries_processed = 0
-        pages_with_content = 0
+        scores = []
         summaries_with_content = 0
         for entry in parsed.entries:
             headline = _normalise_feed_text(entry.get("title", ""))
@@ -748,14 +771,12 @@ def ingest_feed(feed: dict) -> None:
                 "tags":    [_normalise_feed_text(t.get("term", "")) for t in entry.get("tags", [])],
                 "summary": summary,
             }
-            page_text = _fetch_page_text(url) if url else ""
-            if page_text:
-                pages_with_content += 1
-            elif summary:
-                # Preserve the source-provided public summary when the article
-                # page is blocked or unavailable.  This is not full text, so
-                # the feed remains visibly labelled as summary-only.
-                page_text = summary
+            page = _fetch_page_text(url) if url else ("missing_url", "")
+            embedded = _embedded_body(entry)
+            method, page_text = best_text([page, ("embedded", embedded), ("summary", summary)], headline)
+            metadata["extraction_method"] = method
+            scores.append(article_quality(page_text, headline, published, method)["quality"])
+            if page_text and method == "summary":
                 summaries_with_content += 1
             inserted = _feed_is_current(feed) and insert_entry(
                 domain=feed["domain"],
@@ -775,19 +796,12 @@ def ingest_feed(feed: dict) -> None:
         update_feed_status(feed["id"], "error", error=msg, duration_s=duration, new_entries=0)
         return
 
-    if entries_processed == 0:
-        content_status = "none"
-    elif pages_with_content > 0:
-        content_status = "good"
-    elif summaries_with_content > 0:
-        content_status = "summary"
-    else:
-        content_status = "poor"
+    content_status, stats = _content_stats(scores, summaries_with_content, entries_processed - new_entries)
 
     duration = (datetime.utcnow() - t_start).total_seconds()
     update_feed_last_fetched(feed["id"])
     update_feed_status(feed["id"], "ok", error=None, duration_s=duration, new_entries=new_entries,
-                       content_status=content_status)
+                       content_status=content_status, diagnostics=stats)
     _apply_entry_limit(feed["domain"])
     _log(f"  {feed['name']}: +{new_entries} entries in {duration:.1f}s [{content_status}]")
 

@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
+import hashlib
+from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from KoreCommon.test_results import result_page
 from KoreCommon.suite_paths import get_suite_datacontrol_dir
 
 ROOT            = Path(__file__).resolve().parents[1]
@@ -32,23 +36,42 @@ def build_id() -> str:
     return match.group(1)
 
 
-def _db() -> sqlite3.Connection:
-    DATA_ROOT.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+def _migrate_results(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS results (
         test_id TEXT NOT NULL, build_id TEXT NOT NULL, status TEXT NOT NULL,
         started_at TEXT NOT NULL, finished_at TEXT, elapsed_seconds REAL,
         log_path TEXT NOT NULL, summary_json TEXT NOT NULL,
         PRIMARY KEY (test_id, build_id)
     )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS results_build ON results(build_id, started_at)")
+    if "case_hash" not in {r[1] for r in conn.execute("PRAGMA table_info(results)")}:
+        conn.execute("ALTER TABLE results ADD COLUMN case_hash TEXT NOT NULL DEFAULT ''")
+
+
+def _db() -> sqlite3.Connection:
+    DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        apply_sqlite_migrations(conn, (SQLiteMigration(1, "hash unit tests", _migrate_results),), database_label=str(DB_PATH))
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
-def cases() -> list[dict]:
+def _case_hash(case):
+    return hashlib.sha256(case["path"].read_bytes()).hexdigest()
+
+
+def cases(*, include_local=True) -> list[dict]:
     """Every tests/<area>/test_*.py file is one test; its stem is the permanent test ID."""
     found, seen = [], {}
-    for path in sorted(TESTS_DIR.rglob("test_*.py")):
+    # Suite tests are versioned with their implementation. Keep additional local cases.
+    suite = ROOT / "Data" / "datacontrol" / "koreunittest" / "tests"
+    roots = (TESTS_DIR, suite) if include_local else (suite,)
+    paths = {p.relative_to(base): p for base in roots for p in base.rglob("test_*.py")}
+    for _, path in sorted(paths.items()):
         if path.stem in seen:
             raise ValueError(f"Duplicate test file name {path.stem}: {seen[path.stem]} and {path}")
         seen[path.stem] = path
@@ -69,8 +92,20 @@ def _clip(text: str) -> str:
 
 def _execute(case: dict) -> tuple[str, dict]:
     """Run one test file in its own interpreter, since each service has its own 'app' package."""
-    relative = case["path"]
+    if case["path"].is_relative_to(ROOT / "Data" / "datacontrol" / "koreunittest" / "tests"):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            return _run_file(case["path"], Path(tmp))
+    return _run_file(case["path"])
+
+
+def _run_file(relative: Path, isolated_root: Path | None = None) -> tuple[str, dict]:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"}
+    if isolated_root:
+        env.update(
+            KORE_SUITE_DATAROOT    = str(isolated_root),
+            KORE_SUITE_DATACONTROL = str(isolated_root / "datacontrol"),
+            KORE_SUITE_DATAUSER    = str(isolated_root / "datauser"),
+        )
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "KoreUnitTest.run_file", str(relative)],
@@ -82,12 +117,13 @@ def _execute(case: dict) -> tuple[str, dict]:
     output = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
     ran = re.search(r"^Ran (\d+) tests?", output, flags=re.MULTILINE)
     summary = {"returncode": proc.returncode, "tests_run": int(ran.group(1)) if ran else 0, "output": _clip(output)}
-    if proc.returncode == 0:
+    if proc.returncode == 0 and summary["tests_run"] > 0:
         return "passed", summary
     return ("failed" if ran else "error"), summary
 
 
 def _run_case(case: dict, build: str) -> None:
+    digest = _case_hash(case)
     started = datetime.now(timezone.utc)
     events = [{"at": started.isoformat(), "type": "started", "test_id": case["id"], "build_id": build, "file": str(case["path"])}]
     try:
@@ -101,10 +137,10 @@ def _run_case(case: dict, build: str) -> None:
     conn = _db()
     try:
         conn.execute(
-            "INSERT OR REPLACE INTO results VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO results (test_id, build_id, status, started_at, finished_at, elapsed_seconds, log_path, summary_json, case_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (case["id"], build, status, started.isoformat(), finished.isoformat(),
              (finished - started).total_seconds(), str(path),
-             json.dumps({k: v for k, v in summary.items() if k != "output"})),
+             json.dumps({k: v for k, v in summary.items() if k != "output"}), digest),
         )
         conn.commit()
     finally:
@@ -114,10 +150,10 @@ def _run_case(case: dict, build: str) -> None:
 def _pending(build: str) -> list[dict]:
     conn = _db()
     try:
-        complete = {row["test_id"] for row in conn.execute("SELECT test_id FROM results WHERE build_id=?", (build,))}
+        complete = dict(conn.execute("SELECT test_id, case_hash FROM results WHERE build_id=?", (build,)))
     finally:
         conn.close()
-    return [case for case in cases() if case["id"] not in complete]
+    return [case for case in cases() if complete.get(case["id"]) != _case_hash(case)]
 
 
 def start_session(rerun: bool = False) -> dict:
@@ -160,20 +196,17 @@ def auto_run_if_new_build(delay_seconds: float = 0) -> None:
     threading.Thread(target=launch, daemon=True, name="koreunittest-autorun").start()
 
 
-def grid() -> dict:
+def grid(page: int = 0) -> dict:
     current_build = build_id()
+    tests = cases()
     conn = _db()
     try:
-        historic = [
-            row["build_id"]
-            for row in conn.execute("SELECT build_id, MAX(started_at) AS latest FROM results GROUP BY build_id ORDER BY latest DESC")
-        ]
-        rows = [dict(row) for row in conn.execute("SELECT * FROM results")]
+        builds, has_more, by_key = result_page(conn, current_build, page, {t["id"]: _case_hash(t) for t in tests})
     finally:
         conn.close()
-    builds = [current_build, *[build for build in historic if build != current_build]]
-    by_key = {(row["test_id"], row["build_id"]): row for row in rows}
     return {
+        "page": max(0, page),
+        "has_more": has_more,
         "build_id": current_build,
         "builds": builds,
         "active": _ACTIVE,
@@ -186,27 +219,33 @@ def grid() -> dict:
                     for build in builds if (case["id"], build) in by_key
                 },
             }
-            for case in cases()
+            for case in tests
         ],
     }
 
 
 def summary(build: str | None = None) -> dict:
-    result = grid()
-    selected = build or result["build_id"]
-    statuses = [test["results"].get(selected, {}).get("status", "pending") for test in result["tests"]]
+    selected = build or build_id()
     conn = _db()
     try:
-        rows = conn.execute("SELECT summary_json, elapsed_seconds FROM results WHERE build_id=?", (selected,)).fetchall()
+        rows = conn.execute(
+            "SELECT test_id, status, summary_json, elapsed_seconds, case_hash FROM results WHERE build_id=?", (selected,),
+        ).fetchall()
     finally:
         conn.close()
+    tests = cases()
+    if not build or selected == build_id():
+        hashes = {t["id"]: _case_hash(t) for t in tests}
+        rows = [r for r in rows if hashes.get(r["test_id"]) == r["case_hash"]]
+    by_id    = {row["test_id"]: row["status"] for row in rows}
+    statuses = [by_id.get(case["id"], "pending") for case in tests]
     elapsed = sum(float(row["elapsed_seconds"] or 0) for row in rows)
     tests_run = sum(int(json.loads(row["summary_json"] or "{}").get("tests_run") or 0) for row in rows)
     passed   = statuses.count("passed")
     finished = len(statuses) - statuses.count("pending")
     return {
         "build_id":  selected,
-        "active":    result["active"],
+        "active":    _ACTIVE,
         "total":     len(statuses),
         "passed":    passed,
         "failed":    statuses.count("failed") + statuses.count("error") + statuses.count("timeout"),
@@ -225,6 +264,10 @@ def run_detail(test_id: str, build: str | None = None) -> dict:
         row = conn.execute("SELECT * FROM results WHERE test_id=? AND build_id=?", (test_id, selected)).fetchone()
     finally:
         conn.close()
+    if row and selected == build_id():
+        case = next((t for t in cases() if t["id"] == test_id), None)
+        if not case or row["case_hash"] != _case_hash(case):
+            row = None
     if not row:
         return {"test_id": test_id, "build_id": selected, "status": "pending", "events": []}
     path = Path(row["log_path"])

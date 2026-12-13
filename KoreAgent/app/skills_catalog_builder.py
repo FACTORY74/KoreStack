@@ -311,25 +311,7 @@ def summarize_locally(skill_md_path: Path) -> dict:
         if heading_match:
             module = heading_match.group(1)
 
-    # Extract trigger keyword from '## Trigger keyword: X' heading if present.
-    trigger_keyword = ""
-    trigger_match = re.search(r"##\s+Trigger keyword:\s*(.+)", skill_text, re.IGNORECASE)
-    if trigger_match:
-        trigger_keyword = trigger_match.group(1).strip()
-
     functions = _extract_function_signatures(skill_text, module)
-
-    # Extract bullet-point items from the Input and Output sections.
-    input_section = re.findall(r"## Input(.*?)(##|$)", skill_text, re.DOTALL | re.IGNORECASE)
-    output_section = re.findall(r"## Output(.*?)(##|$)", skill_text, re.DOTALL | re.IGNORECASE)
-
-    input_lines = []
-    if input_section:
-        input_lines = [line.strip(" -") for line in input_section[0][0].splitlines() if line.strip().startswith("-")]
-
-    output_lines = []
-    if output_section:
-        output_lines = [line.strip(" -") for line in output_section[0][0].splitlines() if line.strip().startswith("-")]
 
     summary = {
         "skill_name":              title,

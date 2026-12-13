@@ -38,6 +38,16 @@ def _close_pool() -> None:
 
 
 class KoreCommsEmailThreadTests(unittest.TestCase):
+    def test_legacy_conversation_gets_name_before_index(self):
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE conversations(id TEXT, interface_id TEXT, kc_chat_id TEXT, external_thread_id TEXT)")
+        db.execute("INSERT INTO conversations VALUES ('id', 'iface', 'chat', 'thread')")
+        database._ensure_schema(db)
+        self.assertEqual(db.execute("SELECT chat_name FROM conversations").fetchone()[0], "thread")
+        self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='idx_convs_name'").fetchone())
+
     def setUp(self) -> None:
         self._directory = tempfile.TemporaryDirectory()
         self._old_data_dir = database.cfg["data_dir"]

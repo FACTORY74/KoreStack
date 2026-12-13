@@ -32,7 +32,6 @@
 # - _clear_stale_child_listeners: Implements the  clear stale child listeners operation for this module.
 # - _start_children: Implements the  start children operation for this module.
 # - _stop_children: Implements the  stop children operation for this module.
-# - _wait_for: Implements the  wait for operation for this module.
 # - _set_child_status: Implements the  set child status operation for this module.
 # - _set_gateway_status: Implements the  set gateway status operation for this module.
 # - _get_gateway_startup_snapshot: Implements the  get gateway startup snapshot operation for this module.
@@ -44,8 +43,6 @@
 # - _lifespan: Implements the  lifespan operation for this module.
 # - _exception_handler: Implements the  exception handler operation for this module.
 # - _svc_ui: Implements the  svc ui operation for this module.
-# - _svc_status: Implements the  svc status operation for this module.
-# - _normalise_graph_query_literal: Implements the  normalise graph query literal operation for this module.
 # - _rag_databases_enriched: Implements the  rag databases enriched operation for this module.
 # - _rag_processing_scripts: Implements the  rag processing scripts operation for this module.
 # - _normalize_rag_processing_schedule: Implements the  normalize rag processing schedule operation for this module.
@@ -295,23 +292,6 @@ def _stop_children() -> None:
             # Shutdown should keep draining the child list even if one log handle has
             # already been torn down elsewhere.
             pass
-
-
-async def _wait_for(client: httpx.AsyncClient, label: str, timeout: float = 20.0) -> None:
-    loop = asyncio.get_running_loop()
-    end = loop.time() + timeout
-    while loop.time() < end:
-        try:
-            r = await client.get("/status", timeout=2.0)
-            if r.status_code == 200:
-                print(f"  [ok] {label} ready")
-                return
-        except Exception:
-            # Startup probes are retried for the full timeout window because each
-            # child process may bind and warm independently.
-            pass
-        await asyncio.sleep(0.5)
-    print(f"  [!] {label} did not respond within {timeout:.0f}s - continuing anyway")
 
 
 def _set_child_status(label: str, status: str, detail: str) -> None:
@@ -662,23 +642,9 @@ def _svc_ui(r: Any, label: str, slug: str, url: str, icon_key: str) -> dict:
             "stats": r.json() if healthy else {}}
 
 
-def _svc_status(r: Any, url: str) -> dict:
-    """Build a child status dict for the /status endpoint (flattens child /status fields)."""
-    healthy = not isinstance(r, Exception) and r.status_code == 200
-    return {"url": url, "healthy": healthy, **(r.json() if healthy else {})}
-
-
 # ---------------------------------------------------------------------------
 # Unified search — agent API
 # ---------------------------------------------------------------------------
-
-def _normalise_graph_query_literal(query: str) -> str:
-    """Treat a fully quoted graph query as one literal term before gateway dispatch."""
-    text = str(query or "").strip()
-    while len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
-        text = text[1:-1].strip()
-    return text
-
 
 async def _rag_databases_enriched() -> list[dict[str, Any]]:
     return await _gateway_enrich_rag_databases(_rag_client, data_root=get_koredata_dir())

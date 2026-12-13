@@ -56,6 +56,12 @@ def apply_sqlite_migrations(
             continue
         try:
             connection.execute("BEGIN IMMEDIATE")
+            current_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+            if current_version > latest_version:
+                raise SQLiteMigrationError(f"{database_label} advanced beyond supported version {latest_version}.")
+            if current_version >= migration.version:
+                connection.commit()
+                continue
             migration.apply(connection)
             connection.execute(f"PRAGMA user_version = {migration.version}")
             connection.commit()

@@ -34,6 +34,7 @@ class ConversationPatchRequest(BaseModel):
     tools_active: list[str] | None = None
     file_cwd: str | None = None
     background_context: str | None = None
+    summarised_ids: list[int] = Field(default_factory=list, max_length=500)
     token_estimate: int | None = None
     turn_count: int | None = None
 

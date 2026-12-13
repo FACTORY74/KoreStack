@@ -80,6 +80,7 @@
 # - api_processing_log: Implements the api processing log operation for this module.
 # - api_processing_stop: Implements the api processing stop operation for this module.
 # ====================================================================================================
+import json
 import logging
 import os
 import re
@@ -106,6 +107,7 @@ if _KORECOMMON_PARENT is not None and str(_KORECOMMON_PARENT) not in sys.path:
 from KoreCommon.service_app import register_suite_shell_routes
 from KoreCommon.skill_registration import start_manifest_registration
 from KoreCommon.skill_service import register_skill_invocation_routes
+from KoreCommon.suite_paths import get_suite_urls_map
 from app.config import cfg
 from app.csv_io import export_connections, import_connections
 from app.database import (
@@ -275,12 +277,13 @@ def graph_connection_create_many(connections: list[dict]) -> dict:
 
 def graph_connection_import_library_book(
     book_id: str,
-    library_base_url: str = "http://127.0.0.1:9605",
+    library_base_url: str = "",
     chunk_size: int = 16000,
     max_chunks: int = 500,
 ) -> dict:
     """Extract simple factual relations from every chunk of a KoreLibrary book."""
     cleaned_book_id = str(book_id or "").strip()
+    library_base_url = library_base_url or get_suite_urls_map().get("korelibrary")
     parsed_base_url = urllib.parse.urlparse(str(library_base_url or "").strip())
     if not cleaned_book_id:
         raise ValueError("book_id must not be empty")
@@ -793,8 +796,8 @@ def _list_processing_scripts() -> list[dict]:
             info.setdefault("name", jf.stem)
             info.setdefault("args", [])
             results.append(info)
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError, AttributeError):
+            logging.exception("Cannot read processing descriptor %s", jf)
     return results
 
 
@@ -903,8 +906,8 @@ def api_processing_run(body: ProcessingRunBody):
                 desc["last_log"] = lp
             with open(jf, "w", encoding="utf-8") as f:
                 json.dump(desc, f, indent=2)
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError):
+            logging.exception("Cannot update processing descriptor %s", jf)
 
     threading.Thread(target=_monitor, daemon=True).start()
 

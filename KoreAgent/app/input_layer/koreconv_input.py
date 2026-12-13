@@ -171,8 +171,10 @@ def _event_prompt_label(event: dict) -> str:
     """Return the newest inbound prompt for queue observability."""
     conversation = event.get("conversation") or {}
     messages     = conversation.get("messages") or []
+    target       = _event_inbound_id(event)
     latest       = next(
-        (message for message in reversed(messages) if message.get("direction") == "inbound"),
+        (message for message in reversed(messages) if message.get("direction") == "inbound"
+         and (not target or message.get("id") == target)),
         None,
     )
     return str((latest or {}).get("content") or "").strip()
@@ -547,19 +549,13 @@ def _handle_compress_needed(
     try:
         _http_patch(base, f"/conversations/{conv_id}", {
             "background_context": archived_background,
+            "summarised_ids":     archived_ids,
             "token_estimate":     archived_tokens,
         })
     except Exception as exc:
         push_log_line(f"[KORECHAT] Conv {conv_id}: failed to patch archived background context: {exc}")
         _complete_event(base, event_id, "failed", push_log_line, context=f"conv {conv_id}")
         return
-
-    # Mark messages as summarised only after durable archived context has been stored.
-    for msg_id in archived_ids:
-        try:
-            _http_patch(base, f"/messages/{msg_id}", {"summarised": 1})
-        except Exception as exc:
-            push_log_line(f"[KORECHAT] Conv {conv_id}: could not mark message {msg_id} summarised: {exc}")
 
     reduction_pct = int(100 * (1 - len(summary) / max(1, input_tok_est * 4))) if input_tok_est > 0 else 0
     push_log_line(
@@ -576,6 +572,13 @@ def _handle_compress_needed(
 # ====================================================================================================
 
 # ----------------------------------------------------------------------------------------------------
+def _event_inbound_id(event):
+    payload = event.get("payload") or {}
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    return payload.get("inbound_id")
+
+
 def _handle_event(
     event:               dict,
     config:              OrchestratorConfig,
@@ -631,25 +634,23 @@ def _handle_event(
     push_log_line(f"[KORECHAT] Conv {conv_id}: live run log {run_log_path.name}")
     with session_logger_cls(run_log_path) as run_logger:
 
-        # The event payload already includes unsummarised messages (from conversation_get_with_messages).
-        # Use those directly; fall back to a separate HTTP call if the field is absent.
-        messages = conv.get("messages")
-        if messages is None:
+        # Web prompts have one event per inbound. Bound the context at that
+        # message so a second submission cannot displace the first prompt.
+        target = event_payload.get("inbound_id")
+        path   = f"/conversations/{conv_id}/messages"
+        if target:
+            answered = _http_get(base, f"{path}?direction=outbound&after_id={target}&reply_to={target}&limit=1")
+            if answered:
+                _complete_event(base, event_id, "completed", push_log_line, context=f"conv {conv_id}")
+                return
+            fresh_messages = _http_get(base, f"{path}?latest=true&through_id={target}&limit=500") or []
+            if not fresh_messages or fresh_messages[-1].get("id") != target or fresh_messages[-1].get("direction") != "inbound":
+                raise ValueError(f"Missing inbound message {target}")
+        else:
             try:
-                messages = _http_get(base, f"/conversations/{conv_id}/messages?limit=500") or []
-            except Exception as exc:
-                push_log_line(f"[KORECHAT] Conv {conv_id}: could not fetch messages: {exc}")
-                messages = []
-
-        # Guard against duplicate processing: if the most recent message is already outbound,
-        # the web API path already handled this turn (via _kc_save_turn). Mark the event
-        # complete and skip orchestration to avoid running the same prompt twice.
-        # Fetch fresh messages here (rather than trusting the event payload snapshot) because
-        # _kc_save_turn posts the outbound asynchronously - the payload may be stale.
-        try:
-            fresh_messages = _http_get(base, f"/conversations/{conv_id}/messages?limit=500") or []
-        except Exception:
-            fresh_messages = messages
+                fresh_messages = _http_get(base, f"{path}?latest=true&limit=500") or []
+            except Exception:
+                fresh_messages = conv.get("messages") or []
         latest_message = _latest_message(fresh_messages)
         if latest_message and (latest_message.get("direction") or "") == "outbound":
             push_log_line(f"[KORECHAT] Conv {conv_id}: event {event_id} skipped - turn already answered by web API path")
@@ -728,6 +729,7 @@ def _handle_event(
                     "status":            "sent",
                     "delivery_eligible": False,
                     "metadata": {
+                        "reply_to": target,
                         "telemetry": {
                             "context_tokens": 0,
                             "tokens_per_second": "0",
@@ -838,6 +840,7 @@ def _handle_event(
                 "status":         outbound_status,
                 "delivery_eligible": delivery_eligible,
                 "metadata": {
+                    "reply_to": target,
                     "agent_run": {
                         "success": bool(ok),
                     },
@@ -962,6 +965,7 @@ def start_koreconv_loop(
                                         "status":         "sent",
                                         "delivery_eligible": False,
                                         "tags":           ["agent_error"],
+                                        "metadata":       {"reply_to": _event_inbound_id(_ev)},
                                     })
                                     _http_patch(base_url, f"/conversations/{failed_conv_id}", {"status": "active"})
                                 except Exception as recovery_exc:

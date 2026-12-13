@@ -13,6 +13,8 @@
 # - complete_event: Implements the complete event operation for this module.
 # ====================================================================================================
 
+import json
+
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Query
@@ -62,7 +64,17 @@ def get_next_event(claimed_by: str = Query(..., description="Identifier of the c
         return Response(status_code=204)
     result = dict(event)
     if result.get("conversation_id"):
-        result["conversation"] = db.conversation_get_with_messages(result["conversation_id"])
+        conversation_id = result["conversation_id"]
+        if result["event_type"] == "response_needed" and claimed_by == "agent":
+            conversation = db.conversation_get(conversation_id)
+            if conversation:
+                target = json.loads(result["payload"] or "{}").get("inbound_id")
+                conversation["messages"] = db.message_list(
+                    conversation_id, latest=True, through_id=target, limit=1 if target else 500,
+                )
+            result["conversation"] = conversation
+        else:
+            result["conversation"] = db.conversation_get_with_messages(conversation_id)
     return result
 
 

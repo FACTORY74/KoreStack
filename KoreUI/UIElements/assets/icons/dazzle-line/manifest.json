@@ -1,6 +1,6 @@
 {
   "set": "dazzle-line",
-  "count": 179,
+  "count": 180,
   "icons": [
     {
       "name": "address-card-svgrepo-com",
@@ -723,6 +723,11 @@
       "source": "https://www.svgrepo.com/svg/532994/plus",
       "license": "https://www.svgrepo.com/page/licensing/#CC0",
       "file": "plus-svgrepo-com.svg"
+    },
+    {
+      "name": "radiation-svgrepo-com",
+      "file": "radiation-svgrepo-com.svg",
+      "source": "radiation-svgrepo-com.svg"
     },
     {
       "name": "radio-svgrepo-com",

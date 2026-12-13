@@ -222,7 +222,7 @@ class DatabaseRegressionTests(unittest.TestCase):
                         )
                         connection.execute(
                             "INSERT INTO messages (conversation_id, direction, content, sender_display, status, delivery_eligible, metadata, tags, summarised, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (1, "outbound", "Legacy reply", "agent", "sent", 1, '{"telemetry":{"tokens_per_second":"9.5"}}', '["outbound","legacy"]', 0, "2026-05-30T00:01:00+00:00"),
+                            (1, "outbound", "Legacy reply", "agent", "sent", 1, '{"telemetry":{"tokens_per_second":"9.5"}}', '["outbound","legacy"]', 1, "2026-05-30T00:01:00+00:00"),
                         )
                         connection.commit()
                     finally:
@@ -238,7 +238,66 @@ class DatabaseRegressionTests(unittest.TestCase):
         self.assertEqual(loaded["datasets"], {"feed_items_raw": {"dataset_id": "ds_1", "count": 2}})
         self.assertEqual(messages[0]["direction"], "outbound")
         self.assertEqual(messages[0]["tags"], ["outbound", "legacy"])
+        self.assertEqual(messages[0]["summarised"], 1)
         self.assertEqual(json.loads(messages[0]["metadata"])["telemetry"]["tokens_per_second"], "9.5")
+
+
+class MessageWindowTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(patch.dict(db.cfg, {"data_dir": tmp.name}))
+        db.reset_runtime_state()
+        self.addCleanup(db.reset_runtime_state)
+        db.init_db()
+        self.key = db.conversation_create("webchat", subject="Window", external_id="webchat_w")["id"]
+
+    def test_newest_window_keeps_chronology_and_decodes_only_requested_rows(self):
+        from app.db import messages
+        with db._conn() as conn:
+            conn.executemany(
+                "INSERT INTO messages (conversation_id, content, metadata) VALUES (?,?,?)",
+                [(self.key, str(i), json.dumps({"direction": "inbound" if i % 2 else "outbound"}))
+                 for i in range(1, 1002)],
+            )
+        with patch.object(messages, "_message_to_dict", wraps=messages._message_to_dict) as decode:
+            rows = db.message_list(self.key, latest=True, limit=500)
+            self.assertEqual(decode.call_count, 500)
+        self.assertEqual([rows[0]["content"], rows[-1]["content"]], ["502", "1001"])
+        self.assertEqual(db.message_list(self.key, limit=1)[0]["content"], "1")
+        self.assertEqual(db.message_list(self.key, latest=True, through_id=501)[-1]["content"], "501")
+        self.assertEqual(db.conversation_get_detail(self.key)["messages"][-1]["content"], "1001")
+        self.assertEqual(db.conversation_get_turns_by_external_id("webchat_w")[-1]["content"], "1001")
+
+    def test_overlapping_prompts_have_independent_events_and_replies(self):
+        prompts = [db.message_append(self.key, "inbound", text, response_payload={"correlate_reply": True})
+                   for text in ("one", "two")]
+        for prompt in prompts:
+            event = db.event_claim_next("agent")
+            self.assertEqual(json.loads(event["payload"])["inbound_id"], prompt["id"])
+            db.message_append(self.key, "outbound", prompt["content"], metadata={"reply_to": prompt["id"]})
+            db.clear_pending_response_needed_events(self.key)
+            db.event_complete(event["id"])
+        self.assertIsNone(db.event_claim_next("agent"))
+        for prompt in prompts:
+            replies = db.message_list(self.key, "outbound", after_id=prompt["id"], reply_to=prompt["id"])
+            self.assertEqual([m["content"] for m in replies], [prompt["content"]])
+
+    def test_archived_messages_stay_visible_in_audit_history(self):
+        msg = db.message_append(self.key, "inbound", "original")
+        db.conversation_update(self.key, background_context="summary", summarised_ids=[msg["id"]])
+        self.assertEqual(db.message_list(self.key, summarised=False), [])
+        self.assertEqual(db.message_list(self.key)[0]["summarised"], 1)
+
+    def test_invalid_metadata_does_not_break_message_filters(self):
+        with db._conn() as conn:
+            conn.execute(
+                "INSERT INTO messages (conversation_id, content, metadata) VALUES (?,?,?)",
+                (self.key, "legacy", "invalid"),
+            )
+        rows = db.message_list(self.key, summarised=False)
+        self.assertEqual(rows[0]["content"], "legacy")
+        self.assertEqual(db.message_list(self.key, direction="outbound"), [])
 
 
 if __name__ == "__main__":

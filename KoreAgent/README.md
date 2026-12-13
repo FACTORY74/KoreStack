@@ -4,6 +4,15 @@ KoreAgent is the agent runtime of the suite. It runs the LLM tool-calling loop, 
 
 ## Persistent tasks
 
+Planning selects a strategy. Direct work proceeds straight to execution; monitoring checks
+once per interval. Batch tasks save a stable ID queue and checkpoint up to ten successful
+Working Data references per cycle. Unfinished IDs remain queued across restarts.
+Only research and investigation use the multi-branch exploration process described below.
+
+Within a tool session, repeated requests can be skipped for three rounds. The agent
+still receives a result for each request, and a state-changing tool clears prior
+reads. Full-text collection reads use up to four workers and retain input order.
+
 Open **Persistent tasks** in the agent application bar (`/tasks`). Enter an objective and completion criteria, or select **Start ten-file test** for a deterministic demonstration without an LLM. Select a task to open its live inspector at `/tasks/{id}`.
 
 For a recovery check, wait for **Verified 03.txt**, restart KoreStack, then open the task page again. Look for **Recovered** followed by **Verified 04.txt**. The first file is created when the queue is available. Later steps wait 30 seconds by default. The inspector shows the output directory under `datauser/PersistenceTest/{id}`. Expect ten numbered files and `summary.txt` at completion.

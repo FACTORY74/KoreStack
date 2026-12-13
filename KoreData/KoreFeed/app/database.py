@@ -60,11 +60,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate as _rfc_parsedate
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from app.config import cfg
 from dbutil import fts_build_query
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
+from KoreCommon.article_text import article_quality
 
 DATA_DIR = Path(cfg["data_dir"])
 _INCOMING_DB_PATH        = DATA_DIR / ".incoming_entries.sqlite3"
@@ -208,14 +209,30 @@ def _migrate_domain_schema(conn: sqlite3.Connection) -> None:
     """)
 
 
+def _create_receipt_queue(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE TABLE pending_receipts (entry_id INTEGER PRIMARY KEY, received_at TEXT NOT NULL)")
+
+
+def _flush_receipts(domain: str, conn: sqlite3.Connection) -> None:
+    pending = conn.execute("""
+        SELECT p.entry_id, p.received_at, e.feed_name, e.headline, e.url, e.published
+        FROM pending_receipts p JOIN entries e ON e.id=p.entry_id ORDER BY p.entry_id
+    """).fetchall()
+    for row in pending:
+        _record_incoming_entry(domain=domain, **dict(row))
+        conn.execute("DELETE FROM pending_receipts WHERE entry_id=?", (row["entry_id"],))
+
+
 def init_db(domain: str) -> None:
     with db_connection(domain) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         apply_sqlite_migrations(
             conn,
-            (SQLiteMigration(1, "adopt current feed-domain schema", _migrate_domain_schema),),
+            (SQLiteMigration(1, "adopt current feed-domain schema", _migrate_domain_schema),
+             SQLiteMigration(2, "queue incoming receipts", _create_receipt_queue)),
             database_label=f"KoreFeed domain {domain}",
         )
+        _flush_receipts(domain, conn)
 
 
 def _normalise_published(conn: sqlite3.Connection) -> None:
@@ -284,6 +301,7 @@ def _migrate_incoming_schema(conn: sqlite3.Connection) -> None:
 
 def _record_incoming_entry(
     *,
+    received_at: str,
     domain:    str,
     entry_id:  int,
     feed_name: str,
@@ -291,13 +309,13 @@ def _record_incoming_entry(
     url:       str,
     published: str,
 ) -> None:
-    received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     with _incoming_db_connection() as conn:
         conn.execute(
             """
             INSERT INTO incoming_entries (
                 incoming_id, domain, entry_id, received_at, feed_name, headline, url, published
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(domain, entry_id) DO NOTHING
             """,
             (
                 str(uuid.uuid4()),
@@ -339,6 +357,8 @@ def insert_entry(
     page_text: str,
 ) -> bool:
     inserted_entry_id: int | None = None
+    metadata = dict(metadata)
+    metadata.update(article_quality(page_text, headline, published, metadata.get("extraction_method", "")))
     with _domains_lock:
         if domain not in _domains_ready:
             init_db(domain)
@@ -358,17 +378,25 @@ def insert_entry(
                 (cur.lastrowid, headline or "", page_text or ""),
             )
             inserted_entry_id = int(cur.lastrowid)
-    if inserted_entry_id is None:
-        return False
-    _record_incoming_entry(
-        domain    = domain,
-        entry_id  = inserted_entry_id,
-        feed_name = feed_name,
-        headline  = headline,
-        url       = url,
-        published = published,
-    )
-    return True
+            received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            conn.execute("INSERT INTO pending_receipts VALUES (?, ?)", (inserted_entry_id, received_at))
+        elif url and page_text:
+            prior = conn.execute(
+                "SELECT id, headline, published, metadata, page_text FROM entries WHERE url=? AND deleted=0",
+                (url,),
+            ).fetchone()
+            if prior and prior["page_text"] != page_text:
+                old = json.loads(prior["metadata"] or "{}")
+                previous = article_quality(prior["page_text"], prior["headline"], prior["published"],
+                                           old.get("extraction_method", ""))
+                if metadata["quality"] > previous["quality"] and metadata["word_count"] >= previous["word_count"]:
+                    conn.execute("UPDATE entries SET page_text=?, metadata=? WHERE id=?",
+                                 (page_text, json.dumps({**old, **metadata}), prior["id"]))
+                    conn.execute("INSERT OR REPLACE INTO entries_fts(rowid,headline,page_text) VALUES (?,?,?)",
+                                 (prior["id"], prior["headline"], page_text))
+    with db_connection(domain) as conn:
+        _flush_receipts(domain, conn)
+    return inserted_entry_id is not None
 
 
 def get_incoming_entries(

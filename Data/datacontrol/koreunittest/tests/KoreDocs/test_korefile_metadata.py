@@ -41,6 +41,28 @@ class KoreFileMetadataTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._temporary_directory.cleanup()
 
+    def test_registered_sheet_tools_match_manifest(self):
+        import json
+        from KoreDocs.app.api.routes_skills import _handlers
+        manifest = json.loads((REPO_ROOT / "KoreDocs/skill_registration.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(_handlers()), {t["name"] for s in manifest["skills"] for t in s["tools"]})
+
+    def test_create_and_reopen_table(self):
+        import json
+        from KoreDocs.app.api.routes_skills import _handlers
+        created = _handlers()["koredocs_sheet_table_create"]("/Tables", "Numbers", ["Value"], [[42]])
+        cells = json.loads(korefile.get_file(created["id"])["content"])["cells"]
+        self.assertEqual(cells["A1"]["value"], "Value")
+        self.assertEqual(cells["A2"]["value"], 42)
+
+    def test_compounding_schedule_preserves_formulas(self):
+        import json
+        from KoreDocs.app.api.routes_skills import _handlers
+        created = _handlers()["koredocs_sheet_compounding_schedule_create"]("/", "Schedule", 100, 0.1, 2)
+        cells = json.loads(korefile.get_file(created["id"])["content"])["cells"]
+        self.assertEqual(cells["B6"]["formula"], "=D5")
+        self.assertAlmostEqual(float(cells["D6"]["computed"]), 121)
+
     def test_metadata_preserves_nested_json_and_is_independent_of_content(self) -> None:
         metadata = {
             "profile": "analysis/v1",

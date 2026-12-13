@@ -28,10 +28,8 @@ async function showDetail(testId, buildId) {
   dialog.showModal();
 }
 
-let lastPayload = null;
 
 function renderGrid(payload) {
-  lastPayload = payload;
   statusNode.textContent = `Current: ${payload.build_id}${payload.active ? ' — session running' : ''}`;
   statusNode.className = `kcui-tag kcui-tag--${payload.active ? 'warning' : 'dim'}`;
   const table = document.createElement('table');
@@ -73,16 +71,16 @@ function renderGrid(payload) {
     body.append(row);
   }
   table.append(body);
-  gridNode.replaceChildren(table);
-  fitColumns(table);
-}
-
-// Drop the oldest (rightmost) build columns until the table fits the available width.
-function fitColumns(table) {
-  const rows = [...table.rows];
-  while (rows[0].cells.length > 2 && table.offsetWidth > gridNode.clientWidth) {
-    for (const row of rows) row.deleteCell(-1);
+  const navigation = document.createElement('nav');
+  for (const [label, delta, disabled] of [['Newer builds', -1, !payload.page], ['Older builds', 1, !payload.has_more]]) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.disabled = disabled;
+    button.className = 'kcui-btn kcui-btn-sm';
+    button.onclick = () => { page = payload.page + delta; refresh().catch(error => statusNode.textContent = error.message); };
+    navigation.append(button);
   }
+  gridNode.replaceChildren(navigation, table);
 }
 
 runNode.addEventListener('click', async () => {
@@ -99,10 +97,14 @@ runNode.addEventListener('click', async () => {
   }
 });
 
+let page = 0;
 async function refresh() {
-  const response = await fetch('/api/grid', { cache: 'no-store' });
+  const requested = page;
+  const response = await fetch('/api/grid?page=' + requested, { cache: 'no-store' });
   if (!response.ok) throw new Error(`Unable to load results (${response.status})`);
-  renderGrid(await response.json());
+  const payload = await response.json();
+  if (requested !== page) return;
+  renderGrid(payload);
   const status = await (await fetch('/status', { cache: 'no-store' })).json();
   summaryNode.textContent = status.line || '';
 }
@@ -116,5 +118,4 @@ initServiceShell({
   shellTabs:      [{ key: 'results', label: 'Results', href: '/ui' }],
 });
 refresh().catch((error) => { statusNode.textContent = error.message; statusNode.className = 'kcui-tag kcui-tag--danger'; });
-window.addEventListener('resize', () => { if (lastPayload) renderGrid(lastPayload); });
 window.setInterval(() => refresh().catch(() => {}), 5_000);

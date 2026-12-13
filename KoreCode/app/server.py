@@ -86,7 +86,6 @@ import os
 import pprint
 import re
 from uuid import uuid4
-import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -160,7 +159,10 @@ from .run_store import get_run
 from .run_store import list_runs
 from .run_store import set_run_output
 from .run_store import update_run
+from .models import PythonFunctionInsertBody as PythonFunctionInsertBody
+from .models import PythonFunctionReplaceBody as PythonFunctionReplaceBody
 from .routes_workspace import register_workspace_routes
+from .workspace_service import read_file_payload, context_payload, python_function_payload
 from .slash_command_context import KoreCodeSlashCommandContext
 from .slash_commands import complete as complete_slash_command
 from .slash_commands import handle as handle_slash_command
@@ -306,7 +308,7 @@ app.add_middleware(NoCacheMiddleware)
 app.mount('/static/code', StaticFiles(directory=STATIC_DIR / 'code'), name='code')
 app.mount('/ui-elements/assets', StaticFiles(directory=COMMONUI_ASSETS), name='ui-elements-assets')
 app.mount('/static/commonui', StaticFiles(directory=COMMONUI_ASSETS), name='commonui')
-globals().update(register_workspace_routes(app, _WORKSPACE))
+api_replace_python_function, api_insert_python_function = register_workspace_routes(app, _WORKSPACE)
 
 
 @app.get('/', include_in_schema=False)
@@ -697,54 +699,9 @@ def api_apply_edit_proposal(proposal_id: str):
     return proposal
 
 
-def _api_read_file_payload(path: str) -> dict:
-    candidate = _resolve_relative_path(path)
-    if not candidate.exists():
-        raise HTTPException(status_code=404, detail='File not found')
-    if not candidate.is_file():
-        raise HTTPException(status_code=400, detail='Path is not a file')
-    if not _is_probably_text(candidate):
-        raise HTTPException(status_code=415, detail='Binary files are not supported')
-    content, encoding = _read_text(candidate)
-    stat              = candidate.stat()
-    content_hash      = _content_hash(content)
-    return {
-        'path':            _to_posix(candidate),
-        'name':            candidate.name,
-        'content':         content,
-        'encoding':        encoding,
-        'size':            stat.st_size,
-        'modified_at':     int(stat.st_mtime),
-        'modified_at_ns':  int(stat.st_mtime_ns),
-        'content_hash':    content_hash,
-    }
-
-
-def _api_context_payload(path: str, start_line: int | None, end_line: int | None, include_workspace: bool) -> dict:
-    candidate = _resolve_relative_path(path)
-    if not candidate.exists():
-        raise HTTPException(status_code=404, detail='File not found')
-    if not candidate.is_file():
-        raise HTTPException(status_code=400, detail='Path is not a file')
-    if not _is_probably_text(candidate):
-        raise HTTPException(status_code=415, detail='Binary files are not supported')
-    return _build_context_pack(candidate, start_line, end_line, query=None, include_workspace=include_workspace)
-
-
-def _api_python_function_payload(path: str, symbol: str) -> dict:
-    candidate = _resolve_relative_path(path)
-    if not candidate.exists():
-        raise HTTPException(status_code=404, detail='File not found')
-    if not candidate.is_file():
-        raise HTTPException(status_code=400, detail='Path is not a file')
-    if candidate.suffix.lower() not in {'.py', '.pyi'}:
-        raise HTTPException(status_code=400, detail='Python function tools require a .py or .pyi file')
-    content, lines, entry = _find_python_function(candidate, symbol)
-    return {
-        'path':         _to_posix(candidate),
-        'content_hash': _content_hash(content),
-        **_python_function_summary(entry, lines),
-    }
+_api_read_file_payload       = partial(read_file_payload, _WORKSPACE)
+_api_context_payload         = partial(context_payload, _WORKSPACE)
+_api_python_function_payload = partial(python_function_payload, _WORKSPACE)
 
 
 def _replace_python_function_proposal_payload(path: str, symbol: str, replacement: str, expected_hash: str) -> dict:

@@ -11,17 +11,9 @@ from __future__ import annotations
 # - menu_path_for: Implements the menu path for operation for this module.
 # - build_workspace_menu: Builds workspace menu for this module.
 # - read_workspace_menu: Reads workspace menu for this module.
-# - _iter_directories: Implements the  iter directories operation for this module.
-# - _iter_files: Implements the  iter files operation for this module.
-# - _should_skip: Implements the  should skip operation for this module.
 # - _rel_path: Implements the  rel path operation for this module.
 # - _python_signatures: Implements the  python signatures operation for this module.
 # - _class_method_signatures: Implements the  class method signatures operation for this module.
-# - _format_class_signature: Implements the  format class signature operation for this module.
-# - _format_function_signature: Implements the  format function signature operation for this module.
-# - _format_method_signature: Implements the  format method signature operation for this module.
-# - _format_arg: Implements the  format arg operation for this module.
-# - _safe_unparse: Implements the  safe unparse operation for this module.
 # - _clip_signature: Implements the  clip signature operation for this module.
 # ====================================================================================================
 
@@ -30,13 +22,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .workspace_index import (
+    scan_workspace, _format_class_signature, _format_function_signature, _format_method_signature,
+)
+
 
 MENU_FILENAME          = "KoreCodeWorkspace.md"
-_SKIP_DIRS             = {
-    ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv",
-    "__pycache__", "node_modules",
-}
-_MAX_FILE_BYTES        = 1_500_000
 _MAX_SIGNATURE_LENGTH  = 220
 
 
@@ -52,8 +43,9 @@ def menu_path_for(root: Path) -> Path:
     return root / MENU_FILENAME
 
 
-def build_workspace_menu(root: Path) -> dict:
+def build_workspace_menu(root: Path, *, inventory=None) -> dict:
     root        = root.resolve()
+    inventory   = inventory or scan_workspace(root)
     menu_path   = menu_path_for(root)
     directories = []
     files       = []
@@ -70,7 +62,7 @@ def build_workspace_menu(root: Path) -> dict:
         "",
     ]
 
-    for current in _iter_directories(root):
+    for current in inventory.directories:
         rel_dir = _rel_path(current, root)
         directories.append(rel_dir)
         depth   = 0 if rel_dir == "." else rel_dir.count("/")
@@ -84,9 +76,9 @@ def build_workspace_menu(root: Path) -> dict:
         "",
     ])
 
-    for file_path in _iter_files(root, menu_path):
-        rel_file    = _rel_path(file_path, root)
-        signatures  = _python_signatures(file_path)
+    for source in inventory.files:
+        rel_file    = source.path
+        signatures  = _python_signatures(source.tree)
         if not signatures:
             continue
         files.append(
@@ -139,42 +131,6 @@ def read_workspace_menu(root: Path) -> dict | None:
     }
 
 
-def _iter_directories(root: Path):
-    yield root
-    for path in sorted(root.rglob("*")):
-        if not path.is_dir():
-            continue
-        if _should_skip(path, root):
-            continue
-        yield path
-
-
-def _iter_files(root: Path, menu_path: Path):
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if path == menu_path:
-            continue
-        if _should_skip(path, root):
-            continue
-        if path.suffix.lower() not in {".py", ".pyi"}:
-            continue
-        try:
-            if path.stat().st_size > _MAX_FILE_BYTES:
-                continue
-        except OSError:
-            continue
-        yield path
-
-
-def _should_skip(path: Path, root: Path) -> bool:
-    try:
-        rel_parts = path.relative_to(root).parts
-    except ValueError:
-        return True
-    return any(part in _SKIP_DIRS for part in rel_parts)
-
-
 def _rel_path(path: Path, root: Path) -> str:
     try:
         rel = path.relative_to(root).as_posix()
@@ -183,19 +139,7 @@ def _rel_path(path: Path, root: Path) -> str:
     return rel or "."
 
 
-def _python_signatures(path: Path) -> list[SignatureEntry]:
-    try:
-        source = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        source = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return []
-
-    try:
-        tree = ast.parse(source, filename=str(path))
-    except SyntaxError:
-        return []
-
+def _python_signatures(tree: ast.AST) -> list[SignatureEntry]:
     entries: list[SignatureEntry] = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -251,67 +195,6 @@ def _class_method_signatures(node: ast.ClassDef) -> list[SignatureEntry]:
                 )
             )
     return out
-
-
-def _format_class_signature(node: ast.ClassDef) -> str:
-    if not node.bases:
-        return f"class {node.name}"
-    bases = ", ".join(_safe_unparse(base) for base in node.bases)
-    return f"class {node.name}({bases})"
-
-
-def _format_function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef, is_async: bool = False) -> str:
-    args          = []
-    positional    = list(node.args.posonlyargs) + list(node.args.args)
-    defaults      = list(node.args.defaults)
-    default_start = len(positional) - len(defaults)
-
-    for index, arg in enumerate(positional):
-        formatted = _format_arg(arg)
-        if index >= default_start and defaults:
-            formatted = f"{formatted}={_safe_unparse(defaults[index - default_start])}"
-        args.append(formatted)
-
-    if node.args.vararg:
-        args.append(f"*{_format_arg(node.args.vararg)}")
-    elif node.args.kwonlyargs:
-        args.append("*")
-
-    for kwarg, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
-        formatted = _format_arg(kwarg)
-        if default is not None:
-            formatted = f"{formatted}={_safe_unparse(default)}"
-        args.append(formatted)
-
-    if node.args.kwarg:
-        args.append(f"**{_format_arg(node.args.kwarg)}")
-
-    prefix   = "async def " if is_async else "def "
-    returns  = f" -> {_safe_unparse(node.returns)}" if node.returns is not None else ""
-    return f"{prefix}{node.name}({', '.join(args)}){returns}"
-
-
-def _format_method_signature(class_name: str, node: ast.FunctionDef | ast.AsyncFunctionDef, is_async: bool = False) -> str:
-    signature = _format_function_signature(node, is_async=is_async)
-    prefix    = "async def " if is_async else "def "
-    if signature.startswith(prefix):
-        signature = signature[len(prefix):]
-    return f"{class_name}.{signature}"
-
-
-def _format_arg(arg: ast.arg) -> str:
-    if arg.annotation is None:
-        return arg.arg
-    return f"{arg.arg}: {_safe_unparse(arg.annotation)}"
-
-
-def _safe_unparse(node: ast.AST | None) -> str:
-    if node is None:
-        return ""
-    try:
-        return ast.unparse(node)
-    except Exception:
-        return "..."
 
 
 def _clip_signature(signature: str) -> str:

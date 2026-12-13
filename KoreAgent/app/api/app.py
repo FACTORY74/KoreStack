@@ -401,8 +401,8 @@ register_session_routes(
     get_session_conversation=_session_service.kc_get_conversation_for_session,
     ensure_session_conversation=_session_service.kc_ensure_conversation,
     kc_submit_prompt=_session_service.kc_submit_prompt,
-    kc_get_messages=lambda conversation_id: _session_service.kc_get(
-        f"/conversations/{conversation_id}/messages?limit=1000", timeout=30
+    kc_get_messages=lambda conversation_id, inbound_id: _session_service.kc_get(
+        f"/conversations/{conversation_id}/messages?direction=outbound&after_id={inbound_id}&reply_to={inbound_id}&limit=1", timeout=30
     ) or [],
     kc_set_session_name=_session_service.kc_set_session_name,
     kc_clear_session_history=_session_service.kc_clear_session_history,

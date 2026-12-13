@@ -26,8 +26,7 @@ from __future__ import annotations
 import json
 from typing import Optional, Annotated
 from uuid import uuid4
-from ..documents.korefile import service as korefile
-from .shared import _file_summary, _create_serialized_file, _ensure_extension, _now_iso
+from .shared import _create_serialized_file, _now_iso
 
 
 def _normalize_node_for_editor(node: dict) -> dict:

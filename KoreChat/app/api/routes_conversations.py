@@ -130,6 +130,7 @@ def patch_conversation(conversation_id: int, req: ConversationPatchRequest):
         tools_active       = req.tools_active,
         file_cwd           = req.file_cwd,
         background_context = req.background_context,
+        summarised_ids     = req.summarised_ids,
         token_estimate     = req.token_estimate,
         turn_count         = req.turn_count,
     )

@@ -76,7 +76,7 @@ DATA_DIR = Path(cfg["data_dir"])
 _DB_PATH = DATA_DIR / "reference.db"
 
 def get_db_path() -> Path:
-    DATA_DIR.mkdir(exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     return _DB_PATH
 
 

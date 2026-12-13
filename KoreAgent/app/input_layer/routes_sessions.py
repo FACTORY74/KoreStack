@@ -230,7 +230,7 @@ def register_session_routes(
             try:
                 while time.monotonic() < deadline:
                     try:
-                        messages = kc_get_messages(conversation_id)
+                        messages = kc_get_messages(conversation_id, message_id)
                     except Exception as exc:
                         last_error = str(exc)
                         time.sleep(1)

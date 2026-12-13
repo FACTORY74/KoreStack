@@ -29,6 +29,15 @@ On startup the scheduler respects each feed's last-fetched timestamp, so a resta
 
 #### Feeds panel
 
+The last poll reports mean article quality (0–1), assessed items, missing articles,
+RSS summaries and duplicate URLs (including content upgrades). Failed page reads
+without fallback content score zero. A mean of at least 0.5 earns Good Feed.
+Article metadata records the extraction method, word count and quality reasons.
+The score estimates useful searchable text, not factual accuracy.
+
+New entries queue a receipt in the same database transaction. Domain startup or
+the next insert retries outstanding receipts without recreating pruned history.
+
 | Column | Description |
 |---|---|
 | Name | Feed label |

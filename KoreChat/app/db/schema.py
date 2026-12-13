@@ -157,6 +157,7 @@ def _migrate_legacy_schema(connection) -> None:
                 "status": row["status"],
                 "delivery_eligible": bool(row["delivery_eligible"]),
                 "tags": json.loads(row["tags"] or "[]"),
+                "summarised": row["summarised"] if "summarised" in message_cols else metadata.get("summarised", 0),
                 "created_at": row["created_at"],
             })
             connection.execute(

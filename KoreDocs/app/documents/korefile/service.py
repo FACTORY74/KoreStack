@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -1090,6 +1091,11 @@ def update_file(
         )
     elif metadata is not None or metadata_patch is not None:
         _set_stored_metadata(file_abs, next_metadata)
+    # Fast consecutive saves can share a filesystem timestamp. History and
+    # proposal checks both use this timestamp as the document revision.
+    saved = file_abs.stat()
+    if saved.st_mtime_ns <= current_revision:
+        os.utime(file_abs, ns=(saved.st_atime_ns, current_revision + 1_000_000))
     _write_history(file_abs, new_content, _stored_metadata(file_abs) or _extract_metadata(file_abs.name, new_content), action='updated')
     _invalidate_file_record_cache(file_abs)
     return _file_record(file_abs, include_content=False)

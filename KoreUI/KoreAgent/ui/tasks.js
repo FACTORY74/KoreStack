@@ -8,6 +8,10 @@ const api    = "/api/tasks" + (key ? "/" + encodeURIComponent(key) : "");
 const stamp  = value => new Date(value * 1000).toLocaleString();
 let busy     = false;
 let previous = "";
+let inFlight = false;
+let revision = 0;
+let terminal = false;
+let events   = [];
 
 function add(parent, tag, text, style = "") {
     const node = document.createElement(tag);
@@ -25,6 +29,7 @@ async function request(url, data, method = data ? "POST" : "GET") {
         options.body = JSON.stringify(data);
     }
     const response = await fetch(url, options);
+    if (response.status === 204) return null;
     const result = await response.json();
     if (!response.ok) {
         const detail = result.detail;
@@ -42,6 +47,10 @@ function renderPlan(task) {
     const panel = byId("plan");
     panel.replaceChildren();
     add(panel, "h2", "Current plan");
+    if (task.organization?.strategy) add(panel, "p", `Strategy: ${task.organization.strategy}`);
+    if (task.batch_items?.length) {
+        add(panel, "p", `Processed ${Object.keys(task.batch_results || {}).length} of ${task.batch_items.length} items`);
+    }
     if (!task.plan || !task.plan.length) {
         add(panel, "p", "Plan will be created during the organization preflight.");
         return;
@@ -360,19 +369,29 @@ function detail(task) {
 }
 
 async function refresh() {
-    if (busy) return;
+    if (busy || document.hidden) return;
+    if (inFlight) return;
+    inFlight = true;
+    const generation = revision;
     try {
-        const result = await request(api);
-        if (busy) return;
-        const version = JSON.stringify(result);
-        if (previous !== version) {
-            if (key) detail(result);
-            else overview(result);
+        const query  = key ? "?after=" + (events[0]?.seq || 0) : "?summary=true";
+        const result = await request(api + query);
+        if (generation !== revision || busy) return;
+        if (key && result) {
+            events = result.events.concat(events);
+            terminal = ["completed", "failed", "cancelled", "paused", "blocked"].includes(result.status);
+            detail({...result, events});
+        } else if (!key) {
+            const version = JSON.stringify(result);
+            if (previous !== version) overview(result);
             previous = version;
         }
         byId("live").textContent = "Live · " + new Date().toLocaleTimeString();
     } catch (err) {
         byId("live").textContent = err.message + " · Retrying";
+    } finally {
+        inFlight = false;
+        if (generation !== revision && !busy) refresh();
     }
 }
 
@@ -388,6 +407,7 @@ async function deleteTask(task) {
 
 async function submit(url, data, method = "POST") {
     if (busy) return;
+    revision++;
     busy = true;
     byId("error").textContent = "";
     try {
@@ -411,5 +431,9 @@ byId("create").onsubmit = event => {
 };
 byId("demo").onclick = () => submit(api, {kind: "demo", objective: "File test", criteria: "Verify files"});
 byId(key ? "detail" : "overview").hidden = false;
-refresh();
-setInterval(refresh, 2000);
+async function poll() {
+    await refresh();
+    setTimeout(poll, terminal ? 15000 : 2000);
+}
+document.addEventListener("visibilitychange", refresh);
+poll();

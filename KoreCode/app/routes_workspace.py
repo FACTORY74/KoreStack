@@ -29,7 +29,7 @@ from fastapi import Query
 from .models import PythonFunctionInsertBody
 from .models import PythonFunctionReplaceBody
 from .models import WriteBody
-from .workspace_service import WorkspaceService
+from .workspace_service import WorkspaceService, context_payload, python_function_payload, read_file_payload
 from .workspace_service import content_hash
 from .workspace_service import ensure_expected_hash
 from .workspace_service import find_python_function
@@ -37,14 +37,13 @@ from .workspace_service import insert_python_function
 from .workspace_service import is_probably_text
 from .workspace_service import line_indent
 from .workspace_service import normalise_insert_source
-from .workspace_service import python_function_summary
 from .workspace_service import read_text
 from .workspace_service import replace_line_range
 from .workspace_service import validate_python_content
 from .workspace_service import write_text_file
 
 
-def register_workspace_routes(app: FastAPI, workspace: WorkspaceService) -> dict[str, object]:
+def register_workspace_routes(app: FastAPI, workspace: WorkspaceService):
     @app.get('/api/root-browse')
     def api_root_browse(path: str | None = Query(default=None)):
         return workspace.list_browse_directories(path)
@@ -55,25 +54,7 @@ def register_workspace_routes(app: FastAPI, workspace: WorkspaceService) -> dict
 
     @app.get('/api/file')
     def api_read_file(path: str = Query(...)):
-        candidate = workspace.resolve_relative_path(path)
-        if not candidate.exists():
-            raise HTTPException(status_code=404, detail='File not found')
-        if not candidate.is_file():
-            raise HTTPException(status_code=400, detail='Path is not a file')
-        if not is_probably_text(candidate):
-            raise HTTPException(status_code=415, detail='Binary files are not supported')
-        content, encoding = read_text(candidate)
-        stat = candidate.stat()
-        return {
-            'path':           workspace.to_posix(candidate),
-            'name':           candidate.name,
-            'content':        content,
-            'encoding':       encoding,
-            'size':           stat.st_size,
-            'modified_at':    int(stat.st_mtime),
-            'modified_at_ns': int(stat.st_mtime_ns),
-            'content_hash':   content_hash(content),
-        }
+        return read_file_payload(workspace, path)
 
     @app.put('/api/file')
     def api_write_file(body: WriteBody, path: str = Query(...)):
@@ -107,32 +88,11 @@ def register_workspace_routes(app: FastAPI, workspace: WorkspaceService) -> dict
         query: str | None = Query(default=None),
         include_workspace: bool = Query(default=False),
     ):
-        candidate = workspace.resolve_relative_path(path)
-        if not candidate.exists():
-            raise HTTPException(status_code=404, detail='File not found')
-        if not candidate.is_file():
-            raise HTTPException(status_code=400, detail='Path is not a file')
-        if not is_probably_text(candidate):
-            raise HTTPException(status_code=415, detail='Binary files are not supported')
-        from .workspace_service import build_context_pack
-
-        return build_context_pack(workspace, candidate, start_line, end_line, query=query, include_workspace=include_workspace)
+        return context_payload(workspace, path, start_line, end_line, include_workspace, query)
 
     @app.get('/api/python-function')
     def api_python_function(path: str = Query(...), symbol: str = Query(...)):
-        candidate = workspace.resolve_relative_path(path)
-        if not candidate.exists():
-            raise HTTPException(status_code=404, detail='File not found')
-        if not candidate.is_file():
-            raise HTTPException(status_code=400, detail='Path is not a file')
-        if candidate.suffix.lower() not in {'.py', '.pyi'}:
-            raise HTTPException(status_code=400, detail='Python function tools require a .py or .pyi file')
-        content, lines, entry = find_python_function(candidate, symbol)
-        return {
-            'path':         workspace.to_posix(candidate),
-            'content_hash': content_hash(content),
-            **python_function_summary(entry, lines),
-        }
+        return python_function_payload(workspace, path, symbol)
 
     @app.put('/api/python-function')
     def api_replace_python_function(body: PythonFunctionReplaceBody):
@@ -214,17 +174,4 @@ def register_workspace_routes(app: FastAPI, workspace: WorkspaceService) -> dict
             raise HTTPException(status_code=409, detail='Directory is not empty') from exc
         return {'ok': True, 'path': workspace.to_posix(candidate)}
 
-    return {
-        'api_root_browse':              api_root_browse,
-        'api_tree':                     api_tree,
-        'api_read_file':                api_read_file,
-        'api_write_file':               api_write_file,
-        'api_context':                  api_context,
-        'api_python_function':          api_python_function,
-        'api_replace_python_function':  api_replace_python_function,
-        'api_insert_python_function':   api_insert_python_function,
-        'api_create_file':              api_create_file,
-        'api_delete_file':              api_delete_file,
-        'api_create_dir':               api_create_dir,
-        'api_delete_dir':               api_delete_dir,
-    }
+    return api_replace_python_function, api_insert_python_function

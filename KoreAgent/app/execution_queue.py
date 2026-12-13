@@ -21,8 +21,6 @@
 # - run_lock: Runs lock for this module.
 # - enqueue: Implements the enqueue operation for this module.
 # - get_state: Returns state for this module.
-# - get_active_for_session: Returns active for session for this module.
-# - merge_active_metadata: Merges active metadata for this module.
 # - clear_pending: Clears pending for this module.
 # - stop: Stops this module's primary operation.
 # - _delete_state: Implements the  delete state operation for this module.
@@ -242,41 +240,6 @@ class TaskQueue:
         }
 
     # ----------------------------------------------------------------------------------------------------
-    def get_active_for_session(self, session_id: str) -> dict | None:
-        """Return the active queue item when it belongs to *session_id*.
-
-        Delegated work uses this small lineage lookup to attach its child and
-        continuation tasks to the prompt that created them.
-        """
-        with self._state_lock:
-            active = self._active
-            if not active:
-                return None
-            metadata = _safe_metadata(active.get("metadata"))
-            if metadata.get("session_id") != session_id:
-                return None
-            return {
-                "name":     active["name"],
-                "label":    active.get("label", ""),
-                "metadata": metadata,
-            }
-
-    # ----------------------------------------------------------------------------------------------------
-    def merge_active_metadata(self, name: str, metadata: dict | None) -> bool:
-        """Add JSON-safe observability metadata to the currently running item."""
-        additions = _safe_metadata(metadata)
-        if not additions:
-            return False
-        with self._state_lock:
-            if self._active is None or self._active.get("name") != name:
-                return False
-            current = _safe_metadata(self._active.get("metadata"))
-            current.update(additions)
-            self._active["metadata"] = current
-        self._write_state()
-        return True
-
-    # ----------------------------------------------------------------------------------------------------
     def clear_pending(self) -> list[str]:
         """Remove all not-yet-started items from the queue.
 
@@ -463,7 +426,7 @@ class TaskQueue:
                                 pass
                         elif "exc" in task_error:
                             raise task_error["exc"]
-                    except Exception as exc:
+                    except Exception:
                         # Log the failure so it is visible in the log file and
                         # the /logs/stream SSE endpoint.
                         try:

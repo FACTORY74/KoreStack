@@ -106,7 +106,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -316,7 +315,6 @@ def _validate_delivery_html(html_body: str) -> str:
     except Exception as exc:
         raise ValueError(f"html_body could not be parsed: {exc}") from exc
 
-    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'’-]*", " ".join(parser.text))
     readable_tags = {
         "article", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6",
         "li", "ol", "p", "section", "table", "td", "th", "ul",

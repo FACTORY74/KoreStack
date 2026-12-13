@@ -22,7 +22,6 @@
 # - list_ollama_models: Lists ollama models for this module.
 # - preload_ollama_model: Loads ollama model for this module.
 # - get_ollama_ps_rows: Returns ollama ps rows for this module.
-# - _get_ollama_ps_rows_local: Implements the  get ollama ps rows local operation for this module.
 # - _get_ollama_ps_rows_remote: Implements the  get ollama ps rows remote operation for this module.
 # - get_running_model_row: Returns running model row for this module.
 # - format_running_model_report: Formats running model report for this module.
@@ -41,7 +40,6 @@
 import json
 import math
 import os
-import re
 import threading
 import time
 import urllib.error
@@ -363,43 +361,6 @@ def get_ollama_ps_rows() -> list[dict[str, str]]:
     passive UI status polling does not shell out to the local CLI.
     """
     return _get_ollama_ps_rows_remote(_core.get_active_host())
-
-
-def _get_ollama_ps_rows_local() -> list[dict[str, str]]:
-    try:
-        result = subprocess.run(
-            ["ollama", "ps"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-            creationflags=_windows_creation_flags(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError("'ollama ps' did not respond within 10 s - is Ollama running?") from exc
-    except FileNotFoundError as exc:
-        raise RuntimeError("'ollama' executable not found on PATH.") from exc
-
-    if result.returncode != 0:
-        raise RuntimeError(f"Failed to run 'ollama ps': {result.stderr.strip()}")
-
-    lines = [line.rstrip() for line in result.stdout.splitlines() if line.strip()]
-    if not lines:
-        return []
-
-    # Parse the header line to derive column names, then split each data row by the same spacing.
-    columns = [column.lower() for column in re.split(r"\s{2,}", lines[0].strip())]
-    rows    = []
-
-    for line in lines[1:]:
-        values = re.split(r"\s{2,}", line.strip(), maxsplit=max(0, len(columns) - 1))
-        if len(values) < len(columns):
-            values += [""] * (len(columns) - len(values))
-
-        row = dict(zip(columns, values))
-        rows.append(row)
-
-    return rows
 
 
 def _get_ollama_ps_rows_remote(host: str) -> list[dict[str, str]]:

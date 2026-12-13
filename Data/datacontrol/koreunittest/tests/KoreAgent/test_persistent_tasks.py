@@ -99,6 +99,24 @@ class PersistentTasks(unittest.TestCase):
     def create(self, kind="agent", **options):
         return self.store.create(TaskRequest(objective="Check files", criteria="Report", kind=kind, **options))["id"]
 
+    def test_incremental_history_survives_restart(self):
+        key = self.create()
+        url = "/api/tasks/" + key
+        seq = self.client.get(url).json()["events"][0]["seq"]
+        self.assertEqual(self.client.get(url, params={"after": seq}).status_code, 204)
+        self.store.control(key, "pause")
+        self.restart()
+        changes = self.client.get(url, params={"after": seq}).json()
+        self.assertEqual(changes["status"], "paused")
+        self.assertEqual([item["event"] for item in changes["events"]], ["Pause"])
+
+    def test_dashboard_only_requests_summary_fields(self):
+        key = self.create()
+        item = self.client.get("/api/tasks?summary=true").json()[0]
+        self.assertEqual(item["id"], key)
+        self.assertNotIn("plan", item)
+        self.assertNotIn("run_history", item)
+
     def test_long_running_defaults_and_demo_interval(self):
         request = TaskRequest(objective="Research", criteria="Verify the result")
         self.assertEqual(
@@ -222,6 +240,41 @@ class PersistentTasks(unittest.TestCase):
             self.store.delete(key, queue)
         self.assertEqual(self.store.detail(key)["status"], "sleeping")
 
+    def test_inspect_actual_report_not_claimed_lengths(self):
+        from task_execution import _inspect_files
+        task = {"criteria": "at least 5 words"}
+        step = SimpleNamespace(attempt=SimpleNamespace(evidence_refs=[SimpleNamespace(kind="file", reference="out.md")]))
+        with TemporaryDirectory() as tmp, patch("KoreCommon.datauser_fs.get_datauser_root", return_value=Path(tmp)):
+            report = Path(tmp) / "out.md"
+            report.write_text("too short", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "measured 2"):
+                _inspect_files(task, step)
+            report.write_text("## Heading\nA complete report with https://example.test", encoding="utf8")
+            result = _inspect_files(task, step)[0]
+            self.assertEqual((result["sections"], result["source_urls"]), (1, 1))
+
+    def test_batch_resumes_only_unfinished_ids(self):
+        task = self.store.create(TaskRequest(objective="Process records", criteria="Report all"))
+        session = Mock()
+        config = SimpleNamespace(max_iterations=25, resolved_model="test", num_ctx=8192)
+        model = Mock()
+        def run(task):
+            return agent_step(task, session, config, {"status":"ready"}, model, nullcontext)
+        for fields in (
+            {"organization": {**organization_fixture(), "strategy":"batch"},
+             "plan":[{"id":"collect","title":"Collect","status":"in_progress","success_measure":"all"},
+                     {"id":"verify","title":"Verify","success_measure":"checked"}]},
+            {"batch_items":["ROW_A","ROW_B"]},
+            {"batch_results":{"ROW_A":"saved_a"}},
+            {"batch_results":{"ROW_B":"saved_b"}},
+        ):
+            model.return_value = (json.dumps(dict(status="continue", summary=str(list(fields)), next_action="work",
+                                                  quality_review="unfinished", **fields)), 1, 1, True, 1)
+            self.now = self.store.detail(task["id"])["due"]
+            self.store.execute(task["id"], run)
+        self.assertIn('pending IDs: ["ROW_B"]', model.call_args.kwargs["user_prompt"])
+        self.assertEqual(len(self.store.detail(task["id"])["batch_results"]), 2)
+
     def test_model_retry_and_continuation(self):
         key      = self.create()
         sessions = Mock()
@@ -294,6 +347,7 @@ class PersistentTasks(unittest.TestCase):
         self.assertEqual(organized_task["plan"][1]["depends_on"], ["review"])
         organization_prompt = model.call_args_list[0].kwargs["user_prompt"]
         self.assertIn("planning-only organization phase", organization_prompt)
+        self.assertNotIn('"status":"completed"', organization_prompt)
         self.assertIn("Inspect the active tool schemas", organization_prompt)
         self.assertIn("Working Data strategy", organization_prompt)
         self.assertIn("pass/fail check", organization_prompt)

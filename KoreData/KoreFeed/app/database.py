@@ -4,7 +4,8 @@
 # SQLite database layer for KoreFeed.
 #
 # Schema:
-#   entries  -- feed article metadata and content, organised by domain
+#   entries           -- feed article metadata and content, organised by domain
+#   incoming_entries  -- append-only receipt ledger for downstream consumers
 #
 # Supports RFC 2822 and ISO 8601 date parsing so diverse feed formats are handled
 # uniformly.  WAL mode enabled.  Age-based retention is enforced by the ingest scheduler.
@@ -22,7 +23,11 @@
 # - db_connection: Implements the db connection operation for this module.
 # - init_db: Implements the init db operation for this module.
 # - _normalise_published: Implements the  normalise published operation for this module.
+# - _incoming_db_connection: Implements the incoming db connection operation for this module.
+# - _prune_incoming_entries: Implements the prune incoming entries operation for this module.
+# - _record_incoming_entry: Implements the record incoming entry operation for this module.
 # - insert_entry: Implements the insert entry operation for this module.
+# - get_incoming_entries: Returns incoming entries for this module.
 # - get_entries: Returns entries for this module.
 # - get_entry: Returns entry for this module.
 # - update_entry_page_text: Updates entry page text for this module.
@@ -49,6 +54,7 @@ import sqlite3
 import json
 import re
 import threading
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -60,6 +66,9 @@ from app.config import cfg
 from dbutil import fts_build_query
 
 DATA_DIR = Path(cfg["data_dir"])
+_INCOMING_DB_PATH        = DATA_DIR / ".incoming_entries.sqlite3"
+_LEGACY_INCOMING_DB_PATH = DATA_DIR / "incoming_entries.db"
+_MAX_INCOMING_ENTRIES    = 5000
 
 @dataclass
 class _ConnectionEntry:
@@ -223,6 +232,91 @@ def _normalise_published(conn: sqlite3.Connection) -> None:
         conn.executemany("UPDATE entries SET published = ? WHERE id = ?", updates)
 
 
+@contextmanager
+def _incoming_db_connection():
+    _INCOMING_DB_PATH.parent.mkdir(exist_ok=True)
+    conn = sqlite3.connect(str(_INCOMING_DB_PATH))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS incoming_entries (
+                incoming_id  TEXT PRIMARY KEY,
+                domain       TEXT NOT NULL,
+                entry_id     INTEGER NOT NULL,
+                received_at  TEXT NOT NULL,
+                feed_name    TEXT NOT NULL,
+                headline     TEXT,
+                url          TEXT,
+                published    TEXT,
+                UNIQUE (domain, entry_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_incoming_entries_received_at
+            ON incoming_entries (received_at, incoming_id)
+            """
+        )
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _record_incoming_entry(
+    *,
+    domain:    str,
+    entry_id:  int,
+    feed_name: str,
+    headline:  str,
+    url:       str,
+    published: str,
+) -> None:
+    received_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    with _incoming_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO incoming_entries (
+                incoming_id, domain, entry_id, received_at, feed_name, headline, url, published
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                domain,
+                entry_id,
+                received_at,
+                feed_name,
+                headline,
+                url,
+                published,
+            ),
+        )
+        _prune_incoming_entries(conn, maximum_entries=_MAX_INCOMING_ENTRIES)
+
+
+def _prune_incoming_entries(conn: sqlite3.Connection, *, maximum_entries: int = _MAX_INCOMING_ENTRIES) -> None:
+    """Keep the newest ledger receipts without affecting source feed entries."""
+    conn.execute(
+        """
+        DELETE FROM incoming_entries
+        WHERE incoming_id IN (
+            SELECT incoming_id
+            FROM incoming_entries
+            ORDER BY received_at DESC, incoming_id DESC
+            LIMIT -1 OFFSET ?
+        )
+        """,
+        (maximum_entries,),
+    )
+
+
 def insert_entry(
     domain: str,
     feed_name: str,
@@ -254,7 +348,44 @@ def insert_entry(
             inserted_entry_id = int(cur.lastrowid)
     if inserted_entry_id is None:
         return False
+    _record_incoming_entry(
+        domain    = domain,
+        entry_id  = inserted_entry_id,
+        feed_name = feed_name,
+        headline  = headline,
+        url       = url,
+        published = published,
+    )
     return True
+
+
+def get_incoming_entries(
+    *,
+    limit:  int = 100,
+    offset: int = 0,
+    since:  Optional[str] = None,
+) -> list[dict]:
+    """Return receipts in the order KoreFeed accepted them, newest first."""
+    if limit < 1 or limit > 1000:
+        raise FeedDatabaseError("limit must be between 1 and 1000")
+    if offset < 0:
+        raise FeedDatabaseError("offset must be greater than or equal to 0")
+
+    where  = "WHERE received_at > ?" if since else ""
+    params = [since] if since else []
+    params.extend((limit, offset))
+    with _incoming_db_connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT incoming_id, domain, entry_id, received_at, feed_name, headline, url, published
+            FROM incoming_entries
+            {where}
+            ORDER BY received_at DESC, incoming_id DESC
+            LIMIT ? OFFSET ?
+            """,
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def get_entries(domain: str, limit: int = 50, offset: int = 0) -> list[dict]:
@@ -395,6 +526,8 @@ def list_domains() -> list[str]:
     DATA_DIR.mkdir(exist_ok=True)
     domains: list[str] = []
     for path in sorted(DATA_DIR.glob("*.db")):
+        if path == _LEGACY_INCOMING_DB_PATH:
+            continue
         domain = ".db" if path.name == ".db" else path.stem
         if domain in {".db", "_db"} or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", domain):
             domains.append(domain)

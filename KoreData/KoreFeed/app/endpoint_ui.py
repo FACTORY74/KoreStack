@@ -13,6 +13,7 @@
 # - route_root: Implements the route root operation for this module.
 # - route_ui: Implements the route ui operation for this module.
 # - web_index: Implements the web index operation for this module.
+# - web_incoming_entries: Implements the web incoming entries operation for this module.
 # - web_search: Implements the web search operation for this module.
 # - web_domain: Implements the web domain operation for this module.
 # - web_entry: Implements the web entry operation for this module.
@@ -59,6 +60,7 @@ from app.database import (
     get_entry,
     get_entry_count,
     get_feed_counts,
+    get_incoming_entries,
     init_db,
     list_domains,
     search_entries,
@@ -218,6 +220,26 @@ def register_feed_ui(app: FastAPI) -> None:
                 "until":   until or "",
                 "limit":   limit,
                 "search_error": search_error,
+            },
+        )
+
+    @app.get("/ui/feeds/incoming", response_class=HTMLResponse, include_in_schema=False)
+    def web_incoming_entries(request: Request, limit: int = 100, offset: int = 0):
+        limit    = max(1, min(limit, 500))
+        offset   = max(offset, 0)
+        receipts = get_incoming_entries(limit=limit + 1, offset=offset)
+        has_next = len(receipts) > limit
+        if has_next:
+            receipts = receipts[:limit]
+        return templates.TemplateResponse(
+            request,
+            "feed_incoming.html",
+            {
+                "receipts":     receipts,
+                "limit":        limit,
+                "offset":       offset,
+                "has_next":     has_next,
+                "has_previous": offset > 0,
             },
         )
 

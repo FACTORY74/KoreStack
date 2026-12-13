@@ -163,7 +163,8 @@
         {% endif %}
       </span>
     </span>
-    <span id="feed-count-badge" class="badge badge-dim" style="margin-left:auto;">{{ all_feeds|length }} feed{{ 's' if all_feeds|length != 1 else '' }}</span>
+    <a class="btn btn-sm" href="/ui/feeds/incoming" style="margin-left:auto;">INCOMING LEDGER</a>
+    <span id="feed-count-badge" class="badge badge-dim" style="margin-left:0.75rem;">{{ all_feeds|length }} feed{{ 's' if all_feeds|length != 1 else '' }}</span>
   </div>
   <div class="panel-body kcui-panel-body" style="padding:0; overflow-x:auto;">
     <table>

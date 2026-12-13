@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Incoming Ledger - KoreData{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+
+{% block content %}
+<div class="kcui-page kcui-page--narrow kcui-stack">
+  <div class="panel kcui-panel">
+    <div class="panel-header kcui-panel-header">
+      INCOMING LEDGER
+      <span class="badge badge-dim" style="margin-left:0.5rem;">{{ receipts|length }}</span>
+      <a class="btn btn-sm" href="/ui/feeds" style="margin-left:auto;">BACK TO FEEDS</a>
+    </div>
+    <div class="panel-body kcui-panel-body" style="padding:0; overflow-x:auto;">
+      {% if receipts %}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:176px;">Received (UTC)</th>
+            <th style="width:120px;">Domain</th>
+            <th style="width:150px;">Feed</th>
+            <th>Headline</th>
+            <th style="width:140px;">Published</th>
+            <th style="width:104px;">Entry ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for receipt in receipts %}
+          <tr>
+            <td class="meta kcui-nowrap">{{ receipt.received_at.replace('T', ' ')[:23] if receipt.received_at else '-' }}</td>
+            <td><span class="badge badge-dim">{{ receipt.domain }}</span></td>
+            <td class="meta">{{ receipt.feed_name }}</td>
+            <td>
+              <a href="/ui/feeds/{{ receipt.domain }}/{{ receipt.entry_id }}">{{ receipt.headline or "(no title)" }}</a>
+              {% if receipt.url %}<a href="{{ receipt.url }}" style="margin-left:0.5rem; color:var(--amber); font-size:11px;">SOURCE</a>{% endif %}
+            </td>
+            <td class="meta kcui-nowrap">{{ receipt.published[:16] if receipt.published else '-' }}</td>
+            <td class="meta" title="{{ receipt.incoming_id }}">{{ receipt.entry_id }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="meta kcui-result-empty">no incoming entries have been recorded yet</p>
+      {% endif %}
+    </div>
+    {% if has_previous or has_next %}
+    <div class="panel-body kcui-panel-body" style="display:flex; gap:0.5rem; justify-content:flex-end; border-top:1px solid var(--border);">
+      {% if has_previous %}
+      <a class="btn btn-sm" href="/ui/feeds/incoming?limit={{ limit }}&amp;offset={{ [offset - limit, 0] | max }}">PREVIOUS</a>
+      {% endif %}
+      {% if has_next %}
+      <a class="btn btn-sm" href="/ui/feeds/incoming?limit={{ limit }}&amp;offset={{ offset + limit }}">NEXT</a>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

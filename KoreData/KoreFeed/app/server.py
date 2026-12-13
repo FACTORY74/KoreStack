@@ -11,6 +11,7 @@
 #   POST /api/feeds           -- add a new feed
 #   DELETE /api/feeds/{id}    -- remove a feed
 #   GET  /api/entries?domain= -- paginated entry listing by domain
+#   GET  /api/incoming-entries -- append-only, cross-domain intake ledger
 #   GET  /api/search?q=       -- full-text article search
 #   GET  /                    -- web UI feed dashboard
 #
@@ -36,6 +37,7 @@
 # - api_delete_domain: Implements the api delete domain operation for this module.
 # - api_rename_domain: Implements the api rename domain operation for this module.
 # - api_set_domain_enabled: Implements the api set domain enabled operation for this module.
+# - api_get_incoming_entries: Implements the api get incoming entries operation for this module.
 # - api_get_entries: Implements the api get entries operation for this module.
 # - api_get_entry: Implements the api get entry operation for this module.
 # - api_delete_entry: Implements the api delete entry operation for this module.
@@ -85,6 +87,7 @@ from app.database import (
     get_entries,
     get_entry,
     get_feed_counts,
+    get_incoming_entries,
     init_db,
     search_entries_detailed,
     set_domain_age_settings,
@@ -337,6 +340,24 @@ def api_get_entries(domain: str, limit: int = 50, offset: int = 0):
         return get_entries(domain, limit=limit, offset=offset)
     except FeedDatabaseError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/incoming-entries", tags=["content"])
+def api_get_incoming_entries(
+    limit:  int           = 100,
+    offset: int           = 0,
+    since:  Optional[str] = None,
+):
+    """List newly accepted feed entries across every domain, newest first.
+
+    Each receipt has a globally unique ``incoming_id`` and its UTC
+    ``received_at`` timestamp.  Consumers may overlap ``since`` windows and
+    de-duplicate on ``incoming_id`` for safe polling.
+    """
+    try:
+        return get_incoming_entries(limit=limit, offset=offset, since=since)
+    except FeedDatabaseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/domains/{domain}/entries/{entry_id}", tags=["content"])

@@ -67,6 +67,7 @@
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
@@ -101,6 +102,7 @@ from app.navigation import (
     provider_supports,
 )
 from app.registry import reset_ingestor_descriptor, get_descriptor, list_database_ids, list_databases, reload as _registry_reload
+from app.tables import add_column, browse_table, configure_table, create_table, drop_column, has_table_navigation, list_tables, save_row
 
 
 _RAG_UI_ROOT = Path(
@@ -200,6 +202,8 @@ def _database_info(db_id: str) -> dict[str, Any]:
                     navigation = {"type": nav_type}
         except Exception:
             navigation = descriptor.get("navigation")
+    if not navigation and has_table_navigation(db_id):
+        navigation = {"type": "tables"}
 
     sync = descriptor.get("sync") or {}
     if status.get("total_chunks") is not None:
@@ -501,6 +505,89 @@ def register_rag_ui(
             {"databases": databases, "processing_scripts": processing},
         )
 
+    def table_page(request: Request, db_id: str, table: str = "", error: str | None = None):
+        descriptor = get_descriptor(db_id)
+        if descriptor is None:
+            raise HTTPException(status_code=404, detail=f"Unknown database: {db_id!r}")
+        try:
+            tables = list_tables(db_id)
+            filters = {
+                key[7:]: value for key, value in request.query_params.items() if key.startswith("filter.")
+            } if not error else {}
+            selected = browse_table(db_id, table, filters, int(request.query_params.get("offset", "0"))) if table else None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return templates.TemplateResponse(
+            request, "rag_tables.html",
+            {"db": db_id, "db_info": descriptor, "tables": tables, "selected": selected, "error": error},
+            status_code=400 if error else 200,
+        )
+
+    @app.get("/ui/rag/databases/{db_id}/tables", response_class=HTMLResponse, include_in_schema=False)
+    def rag_tables(request: Request, db_id: str, table: str = ""):
+        return table_page(request, db_id, table)
+
+    @app.post("/ui/rag/databases/{db_id}/tables", include_in_schema=False)
+    def rag_table_create(request: Request, db_id: str, name: str = Form(...)):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
+        try:
+            table = create_table(db_id, name)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            return table_page(request, db_id, error=str(exc))
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables?table={_urlquote(table, safe='')}", status_code=303)
+
+    @app.post("/ui/rag/databases/{db_id}/tables/column", include_in_schema=False)
+    def rag_table_column(
+        request: Request, db_id: str, table: str = Form(...), name: str = Form(...), column_type: str = Form(...),
+    ):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
+        try:
+            add_column(db_id, table, name, column_type)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            return table_page(request, db_id, table, str(exc))
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables?table={_urlquote(table, safe='')}", status_code=303)
+
+    @app.post("/ui/rag/databases/{db_id}/tables/configure", include_in_schema=False)
+    def rag_table_configure(
+        request: Request, db_id: str, table: str = Form(...),
+        filter_columns: list[str] = Form([]), navigation_column: str = Form(""),
+    ):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
+        try:
+            configure_table(db_id, table, filter_columns, navigation_column)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            return table_page(request, db_id, table, str(exc))
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables?table={_urlquote(table, safe='')}", status_code=303)
+
+    @app.post("/ui/rag/databases/{db_id}/tables/column/delete", include_in_schema=False)
+    def rag_table_column_delete(
+        request: Request, db_id: str, table: str = Form(...), name: str = Form(...),
+    ):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
+        try:
+            drop_column(db_id, table, name)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            return table_page(request, db_id, table, str(exc))
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables?table={_urlquote(table, safe='')}", status_code=303)
+
+    @app.post("/ui/rag/databases/{db_id}/tables/row", include_in_schema=False)
+    async def rag_table_row(request: Request, db_id: str):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
+        form = await request.form()
+        table = str(form.get("table", ""))
+        fields = {name[6:]: str(value) for name, value in form.items() if name.startswith("value.")}
+        key = str(form["key"]) if "key" in form else None
+        try:
+            save_row(db_id, table, fields, key)
+        except (ValueError, sqlite3.DatabaseError) as exc:
+            return table_page(request, db_id, table, str(exc))
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables?table={_urlquote(table, safe='')}", status_code=303)
+
     @app.post("/ui/rag/databases/{name}/sync", include_in_schema=False)
     def rag_database_sync(name: str):
         launch_ingestor(name)
@@ -674,7 +761,10 @@ def register_rag_ui(
                 },
                 status_code = 422,
             )
-        if db_id in list_database_ids():
+        dbs_dir = _rag_runtime_root()
+        if db_id in list_database_ids() or any(
+            path.exists() for path in (dbs_dir / db_id, dbs_dir / f"{db_id}.db", dbs_dir / f"{db_id}.json")
+        ):
             databases  = _rag_databases_enriched()
             processing = _rag_processing_scripts({item.get("id") for item in databases if item.get("id")})
             return templates.TemplateResponse(
@@ -683,12 +773,11 @@ def register_rag_ui(
                 {
                     "databases":          databases,
                     "processing_scripts": processing,
-                    "create_error":       f"Database {db_id!r} already exists",
+                    "create_error":       f"Database or processing folder {db_id!r} already exists",
                 },
                 status_code = 409,
             )
 
-        dbs_dir   = _rag_runtime_root()
         db_subdir = dbs_dir / db_id
         db_subdir.mkdir(parents=True, exist_ok=True)
         db_path   = db_subdir / f"{db_id}.db"
@@ -703,7 +792,7 @@ def register_rag_ui(
         db_path.touch(exist_ok=True)
         _registry_reload()
         init_db(db=db_id)
-        return RedirectResponse("/ui/rag/databases", status_code=303)
+        return RedirectResponse(f"/ui/rag/databases/{db_id}/tables", status_code=303)
 
     @app.get("/ui/rag/search", response_class=HTMLResponse, include_in_schema=False)
     def rag_search(
@@ -787,12 +876,18 @@ def register_rag_ui(
 
     @app.get("/ui/rag/explore/{db_id}/json", include_in_schema=False)
     def rag_explore_json(db_id: str):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
         if provider_supports(db_id, "build_explore_payload"):
             return JSONResponse(_rag_navigation_explore_payload(db_id))
+        if has_table_navigation(db_id):
+            return JSONResponse({"db_id": db_id, "tables": list_tables(db_id)})
         return JSONResponse(_rag_explore_payload(db_id))
 
     @app.get("/ui/rag/explore/{db_id}", response_class=HTMLResponse, include_in_schema=False)
     def rag_explore(request: Request, db_id: str):
+        if get_descriptor(db_id) is None:
+            raise HTTPException(status_code=404, detail="Unknown database")
         if provider_supports(db_id, "build_explore_payload"):
             template_name = provider_attribute(db_id, "EXPLORE_TEMPLATE", "rag_explore.html")
             context       = {"db_id": db_id, **(provider_attribute(db_id, "EXPLORE_CONTEXT", {}) or {})}
@@ -801,6 +896,8 @@ def register_rag_ui(
                 template_name,
                 context,
             )
+        if has_table_navigation(db_id):
+            return table_page(request, db_id)
         return templates.TemplateResponse(
             request,
             "rag_explore.html",

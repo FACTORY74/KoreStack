@@ -57,6 +57,7 @@ from app.database import (
 )
 from app.navigation import get_navigation_type, has_navigation, provider_call, provider_supports
 from app.registry import reset_ingestor_descriptor, get_descriptor, list_database_ids, list_databases, reload as _registry_reload
+from app.tables import has_table_navigation
 
 
 class ChunkCreate(BaseModel):
@@ -166,6 +167,8 @@ def register_rag_api(
                         navigation = {"type": nav_type}
             except Exception:
                 navigation = descriptor.get("navigation")
+        if not navigation and has_table_navigation(name):
+            navigation = {"type": "tables"}
 
         sync = descriptor.get("sync") or {}
         if status.get("total_chunks") is not None:

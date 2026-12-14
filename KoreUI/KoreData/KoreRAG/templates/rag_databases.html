@@ -10,19 +10,16 @@
     white-space: nowrap;
   }
 
-  .rag-actions-row {
-    display: inline-flex;
+  .rag-actions-cell .kcui-toolbar {
     justify-content: flex-end;
-    align-items: center;
-    gap: 0.4rem;
-    width: 100%;
+    flex-wrap: nowrap;
   }
 </style>
 {% if processing_scripts %}
 <div class="panel kcui-panel">
   <div class="panel-header kcui-panel-header">
     INGESTOR SCRIPTS
-    <span class="badge badge-dim" style="margin-left:0.5rem;">{{ processing_scripts | length }}</span>
+    <span class="kcui-tag kcui-tag--dim">{{ processing_scripts | length }}</span>
   </div>
   <div class="kcui-panel-body" style="padding:0.6rem 1rem; border-bottom:1px solid var(--border, #23262e);">
     <div class="meta" style="font-size:11px;">
@@ -79,23 +76,21 @@
             <form id="script-reset-{{ script.id }}" method="post" action="/ui/rag/processing/{{ script.id }}/run" style="display:none;">
               <input type="hidden" name="reset" value="1">
             </form>
-            <span class="rag-actions-row">
+            <div class="kcui-toolbar">
               {% if script.running %}
               <span class="kcui-tag kcui-tag--success">RUNNING</span>
               {% endif %}
               {% if script.log_exists %}
-              <a class="kcui-tag kcui-tag--accent" href="/ui/rag/processing/{{ script.id }}/log">VIEW LOG</a>
+              <a class="kcui-btn kcui-btn-sm" href="/ui/rag/processing/{{ script.id }}/log">VIEW LOG</a>
               {% endif %}
               {% if script.running %}
-              <span class="kcui-tag kcui-tag--inactive">RUN</span>
-              <span class="kcui-tag kcui-tag--inactive">RESET</span>
+              <button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="button" disabled>RUN</button>
+              <button class="kcui-btn kcui-btn-sm kcui-btn-warning" type="button" disabled>RESET</button>
               {% else %}
-              <a class="kcui-tag kcui-tag--success" href="#"
-                 onclick="event.preventDefault(); document.getElementById('script-run-{{ script.id }}').submit();">RUN</a>
-              <a class="kcui-tag kcui-tag--warning" href="#"
-                 onclick="return confirmResetScript('{{ script.id }}')">RESET</a>
+              <button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="submit" form="script-run-{{ script.id }}">RUN</button>
+              <button class="kcui-btn kcui-btn-sm kcui-btn-warning js-script-reset" type="button" data-script-id="{{ script.id }}">RESET</button>
               {% endif %}
-            </span>
+            </div>
           </td>
         </tr>
         {% endfor %}
@@ -106,44 +101,45 @@
 {% endif %}
 <div class="panel kcui-panel">
   <div class="panel-header kcui-panel-header">
-    GENERATED DATABASES
-    <span class="badge badge-dim" style="margin-left:0.5rem;">{{ databases | length }}</span>
-    <a class="kcui-tag kcui-tag--accent"
-       href="#"
-       style="margin-left:auto;"
-       onclick="event.preventDefault(); document.getElementById('new-db-form').hidden=!document.getElementById('new-db-form').hidden;">
+    RAG DATABASES
+    <span class="kcui-tag kcui-tag--dim">{{ databases | length }}</span>
+    <button class="kcui-btn kcui-btn-sm kcui-btn-primary"
+       type="button"
+       id="new-db-toggle"
+       style="margin-left:auto;">
       + NEW
-    </a>
+    </button>
   </div>
   <div class="kcui-panel-body" style="padding:0.6rem 1rem; border-bottom:1px solid var(--border, #23262e);">
     <div class="meta" style="font-size:11px;">
-      These are the databases the scripts create. Use these entries to browse raw chunks or explore structured navigation views.
+      Create a database and use TABLES to manage its structure, rows, filters and navigation. Script-generated databases remain available here too.
     </div>
   </div>
 
   <div id="new-db-form" hidden style="padding:0.6rem 1rem; border-bottom:1px solid var(--border, #23262e);">
     {% if create_error %}
-    <div class="meta" style="color:var(--danger,#ff5f5f); margin-bottom:0.4rem; font-size:11px;">{{ create_error }}</div>
+    <div class="kcui-alert kcui-alert--danger" role="alert">{{ create_error }}</div>
     {% endif %}
-    <form id="new-db-create-form" method="post" action="/ui/rag/databases"
-          style="display:grid; grid-template-columns:160px 200px 1fr auto; gap:0.5rem; align-items:end;">
-      <div style="display:flex; flex-direction:column; gap:0.2rem;">
-        <label class="meta" style="font-size:10px; letter-spacing:0.08em; text-transform:uppercase;">Name <span style="color:var(--danger);">*</span></label>
-        <input name="name" required placeholder="my_database"
-               style="font-family:var(--font-ui,monospace); font-size:12px; background:var(--bg-2,#1a1d23); border:1px solid var(--border,#23262e); color:var(--text,#e0e4ef); padding:3px 7px; width:100%;">
+    <form id="new-db-create-form" method="post" action="/ui/rag/databases">
+      <div class="kcui-field-action-row">
+        <div class="kcui-grid-3">
+          <label class="kcui-field">
+            <span class="kcui-field__label">Name *</span>
+            <input type="text" name="name" required placeholder="my_database">
+          </label>
+          <label class="kcui-field">
+            <span class="kcui-field__label">Display name</span>
+            <input type="text" name="display_name" placeholder="My Database">
+          </label>
+          <label class="kcui-field">
+            <span class="kcui-field__label">Description</span>
+            <input type="text" name="description" placeholder="Optional description">
+          </label>
+        </div>
+        <div class="kcui-field-action-row__actions kcui-toolbar">
+          <button class="kcui-btn kcui-btn-primary" type="submit">CREATE</button>
+        </div>
       </div>
-      <div style="display:flex; flex-direction:column; gap:0.2rem;">
-        <label class="meta" style="font-size:10px; letter-spacing:0.08em; text-transform:uppercase;">Display name</label>
-        <input name="display_name" placeholder="My Database"
-               style="font-family:var(--font-ui,monospace); font-size:12px; background:var(--bg-2,#1a1d23); border:1px solid var(--border,#23262e); color:var(--text,#e0e4ef); padding:3px 7px; width:100%;">
-      </div>
-      <div style="display:flex; flex-direction:column; gap:0.2rem;">
-        <label class="meta" style="font-size:10px; letter-spacing:0.08em; text-transform:uppercase;">Description</label>
-        <input name="description" placeholder="Optional description"
-               style="font-family:var(--font-ui,monospace); font-size:12px; background:var(--bg-2,#1a1d23); border:1px solid var(--border,#23262e); color:var(--text,#e0e4ef); padding:3px 7px; width:100%;">
-      </div>
-      <a class="kcui-tag kcui-tag--accent" href="#"
-         onclick="event.preventDefault(); document.getElementById('new-db-create-form').submit();">CREATE</a>
     </form>
   </div>
 
@@ -178,11 +174,12 @@
           </td>
           <td id="db-{{ d.id }}-actions" class="rag-actions-cell">
             <form id="db-delete-{{ d.id }}" method="post" action="/ui/rag/databases/{{ d.id }}/delete" style="display:none;"></form>
-            <span class="rag-actions-row">
-            {% if d.navigation %}<a class="kcui-tag kcui-tag--sm kcui-tag--accent" href="/ui/rag/explore/{{ d.id }}">EXPLORE</a>{% endif %}
-            <a class="kcui-tag kcui-tag--sm kcui-tag--warning" href="/ui/rag?db={{ d.id }}{% if d.navigation %}&view=chunks{% endif %}">BROWSE</a>
-            <a class="kcui-tag kcui-tag--sm kcui-tag--danger js-db-delete" href="#" data-db-id="{{ d.id }}">DELETE</a>
-            </span>
+            <div class="kcui-toolbar">
+            <a class="kcui-btn kcui-btn-sm kcui-btn-muted" href="/ui/rag/databases/{{ d.id }}/tables">TABLES</a>
+            {% if d.navigation %}<a class="kcui-btn kcui-btn-sm" href="/ui/rag/explore/{{ d.id }}">EXPLORE</a>{% endif %}
+            <a class="kcui-btn kcui-btn-sm" href="/ui/rag?db={{ d.id }}{% if d.navigation %}&view=chunks{% endif %}">BROWSE</a>
+            <button class="kcui-btn kcui-btn-sm kcui-btn-danger js-db-delete" type="button" data-db-id="{{ d.id }}">DELETE</button>
+            </div>
           </td>
         </tr>
         {% endfor %}
@@ -212,6 +209,10 @@
   }
 
 (function () {
+  document.getElementById('new-db-toggle').addEventListener('click', function () {
+    var form = document.getElementById('new-db-form');
+    form.hidden = !form.hidden;
+  });
   function fmtNum(n) {
     return (n !== null && n !== undefined && n !== '') ? Number(n).toLocaleString() : '-';
   }
@@ -226,12 +227,13 @@
   }
 
   function renderDatabaseActions(d) {
-    let h = '<span class="rag-actions-row">';
+    let h = '<div class="kcui-toolbar">';
     h = '<form id="db-delete-' + d.id + '" method="post" action="/ui/rag/databases/' + d.id + '/delete" style="display:none;"></form>' + h;
-    if (d.navigation) h += '<a class="kcui-tag kcui-tag--sm kcui-tag--accent" href="/ui/rag/explore/' + d.id + '">EXPLORE</a>';
-    h += '<a class="kcui-tag kcui-tag--sm kcui-tag--warning" href="/ui/rag?db=' + d.id + (d.navigation ? '&view=chunks' : '') + '">BROWSE</a>';
-    h += '<a class="kcui-tag kcui-tag--sm kcui-tag--danger js-db-delete" href="#" data-db-id="' + d.id + '">DELETE</a>';
-    h += '</span>';
+    h += '<a class="kcui-btn kcui-btn-sm kcui-btn-muted" href="/ui/rag/databases/' + d.id + '/tables">TABLES</a>';
+    if (d.navigation) h += '<a class="kcui-btn kcui-btn-sm" href="/ui/rag/explore/' + d.id + '">EXPLORE</a>';
+    h += '<a class="kcui-btn kcui-btn-sm" href="/ui/rag?db=' + d.id + (d.navigation ? '&view=chunks' : '') + '">BROWSE</a>';
+    h += '<button class="kcui-btn kcui-btn-sm kcui-btn-danger js-db-delete" type="button" data-db-id="' + d.id + '">DELETE</button>';
+    h += '</div>';
     return h;
   }
 
@@ -257,24 +259,22 @@
   }
 
   function renderScriptActions(script) {
-    let h = '<span class="rag-actions-row">';
+    let h = '<div class="kcui-toolbar">';
     h = '<form id="script-run-' + script.id + '" method="post" action="/ui/rag/processing/' + script.id + '/run" style="display:none;"></form>'
       + '<form id="script-reset-' + script.id + '" method="post" action="/ui/rag/processing/' + script.id + '/run" style="display:none;"><input type="hidden" name="reset" value="1"></form>'
       + h;
     if (script.running)
       h += '<span class="kcui-tag kcui-tag--success">RUNNING</span>';
     if (script.log_exists)
-      h += '<a class="kcui-tag kcui-tag--accent" href="/ui/rag/processing/' + script.id + '/log">VIEW LOG</a>';
+      h += '<a class="kcui-btn kcui-btn-sm" href="/ui/rag/processing/' + script.id + '/log">VIEW LOG</a>';
     if (script.running) {
-      h += '<span class="kcui-tag kcui-tag--inactive">RUN</span>';
-      h += '<span class="kcui-tag kcui-tag--inactive">RESET</span>';
+      h += '<button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="button" disabled>RUN</button>';
+      h += '<button class="kcui-btn kcui-btn-sm kcui-btn-warning" type="button" disabled>RESET</button>';
     } else {
-      h += '<a class="kcui-tag kcui-tag--success" href="#"'
-         + ' onclick="event.preventDefault(); document.getElementById(\'script-run-' + script.id + '\').submit();">RUN</a>';
-      h += '<a class="kcui-tag kcui-tag--warning" href="#"'
-         + ' onclick="return confirmResetScript(\'' + script.id + '\')">RESET</a>';
+      h += '<button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="submit" form="script-run-' + script.id + '">RUN</button>';
+      h += '<button class="kcui-btn kcui-btn-sm kcui-btn-warning js-script-reset" type="button" data-script-id="' + script.id + '">RESET</button>';
     }
-    h += '</span>';
+    h += '</div>';
     return h;
   }
 
@@ -306,6 +306,12 @@
   }
 
   document.addEventListener('click', async function (event) {
+    var resetButton = event.target.closest('.js-script-reset');
+    if (resetButton) {
+      event.preventDefault();
+      confirmResetScript(resetButton.getAttribute('data-script-id'));
+      return;
+    }
     var deleteLink = event.target.closest('.js-db-delete');
     if (!deleteLink) return;
 

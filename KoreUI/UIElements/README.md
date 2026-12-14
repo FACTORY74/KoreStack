@@ -220,6 +220,8 @@ Use `.kcui-field-action-row` with a `.kcui-field` and a `kcui-field-action-row__
 container when a text control has adjacent actions. This keeps the actions aligned to the control, not its label.
 Use `.kcui-panel-toolbar` only for a full-width panel chrome row; it intentionally has a background, border, and
 minimum height, unlike the inline `.kcui-toolbar` action layout.
+Use `.kcui-btn-muted` for light-grey button text and borders, based on the shared
+`--text-2` token. It preserves the normal button sizing and square shape.
 
 ### Icon Buttons (`forms.css`)
 Source icons from the [Dazzle Line pack](assets/icons/README.md); that guide records

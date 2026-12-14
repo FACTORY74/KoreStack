@@ -311,6 +311,15 @@ a.kcui-btn,
   border-color: var(--info);
 }
 
+.kcui-btn-muted {
+  color: var(--text-2);
+  border-color: var(--text-2);
+}
+
+.kcui-btn-muted:hover {
+  background: color-mix(in srgb, var(--text-2) 10%, transparent);
+}
+
 .kcui-shell-bg .btn-primary:hover,
 .kcui-btn-primary:hover {
   background: color-mix(in srgb, var(--info) 15%, transparent);

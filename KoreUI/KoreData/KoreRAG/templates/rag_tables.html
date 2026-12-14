@@ -1,0 +1,234 @@
+{% extends "base.html" %}
+{% block title %}RAG Tables{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+{% block content %}
+<style>
+  .rag-table-panels > .kcui-panel { min-width: 0; }
+  .rag-table-form-row { align-items: flex-end; }
+  .rag-table-form-row .kcui-field { flex: 1 1 12rem; }
+  .rag-table-form-row .rag-table-type-field { flex: 0 1 10rem; }
+  .rag-table-filters {
+    min-width: 0;
+    margin: 0;
+    padding: var(--kcui-gap-sm);
+    border: 1px solid var(--border);
+  }
+</style>
+<div class="kcui-page kcui-page--wide kcui-stack">
+  <div class="{% if selected %}kcui-grid-split rag-table-panels{% else %}kcui-stack{% endif %}">
+  <div class="panel kcui-panel">
+    <div class="panel-header kcui-panel-header">{{ db_info.display_name }} / TABLES</div>
+    <div class="panel-body kcui-panel-body kcui-stack">
+      <div class="kcui-toolbar">
+        <a class="btn btn-sm" href="/ui/rag/databases">DATABASES</a>
+        <a class="btn btn-sm" href="/ui/rag?db={{ db }}&view=chunks">CHUNKS</a>
+        {% if db_info.navigation and db_info.navigation.type != "tables" %}
+        <a class="btn btn-sm" href="/ui/rag/explore/{{ db }}">CUSTOM EXPLORE</a>
+        {% endif %}
+      </div>
+      {% if error %}<p class="kcui-field__error" role="alert">{{ error }}</p>{% endif %}
+      {% if db_info.managed_by == "ingestor" %}
+      <p class="meta">This database is ingestor-managed. A rebuild may replace table data and browsing settings.</p>
+      {% endif %}
+      <p class="meta">Create a table, add columns and rows, then choose columns for filtering and grouped navigation. Chunks are edited through the chunk editor to keep their search index in sync.</p>
+      <div style="overflow-x:auto;">
+      <table>
+        <thead><tr><th>Table</th><th>Rows</th><th>Filters</th><th>Navigation</th></tr></thead>
+        <tbody>
+          {% for item in tables %}
+          <tr>
+            <td><a href="/ui/rag/databases/{{ db }}/tables?table={{ item.name | urlencode }}">{{ item.name }}</a></td>
+            <td>{{ item.total }}</td>
+            <td>{{ item.filter_columns | join(", ") or "-" }}</td>
+            <td>{{ item.navigation_column or "-" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <form method="post" action="/ui/rag/databases/{{ db }}/tables">
+        <div class="kcui-toolbar rag-table-form-row">
+          <label class="kcui-field"><span class="kcui-field__label">New table name</span><input type="text" name="name" required pattern="[a-z][a-z0-9_]{0,62}" placeholder="records"></label>
+          <button class="kcui-btn btn-primary" type="submit">CREATE TABLE</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% if selected %}
+  {% set current = selected %}
+  <div class="panel kcui-panel">
+    <div class="panel-header kcui-panel-header">{{ current.table }} / STRUCTURE AND BROWSING</div>
+    <div class="panel-body kcui-panel-body kcui-stack">
+      {% if current.config_warning %}<p class="kcui-field__error" role="alert">{{ current.config_warning }}</p>{% endif %}
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Column</th><th>Type</th><th></th></tr></thead>
+          <tbody>
+            {% for column in current.columns %}
+            <tr>
+              <td>{{ column.name }}</td>
+              <td>{{ column.type }}</td>
+              <td>
+                {% if column.pk %}
+                <span class="kcui-tag kcui-tag--inactive">PRIMARY KEY</span>
+                {% elif current.table | lower == "chunks" %}
+                <span class="kcui-tag kcui-tag--inactive">PROTECTED</span>
+                {% elif current.columns | length == 1 %}
+                <span class="kcui-tag kcui-tag--inactive">LAST COLUMN</span>
+                {% else %}
+                <form class="js-rag-drop-column" method="post" action="/ui/rag/databases/{{ db }}/tables/column/delete">
+                  <input type="hidden" name="table" value="{{ current.table }}">
+                  <input type="hidden" name="name" value="{{ column.name }}">
+                  <button class="kcui-btn btn-danger" type="submit" aria-label="Remove column {{ column.name }}">REMOVE</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if current.table != "chunks" %}
+      <form method="post" action="/ui/rag/databases/{{ db }}/tables/column">
+        <input type="hidden" name="table" value="{{ current.table }}">
+        <div class="kcui-toolbar rag-table-form-row">
+          <label class="kcui-field"><span class="kcui-field__label">Column name</span><input type="text" name="name" required pattern="[a-z][a-z0-9_]{0,62}" placeholder="category"></label>
+          <label class="kcui-field rag-table-type-field"><span class="kcui-field__label">Type</span><select name="column_type"><option>TEXT</option><option>INTEGER</option><option>REAL</option></select></label>
+          <button class="kcui-btn" type="submit">ADD COLUMN</button>
+        </div>
+      </form>
+      {% endif %}
+      <form method="post" action="/ui/rag/databases/{{ db }}/tables/configure">
+        <input type="hidden" name="table" value="{{ current.table }}">
+        <fieldset class="rag-table-filters">
+          <legend class="kcui-field__label">Filter columns</legend>
+          <div class="kcui-toolbar">
+            {% for column in current.columns if not column.hidden and column.type | upper != "BLOB" %}
+            <label class="kcui-checkbox-label"><input type="checkbox" name="filter_columns" value="{{ column.name }}" {% if column.name in current.filter_columns %}checked{% endif %}> {{ column.name }}</label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <div class="kcui-toolbar rag-table-form-row">
+          <label class="kcui-field"><span class="kcui-field__label">Group navigation by</span>
+            <select name="navigation_column">
+              <option value="">No grouped navigation</option>
+              {% for column in current.columns if not column.hidden and column.type | upper != "BLOB" %}
+              <option value="{{ column.name }}" {% if column.name == current.navigation_column %}selected{% endif %}>{{ column.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button class="kcui-btn btn-primary" type="submit">SAVE BROWSING SETTINGS</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+  </div>
+  {% if selected %}
+  {% if current.navigation_column %}
+  <div class="panel kcui-panel">
+    <div class="panel-header kcui-panel-header">NAVIGATE / {{ current.navigation_column }}</div>
+    <div class="panel-body kcui-panel-body kcui-toolbar">
+      <a class="btn btn-sm" href="/ui/rag/databases/{{ db }}/tables?table={{ current.table | urlencode }}">ALL ROWS</a>
+      {% for group in current.choices[current.navigation_column] %}
+      <a class="btn btn-sm" href="/ui/rag/databases/{{ db }}/tables?table={{ current.table | urlencode }}&{{ ('filter.' ~ current.navigation_column) | urlencode }}={{ group.value | string | urlencode }}">{{ group.value }} ({{ group.total }})</a>
+      {% endfor %}
+    </div>
+    <p class="meta">Up to 200 groups are shown. Use the filter value below to reach other groups.</p>
+  </div>
+  {% endif %}
+  <div class="panel kcui-panel">
+    <div class="panel-header kcui-panel-header">ROWS / {{ current.total }}</div>
+    <div class="panel-body kcui-panel-body kcui-stack" style="overflow-x:auto;">
+      {% if current.filter_columns or current.navigation_column %}
+      <form method="get" action="/ui/rag/databases/{{ db }}/tables">
+        <input type="hidden" name="table" value="{{ current.table }}">
+        <div class="kcui-toolbar rag-table-form-row">
+          {% set filter_names = current.filter_columns + ([current.navigation_column] if current.navigation_column and current.navigation_column not in current.filter_columns else []) %}
+          {% for name in filter_names %}
+          <label class="kcui-field"><span class="kcui-field__label">{{ name }}</span>
+            <input type="text" name="filter.{{ name }}" value="{{ current.filters.get(name, '') }}" placeholder="Exact value" list="filter-options-{{ loop.index }}">
+            <datalist id="filter-options-{{ loop.index }}">
+              {% for choice in current.choices[name] %}<option value="{{ choice.value }}">{{ choice.total }} rows</option>{% endfor %}
+            </datalist>
+          </label>
+          {% endfor %}
+          <button class="kcui-btn" type="submit">FILTER</button>
+          <a class="kcui-btn" href="/ui/rag/databases/{{ db }}/tables?table={{ current.table | urlencode }}">CLEAR</a>
+        </div>
+      </form>
+      {% endif %}
+      <table>
+        <thead><tr>{% for column in current.columns %}<th>{{ column.name }}</th>{% endfor %}<th></th></tr></thead>
+        <tbody>
+          {% for row in current.rows %}
+          <tr>
+            {% for column in current.columns %}<td>{{ row[column.name] if row[column.name] is not none else "" }}</td>{% endfor %}
+            <td>
+              {% if current.table == "chunks" %}
+              <a class="btn btn-sm" href="/ui/rag/{{ row.id }}?db={{ db }}">EDIT CHUNK</a>
+              {% elif current.editable and current.editable_columns %}
+              <button class="btn btn-sm" type="button" onclick="document.getElementById('row-edit-{{ loop.index }}').hidden = !document.getElementById('row-edit-{{ loop.index }}').hidden">EDIT</button>
+              {% endif %}
+            </td>
+          </tr>
+          {% if current.editable and current.editable_columns %}
+          <tr id="row-edit-{{ loop.index }}" hidden><td colspan="{{ current.columns | length + 1 }}">
+            <form method="post" action="/ui/rag/databases/{{ db }}/tables/row">
+              <input type="hidden" name="table" value="{{ current.table }}">
+              <input type="hidden" name="key" value="{{ row[current.primary_key] }}">
+              <div class="kcui-toolbar rag-table-form-row">
+                {% for column in current.editable_columns %}
+                <label class="kcui-field"><span class="kcui-field__label">{{ column.name }}</span><input name="value.{{ column.name }}" value="{{ row[column.name] if row[column.name] is not none else '' }}" {% if column.type | upper != "TEXT" %}type="number" step="{{ '1' if column.type | upper == 'INTEGER' else 'any' }}"{% else %}type="text"{% endif %}></label>
+                {% endfor %}
+                <button class="kcui-btn btn-primary" type="submit">SAVE ROW</button>
+              </div>
+            </form>
+          </td></tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if not current.rows %}<p class="meta">No matching rows.</p>{% endif %}
+      {% if current.can_insert %}
+      <form method="post" action="/ui/rag/databases/{{ db }}/tables/row">
+        <input type="hidden" name="table" value="{{ current.table }}">
+        <div class="kcui-toolbar rag-table-form-row">
+          {% for column in current.editable_columns %}
+          <label class="kcui-field"><span class="kcui-field__label">{{ column.name }}</span><input name="value.{{ column.name }}" {% if column.type | upper != "TEXT" %}type="number" step="{{ '1' if column.type | upper == 'INTEGER' else 'any' }}"{% else %}type="text"{% endif %}></label>
+          {% endfor %}
+          <button class="kcui-btn btn-primary" type="submit">ADD ROW</button>
+        </div>
+      </form>
+      {% elif not current.editable and current.table != "chunks" %}
+      <p class="meta">This table is read-only because it does not have a single primary key.</p>
+      {% elif current.editable %}
+      <p class="meta">Adding rows requires an automatically generated INTEGER primary key.</p>
+      {% endif %}
+      <div class="kcui-toolbar">
+        {% if current.offset > 0 %}<a class="btn btn-sm" href="{{ request.url.include_query_params(offset=[current.offset - current.limit, 0] | max) }}">PREVIOUS</a>{% endif %}
+        <span class="meta">{{ current.offset }} / {{ current.total }}</span>
+        {% if current.offset + current.limit < current.total %}<a class="btn btn-sm" href="{{ request.url.include_query_params(offset=current.offset + current.limit) }}">NEXT</a>{% endif %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll('.js-rag-drop-column').forEach(form => {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const table = form.elements.namedItem('table').value;
+      const column = form.elements.namedItem('name').value;
+      const confirmed = await window.kcuiConfirm(
+        'Remove column',
+        'Remove column "' + column + '" from table "' + table + '"?\n\nAll values in this column will be permanently deleted. Any filters or navigation using it will be cleared. This cannot be undone.',
+        { confirmLabel: 'Remove' },
+      );
+      if (confirmed) form.submit();
+    });
+  });
+</script>
+{% endblock %}

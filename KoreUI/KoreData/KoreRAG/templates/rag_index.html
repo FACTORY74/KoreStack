@@ -3,8 +3,6 @@
 {% block main_class %}kcui-main{% endblock %}
 
 {% block content %}
-{% set cur_db_info = databases | selectattr("id", "eq", db) | list | first if databases else None %}
-{% set has_nav = cur_db_info and cur_db_info.navigation %}
 <div class="kcui-page kcui-page--narrow kcui-stack">
 <div class="panel kcui-panel">
   <div class="panel-header kcui-panel-header">
@@ -22,6 +20,7 @@
       <span class="meta" style="font-size:11px;">{{ databases[0].display_name if databases else db }}</span>
       {% endif %}
       {% if has_nav %}<a class="btn btn-sm" href="/ui/rag/explore/{{ db }}">EXPLORE</a>{% endif %}
+      <a class="btn btn-sm" href="/ui/rag/databases/{{ db }}/tables">TABLES</a>
       <a class="btn btn-sm btn-yellow" href="/ui/rag/search?db={{ db }}">SEARCH</a>
       <a class="btn btn-sm btn-primary" href="/ui/rag/insert?db={{ db }}">+ INSERT</a>
     </div>
@@ -63,11 +62,11 @@
 {% if total > limit %}
 <div class="pagination">
   {% if offset > 0 %}
-  <a href="/ui/rag?db={{ db }}&limit={{ limit }}&offset={{ [offset - limit, 0] | max }}"><- Prev</a>
+  <a href="/ui/rag?db={{ db }}&view=chunks&limit={{ limit }}&offset={{ [offset - limit, 0] | max }}"><- Prev</a>
   {% endif %}
   <span class="pg-info">{{ offset + 1 }}-{{ [offset + limit, total] | min }} of {{ total }}</span>
   {% if offset + limit < total %}
-  <a href="/ui/rag?db={{ db }}&limit={{ limit }}&offset={{ offset + limit }}">Next -></a>
+  <a href="/ui/rag?db={{ db }}&view=chunks&limit={{ limit }}&offset={{ offset + limit }}">Next -></a>
   {% endif %}
 </div>
 {% endif %}

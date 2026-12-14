@@ -45,6 +45,29 @@ When new data sources are added, they should usually extend existing KoreData st
 
 One concrete planned example is Hansard-style parliamentary data: the intended direction is a curated named database inside the broader KoreData/RAG model, not a standalone KoreHansard service.
 
+### KoreRAG web-managed databases
+
+In **RAG Databases**, use **NEW** to create a database, then **TABLES** to create
+structured tables, add TEXT/INTEGER/REAL columns, and add or edit rows. New tables
+have an automatically generated integer `id`. Existing ordinary tables with a
+single primary key support editing scalar columns; virtual/search tables are
+excluded, and chunks use the existing chunk editor to preserve the FTS index.
+
+Use **REMOVE** beside a column in **STRUCTURE AND BROWSING** to permanently
+delete it and its values after an internal confirmation dialog. Primary-key,
+chunk and last remaining columns are protected. SQLite rejects removal when
+indexes, constraints, views or triggers depend on the column; those errors are
+shown without discarding the dependencies. Column removal and cleanup of its
+filter/navigation settings are committed together, or both are rolled back.
+
+Select filter columns and a column to group navigation by, then **SAVE BROWSING
+SETTINGS**. Filters match exact values, navigation links show group counts, and
+rows are paged in batches of 100. Up to 200 group suggestions are shown; exact
+filter inputs can reach other values. Settings persist inside each database in
+`_korerag_table_views`. **EXPLORE** opens the generic table browser when no custom
+navigation provider exists. Custom ingest navigation remains unchanged. An
+ingestor rebuild can replace edited data and settings.
+
 ## First places to look
 
 - Gateway overview: [KoreDataGateway/README.md](KoreDataGateway/README.md)

@@ -47,6 +47,14 @@ State kept in a file survives between runs, which is how a network steps through
 
 The `MediaWikiToJSON` template converts KoreReference's `<<<TABLE>>>...<<<ENDTABLE>>>` table markers into `table` blocks. Each table contains rows of cells with inline content; header cells are flagged, and `rowspan`/`colspan` are preserved when present. The Factory74 RandomWiki renderer turns these blocks into HTML table elements without inserting source HTML.
 
+Use **MediaWiki to HTML** for email networks. It shares the table parser with
+`MediaWikiToJSON` and emits real HTML tables with captions, merged cells, borders,
+padding and shaded headers using inline email-compatible styles. Article headings,
+lists and compact references remain intact; cell text is escaped rather than
+inserting source HTML. Malformed table markers fail the block before email delivery.
+Existing networks store their own block code, so replace their converter code with
+this template to adopt the fix.
+
 ## Triggers and exits
 
 Triggers are the flow control of a diagram; connections only share values. A trigger (`{name, source_node, target_node}`) links an **exit** of a block to another block **in the same network**. Draw one by clicking an exit dot on a block and then the left trigger dot of the target.

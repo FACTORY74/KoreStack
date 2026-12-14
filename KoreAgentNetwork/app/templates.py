@@ -191,8 +191,54 @@ if code is not None:
 outputs["html"] = "\n".join(out)
 '''
 
-_MEDIAWIKI_TO_JSON = r'''src = str(inputs.get("content") or "")
+_MEDIAWIKI_TABLES = r'''
 import html
+
+def parse_table(source):
+    rows = []
+    row_pattern = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
+    cell_pattern = re.compile(r"<(th|td)\b([^>]*)>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
+    for row_match in row_pattern.finditer(source):
+        cells = []
+        for cell_match in cell_pattern.finditer(row_match.group(1)):
+            text = re.sub(r"<br\b[^>]*>", " ", cell_match.group(3), flags=re.IGNORECASE)
+            text = re.sub(r"</(?:p|div|li)\s*>", " ", text, flags=re.IGNORECASE)
+            text = re.sub(r"<[^>]*>", "", text)
+            text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+            cell = {
+                "header": cell_match.group(1).lower() == "th",
+                "content": inline(text),
+            }
+            for name in ("rowspan", "colspan"):
+                span_match = re.search(
+                    r"\b" + name + r"\s*=\s*(?:\"(\d+)\"|'(\d+)'|(\d+))",
+                    cell_match.group(2),
+                    re.IGNORECASE,
+                )
+                if span_match:
+                    span = int(next(value for value in span_match.groups() if value is not None))
+                    if span > 1:
+                        cell[name] = span
+            cells.append(cell)
+        if cells:
+            rows.append(cells)
+    if not rows:
+        raise ValueError("A marked MediaWiki table contained no rows")
+    return {"type": "table", "rows": rows}
+
+table_sources = []
+table_pattern = re.compile(r"<<<TABLE>>>(.*?)<<<ENDTABLE>>>", re.DOTALL)
+
+def replace_table(match):
+    table_sources.append(match.group(1))
+    return "\n__KORE_MEDIAWIKI_TABLE_" + str(len(table_sources) - 1) + "__\n"
+
+src = table_pattern.sub(replace_table, src)
+if "<<<TABLE>>>" in src or "<<<ENDTABLE>>>" in src:
+    raise ValueError("Unmatched MediaWiki table marker")
+'''
+
+_MEDIAWIKI_TO_JSON = r'''src = str(inputs.get("content") or "")
 
 def inline(source):
     nodes = []
@@ -248,48 +294,7 @@ def flush_list():
         del items[:]
     ordered = None
 
-def parse_table(source):
-    rows = []
-    row_pattern = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
-    cell_pattern = re.compile(r"<(th|td)\b([^>]*)>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
-    for row_match in row_pattern.finditer(source):
-        cells = []
-        for cell_match in cell_pattern.finditer(row_match.group(1)):
-            text = re.sub(r"<br\b[^>]*>", " ", cell_match.group(3), flags=re.IGNORECASE)
-            text = re.sub(r"</(?:p|div|li)\s*>", " ", text, flags=re.IGNORECASE)
-            text = re.sub(r"<[^>]*>", "", text)
-            text = re.sub(r"\s+", " ", html.unescape(text)).strip()
-            cell = {
-                "header": cell_match.group(1).lower() == "th",
-                "content": inline(text),
-            }
-            for name in ("rowspan", "colspan"):
-                span_match = re.search(
-                    r"\b" + name + r"\s*=\s*(?:\"(\d+)\"|'(\d+)'|(\d+))",
-                    cell_match.group(2),
-                    re.IGNORECASE,
-                )
-                if span_match:
-                    span = int(next(value for value in span_match.groups() if value is not None))
-                    if span > 1:
-                        cell[name] = span
-            cells.append(cell)
-        if cells:
-            rows.append(cells)
-    if not rows:
-        raise ValueError("A marked MediaWiki table contained no rows")
-    return {"type": "table", "rows": rows}
-
-table_sources = []
-table_pattern = re.compile(r"<<<TABLE>>>(.*?)<<<ENDTABLE>>>", re.DOTALL)
-
-def replace_table(match):
-    table_sources.append(match.group(1))
-    return "\n__KORE_MEDIAWIKI_TABLE_" + str(len(table_sources) - 1) + "__\n"
-
-src = table_pattern.sub(replace_table, src)
-if "<<<TABLE>>>" in src or "<<<ENDTABLE>>>" in src:
-    raise ValueError("Unmatched MediaWiki table marker")
+''' + _MEDIAWIKI_TABLES + r'''
 
 for line in src.splitlines():
     stripped = line.strip()
@@ -337,6 +342,123 @@ outputs["document"] = {
 outputs["chars"] = len(src)
 '''
 
+_MEDIAWIKI_TO_HTML = r'''src = str(inputs.get("content") or "")
+
+def inline(source):
+    text = (source.replace("&", "&amp;").replace("<", "&lt;")
+                  .replace(">", "&gt;").replace('"', "&quot;"))
+
+    def wikilink(match):
+        target, separator, label = match.group(1).partition("|")
+        return (label if separator else target).strip()
+
+    text = re.sub(r"\[\[([^\]]+)\]\]", wikilink, text)
+    text = re.sub(r"'{5}(.+?)'{5}", r"<strong><em>\1</em></strong>", text)
+    text = re.sub(r"'{3}(.+?)'{3}", r"<strong>\1</strong>", text)
+    return re.sub(r"'{2}(.+?)'{2}", r"<em>\1</em>", text)
+
+out, paragraph, items = [], [], []
+kind = ""
+in_refs = False
+SMALL = ' style="font-size:12px;color:#666"'
+
+def flush_paragraph():
+    if paragraph:
+        out.append("<p>" + " ".join(paragraph) + "</p>")
+        paragraph.clear()
+
+def flush_list():
+    if items:
+        out.append("<" + kind + (SMALL if in_refs else "") + ">" +
+                   "".join("<li>" + item + "</li>" for item in items) +
+                   "</" + kind + ">")
+        items.clear()
+
+def render_table(source):
+    table = parse_table(source)
+    parts = ['<table border="1" cellpadding="6" cellspacing="0" width="100%" '
+             'style="border-collapse:collapse;width:100%;margin:12px 0;'
+             'font-size:14px;line-height:1.4">']
+    caption = re.search(r"<caption\b[^>]*>(.*?)</caption\s*>", source, re.IGNORECASE | re.DOTALL)
+    if caption:
+        text = html.unescape(re.sub(r"<[^>]*>", "", caption.group(1))).strip()
+        if text:
+            parts.append('<caption style="padding:6px;text-align:left;font-weight:bold">' +
+                         inline(text) + "</caption>")
+    parts.append("<tbody>")
+    for row in table["rows"]:
+        parts.append("<tr>")
+        for cell in row:
+            tag = "th" if cell["header"] else "td"
+            spans = "".join(' ' + name + '="' + str(cell[name]) + '"'
+                            for name in ("rowspan", "colspan") if name in cell)
+            style = "border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top"
+            if cell["header"]:
+                style += ";background-color:#f1f5f9;font-weight:bold"
+            parts.append("<" + tag + spans + ' style="' + style + '">' +
+                         cell["content"] + "</" + tag + ">")
+        parts.append("</tr>")
+    parts.append("</tbody></table>")
+    return "".join(parts)
+
+''' + _MEDIAWIKI_TABLES + r'''
+
+for line in src.splitlines():
+    stripped = line.strip()
+    if not stripped:
+        flush_paragraph()
+        flush_list()
+        continue
+
+    table = re.fullmatch(r"__KORE_MEDIAWIKI_TABLE_(\d+)__", stripped)
+    if table:
+        flush_paragraph()
+        flush_list()
+        out.append(render_table(table_sources[int(table.group(1))]))
+        continue
+
+    if in_refs and stripped.startswith("#"):
+        stripped = "# " + re.sub(r"^#+\s*\^?\s*", "", stripped)
+    wikihead = re.match(r"^(={2,6})\s*(.*?)\s*\1$", stripped)
+    mdhead = re.match(r"^(#{1,6})\s+(.+)$", stripped)
+    if in_refs and stripped.startswith("# "):
+        wikihead = mdhead = None
+    if wikihead or mdhead:
+        flush_paragraph()
+        flush_list()
+        heading = wikihead or mdhead
+        level = len(heading.group(1))
+        title = heading.group(2)
+        in_refs = bool(re.fullmatch(r"references|notes|footnotes|citations",
+                                   title.strip(), re.IGNORECASE)) and level > 1
+        if in_refs:
+            out.append("<h4" + SMALL + ">" + inline(title) + "</h4>")
+        else:
+            out.append("<h" + str(level) + ">" + inline(title) + "</h" + str(level) + ">")
+        continue
+
+    bullet = re.match(r"^\*\s+(.+)$", stripped)
+    number = re.match(r"^#\s+(.+)$", stripped)
+    if bullet or number:
+        flush_paragraph()
+        want = "ul" if bullet else "ol"
+        if items and kind != want:
+            flush_list()
+        kind = want
+        items.append(inline((bullet or number).group(1)))
+        continue
+
+    flush_list()
+    paragraph.append(inline(stripped))
+    if in_refs:
+        flush_paragraph()
+
+flush_paragraph()
+flush_list()
+outputs["html"] = "\n".join(out)
+outputs["chars"] = len(outputs["html"])
+'''
+
 _COMMS_SEND = r'''CONNECTION = "My connection"          # KoreComms connection name
 
 ifaces = api_get("korecomms", "/api/interfaces")
@@ -364,6 +486,7 @@ DEFAULT_TEMPLATES: list[dict] = [
     _seed("Write text file", "Write a string to the datauser folder", "python", [{"name": "text", "default": ""}, {"name": "path", "default": ""}], ["path"], _WRITE_TEXT),
     _seed("Markdown to HTML", "Basic Markdown to HTML conversion", "python", [{"name": "text", "default": ""}], ["html"], _MD_TO_HTML),
     _seed("MediaWikiToJSON", "Convert MediaWiki headings, lists, links, emphasis, and KoreReference tables into a structured document", "python", [{"name": "content", "default": ""}], ["document", "chars"], _MEDIAWIKI_TO_JSON),
+    _seed("MediaWiki to HTML", "Render MediaWiki articles and tables as email-compatible HTML", "python", [{"name": "content", "default": ""}], ["html", "chars"], _MEDIAWIKI_TO_HTML),
     _seed("KoreComms send", "Send a subject and content through a named KoreComms connection", "python", [{"name": "subject", "default": ""}, {"name": "content", "default": ""}], ["result"], _COMMS_SEND),
     _seed("Summarise text", "LLM summary as bullet points", "llm", [{"name": "text"}], ["response"], "", {"prompt_template": "Summarise the following in a few concise bullet points:\n\n{text}", "model": ""}),
     _seed("Extract JSON", "LLM turns text into a JSON object (reply is text, parse it downstream)", "llm", [{"name": "text"}], ["response"], "", {"prompt_template": "Extract the key facts from the text below as a single JSON object. Reply with JSON only.\n\n{text}", "model": ""}),

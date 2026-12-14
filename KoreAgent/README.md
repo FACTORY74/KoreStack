@@ -64,6 +64,11 @@ Switch models at runtime with slash commands such as `/systemone model <name>`. 
 | `GET /api/logs...`, `GET /api/queue` | Run logs and the execution queue |
 | `/api/kc/...` | Proxy to KoreChat conversations |
 
+`GET /health/ready` (used by the launcher) and `GET /api/status` share the same
+current readiness snapshot. Dependency failures mark the service degraded;
+recovery clears that flag. Pending dependencies remain starting, while an
+explicit service startup failure remains visible until the service restarts.
+
 ## Tool model
 
 Local Python skills, system skills, and remote MCP tools share one internal contract. Results stay structured and keep provenance. The runtime enforces guardrails: it corrects or blocks invalid, inactive, or repeated tool calls, requires fetched evidence for web-grounded answers, and prevents false-success claims about actions never performed. Only a narrow selection of tools is exposed per turn.

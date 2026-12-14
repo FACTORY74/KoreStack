@@ -432,14 +432,6 @@ def _run(args, logger, log_path) -> None:
     def _background_startup() -> None:
         resolved_model   = config.resolved_model
         system_one_model = config.system_one_model
-        dep_statuses   = {
-            "llm":      "pending",
-            "korechat": "pending",
-        }
-
-        def _service_status() -> str:
-            return "degraded" if any(status == "degraded" for status in dep_statuses.values()) else "ready"
-
         try:
             llm_client.ensure_ollama_running(verbose=True, start_if_needed=False)
             _host_ok = llm_client.is_ollama_running()
@@ -465,7 +457,6 @@ def _run(args, logger, log_path) -> None:
                     }
                 }
             )
-            dep_statuses["llm"] = "ready" if _host_ok and _model_ok and _system_one_ok else "degraded"
             logger.log(f"{_backend_label}:   {llm_client.get_active_host()} {_tick if _host_ok else _cross}")
             logger.log(f"Resolved model:  {resolved_model} {_tick if _model_ok else _cross}")
             logger.log(f"System One:      {system_one_model} {_tick if _system_one_ok else _cross}")
@@ -474,9 +465,7 @@ def _run(args, logger, log_path) -> None:
             if _system_one_ok:
                 logger.log(f"Preloaded System One model: {system_one_model} {_tick}")
         except RuntimeError as exc:
-            dep_statuses["llm"] = "degraded"
             update_startup_state(
-                service_status = "degraded",
                 dependencies   = {
                     "llm": {
                         "status": "degraded",
@@ -490,10 +479,9 @@ def _run(args, logger, log_path) -> None:
 
         _kc_ok = _service_reachable(_koreconv_url)
         logger.log(f"KoreChat:{_koreconv_url or '(not configured)'} {_tick if _kc_ok else _cross}")
-        dep_statuses["korechat"] = "ready" if _kc_ok else ("disabled" if not _koreconv_url else "degraded")
         update_startup_state(
-            service_status = _service_status(),
-            message        = "Ready" if _service_status() == "ready" else "Running with degraded dependencies",
+            service_status = "ready",
+            message        = "Ready",
             dependencies   = {
                 "korechat": {
                     "status": "ready" if _kc_ok else ("disabled" if not _koreconv_url else "degraded"),

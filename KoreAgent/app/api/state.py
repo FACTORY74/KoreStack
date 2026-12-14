@@ -121,10 +121,27 @@ def update_startup_state(
 def get_startup_state_snapshot() -> dict[str, Any]:
     with _startup_state_lock:
         deps = _startup_state.get("dependencies")
-        return {
+        snapshot = {
             **_startup_state,
             "dependencies": dict(deps) if isinstance(deps, dict) else {},
         }
+    status = snapshot.get("service_status") or "starting"
+    if status not in {"ready", "degraded", "starting", "unready"}:
+        snapshot["service_status"] = "unready"
+    elif status not in {"degraded", "unready"}:
+        # Dependency health is live; explicit service failures remain latched.
+        statuses = [
+            entry.get("status")
+            for entry in snapshot["dependencies"].values()
+            if isinstance(entry, dict)
+        ]
+        if "degraded" in statuses:
+            snapshot["service_status"] = "degraded"
+            snapshot["message"] = "Running with degraded dependencies"
+        elif "pending" in statuses:
+            snapshot["service_status"] = "starting"
+            snapshot["message"] = "Dependency warmup in progress"
+    return snapshot
 
 
 def make_run_event_queue(run_id: str) -> queue.Queue:

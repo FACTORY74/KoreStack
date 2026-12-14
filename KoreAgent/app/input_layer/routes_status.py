@@ -49,16 +49,8 @@ def register_status_routes(
     def get_service_status():
         startup      = get_startup_state() or {}
         dependencies = startup.get("dependencies") or {}
-        statuses     = [entry.get("status") for entry in dependencies.values() if isinstance(entry, dict)]
-        if any(status == "degraded" for status in statuses):
-            service_status = "degraded"
-            message        = "Running with degraded dependencies"
-        elif any(status == "pending" for status in statuses):
-            service_status = "starting"
-            message        = "Dependency warmup in progress"
-        else:
-            service_status = "ready"
-            message        = "Ready"
+        service_status = startup.get("service_status") or "starting"
+        message        = startup.get("message", "")
         return {
             "service":        "KoreAgent",
             "status":         service_status,

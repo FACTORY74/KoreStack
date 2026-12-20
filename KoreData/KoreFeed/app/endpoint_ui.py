@@ -146,6 +146,26 @@ def _normalise_entry_for_display(entry: dict) -> dict:
     return entry
 
 
+def _quality_summary(feed: dict) -> str:
+    stats = feed.get("diagnostics")
+    if feed.get("last_error"):
+        return feed["last_error"]
+    if not stats:
+        return "Not assessed yet"
+    if "candidates" in stats:
+        if not stats["candidates"]:
+            return "No story links found. Try a news section URL or the publisher's RSS feed."
+        return (
+            f"{feed['last_new_entries']} new, {stats['reused']} cached, {stats['rejected']} rejected, "
+            f"{stats['outside_window']} outside date range, {stats['failed']} failed. "
+            f"Quality {stats['average_quality']} / 1."
+        )
+    return (
+        f"{stats['average_quality']} / 1, {stats['assessed']} assessed, {stats['empty']} without article, "
+        f"{stats['summaries']} summaries, {stats['duplicates']} duplicates"
+    )
+
+
 def register_feed_ui(app: FastAPI) -> None:
     @app.get("/", include_in_schema=False)
     def route_root():
@@ -239,6 +259,8 @@ def register_feed_ui(app: FastAPI) -> None:
         domain_info   = next((item for item in all_domains if item["domain"] == domain), {})
         total         = domain_info.get("entry_count", len(entries))
         feeds         = [feed for feed in all_feeds if feed.get("domain") == domain]
+        for feed in feeds:
+            feed["quality_summary"] = _quality_summary(feed)
         configured_feed_names = {
             str(feed.get("name") or "").strip()
             for feed in feeds

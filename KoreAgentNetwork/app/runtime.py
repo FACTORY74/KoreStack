@@ -12,6 +12,8 @@ from collections import defaultdict
 from typing import Any
 
 from KoreCommon.datauser_fs import get_datauser_root
+from KoreCommon import math_text
+from .templates import current_wiki_code
 
 import threading
 import uuid
@@ -75,6 +77,14 @@ def decide(question, state=None, model="", timeout=60):
     return float(answers["verdict"]["noul"])
 
 judge = decide
+
+def report_progress(message):
+    info = payload_info.get("trigger")
+    if not info:
+        raise RuntimeError("Progress requires a saved network")
+    body = json.dumps({"token": info["token"], "message": str(message)}).encode("utf-8")
+    request = urllib.request.Request(info["progress_url"], data=body, headers={"Content-Type": "application/json"})
+    _call(request, 5)
 
 def trigger(name):
     info = payload_info.get("trigger")
@@ -169,6 +179,7 @@ namespace = {
     "read_json": read_json, "write_json": write_json, "exists": exists, "list_files": list_files, "delete_file": delete_file,
     "api_post": api_post,
     "trigger": trigger,
+    "report_progress": report_progress,
     "decide": decide,
     "inputs": payload["inputs"],
     "judge": judge,
@@ -181,6 +192,10 @@ namespace = {
     "re": re,
 }
 try:
+    if "math_module" in payload:
+        import runpy
+        renderer = runpy.run_path(payload["math_module"])
+        namespace.update(math_html=renderer["math_html"], math_json=renderer["math_json"])
     tree = ast.parse(payload["code"], "<KoreAgentNetwork node>")
     wrapper = ast.parse("def __node__():\n    pass")
     wrapper.body[0].body = tree.body or [ast.Pass()]
@@ -355,6 +370,28 @@ _CONTEXTS: dict[str, dict] = {}
 _LOCKS: dict[str, int] = {}
 
 
+def run_progress(network_id: str) -> dict:
+    with _REGISTRY_LOCK:
+        for context in reversed(_CONTEXTS.values()):
+            if context["session"]["network"]["id"] == network_id:
+                return {
+                    "running": True,
+                    "node_id": context["node_id"],
+                    "label": context["label"],
+                    "message": context["message"],
+                    "elapsed_seconds": int(time.monotonic() - context["started"]),
+                }
+    return {"running": False}
+
+
+def report_progress(token: str, message: str) -> None:
+    with _REGISTRY_LOCK:
+        context = _CONTEXTS.get(token)
+        if context is None:
+            raise ValueError("Unknown or finished run token")
+        context["message"] = message.strip()[:240]
+
+
 class NetworkBusy(RuntimeError):
     """Raised when a network is already running."""
 
@@ -389,7 +426,8 @@ def triggered_blocks(network: dict) -> set[str]:
 
 
 def _new_session(network: dict, outputs: dict | None = None) -> dict:
-    return {"network": network, "outputs": dict(outputs or {}), "results": {}, "deadline": time.monotonic() + RUN_TIMEOUT_SECONDS}
+    timeout = network.get("run_timeout_seconds", RUN_TIMEOUT_SECONDS)
+    return {"network": network, "outputs": dict(outputs or {}), "results": {}, "deadline": time.monotonic() + timeout}
 
 
 def _flow_timeout(session: dict) -> float:
@@ -410,21 +448,32 @@ def _child_seconds(context: dict | None) -> float:
 
 
 def _new_context(session: dict, node: dict) -> dict | None:
-    if not any(item["source_node"] == node["id"] for item in session["network"].get("triggers", [])):
+    if not session["network"]["id"] and not session["network"].get("triggers"):
         return None
-    return {"session": session, "node_id": node["id"], "child_seconds": 0.0, "active": [], "calls": [], "lock": threading.Lock()}
+    return {
+        "session": session, "node_id": node["id"], "label": node["label"],
+        "token": uuid.uuid4().hex, "started": time.monotonic(), "message": "",
+        "child_seconds": 0.0, "active": [], "calls": [], "lock": threading.Lock(),
+    }
 
 
 def _run_block(session: dict, node: dict, node_inputs: dict, timeout: float) -> tuple[dict, float]:
     """Run one block inside a session, recording its result and outputs. Returns (record, child seconds)."""
     context = _new_context(session, node)
     started = time.monotonic()
+    if context is not None:
+        with _REGISTRY_LOCK:
+            _CONTEXTS[context["token"]] = context
     try:
         result = _execute_node(node, node_inputs, timeout, context)
     except subprocess.TimeoutExpired:
         result = {"ok": False, "error": f"Node exceeded its {timeout:.0f}s limit"}
     except ValueError as exc:
         result = {"ok": False, "error": str(exc)}
+    finally:
+        if context is not None:
+            with _REGISTRY_LOCK:
+                _CONTEXTS.pop(context["token"], None)
     record: dict[str, Any] = {"inputs": node_inputs, "elapsed_seconds": round(time.monotonic() - started, 3)}
     if context is not None and context["calls"]:
         record["triggers"] = context["calls"]
@@ -535,13 +584,13 @@ def _execute_node(node: dict, inputs: dict, timeout: float, context: dict | None
         return _execute_judge_node(node, inputs, timeout)
     root = get_datauser_root()
     root.mkdir(parents=True, exist_ok=True)
-    payload = {"code": node["code"], "inputs": inputs, "services": suite_services(), "root": str(root)}
-    token = None
+    code    = current_wiki_code(node["code"])
+    payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root)}
+    if "math_html" in code or "math_json" in code:
+        payload["math_module"] = math_text.__file__
     if context is not None:
-        token = uuid.uuid4().hex
-        payload["trigger"] = {"url": _trigger_url(), "token": token}
-        with _REGISTRY_LOCK:
-            _CONTEXTS[token] = context
+        url = _trigger_url()
+        payload["trigger"] = {"url": url, "token": context["token"], "progress_url": url.rsplit("/", 1)[0] + "/progress"}
     started = time.monotonic()
     process = subprocess.Popen(
         [sys.executable, "-I", "-c", _RUNNER],
@@ -549,21 +598,16 @@ def _execute_node(node: dict, inputs: dict, timeout: float, context: dict | None
         text=True, cwd=root, env=_child_environment(),
     )
     pending: str | None = json.dumps(payload)
-    try:
-        while True:
-            try:
-                stdout, stderr = process.communicate(input=pending, timeout=1)
-                break
-            except subprocess.TimeoutExpired:
-                pending = None
-                if time.monotonic() - started - _child_seconds(context) > max(1, timeout):
-                    process.kill()
-                    process.communicate()
-                    raise
-    finally:
-        if token is not None:
-            with _REGISTRY_LOCK:
-                _CONTEXTS.pop(token, None)
+    while True:
+        try:
+            stdout, stderr = process.communicate(input=pending, timeout=1)
+            break
+        except subprocess.TimeoutExpired:
+            pending = None
+            if time.monotonic() - started - _child_seconds(context) > max(1, timeout):
+                process.kill()
+                process.communicate()
+                raise
     try:
         result = json.loads(stdout.strip())
     except json.JSONDecodeError:
@@ -618,11 +662,12 @@ def _run_network(network: dict) -> dict[str, Any]:
     incoming = _incoming(network)
     session  = _new_session(network)
     results  = session["results"]
-    session["deadline"] = started + RUN_TIMEOUT_SECONDS
+    timeout = network.get("run_timeout_seconds", RUN_TIMEOUT_SECONDS)
+    session["deadline"] = started + timeout
     for node_id in order:
         if node_id in results:
             continue
-        remaining = RUN_TIMEOUT_SECONDS - (time.monotonic() - started - excluded)
+        remaining = session["deadline"] - time.monotonic()
         if remaining <= 0:
             results[node_id] = {"status": "skipped", "error": "Network time limit reached"}
             continue
@@ -630,8 +675,8 @@ def _run_network(network: dict) -> dict[str, Any]:
         if blocked:
             results[node_id] = {"status": "blocked", "error": f"Upstream node did not complete: {', '.join(blocked)}"}
             continue
-        session["deadline"] = started + excluded + RUN_TIMEOUT_SECONDS
         excluded += _run_flow(session, node_id, None, min(NODE_TIMEOUT_SECONDS, remaining), [])
+        session["deadline"] = started + excluded + timeout
     return {
         "ok":              all(result.get("status") == "completed" for result in results.values()),
         "network_id":      network["id"],

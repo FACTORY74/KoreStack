@@ -8,7 +8,6 @@
 # Function inventory:
 # - _config: Implements the  config operation for this module.
 # - _text: Implements the  text operation for this module.
-# - _looks_like_html: Implements the  looks like html operation for this module.
 # - _html_to_text: Implements the  html to text operation for this module.
 # - _body: Implements the  body operation for this module.
 # - _reply_sender: Resolves the reply address (Reply-To, falling back to From).
@@ -35,18 +34,17 @@ import smtplib
 import ssl
 import time
 from email.header import decode_header, make_header
-from email.message import EmailMessage, Message
+from email.message import Message
 from email.utils import getaddresses, make_msgid, parseaddr
 
 from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
-from app.email_processing import html_email_text, reply_headers
+from app.email_processing import email_content_type, html_email_text, outgoing_message, reply_headers
 from app.interfaces.common.base import BaseInterface
 
 logger = logging.getLogger(__name__)
 
 _SECRET_KEYS = ("incoming_password", "outgoing_password")
-_HTML_TAG_RE = re.compile(r"</?(?:article|blockquote|body|br|div|h[1-6]|html|li|ol|p|table|td|th|tr|ul)\b", re.IGNORECASE)
 _MESSAGE_ID_RE = re.compile(r"<[^>]+>")
 
 
@@ -71,10 +69,6 @@ class ClassicEmailInterface(BaseInterface):
         if not value:
             return ""
         return str(make_header(decode_header(value)))
-
-    @staticmethod
-    def _looks_like_html(content: str) -> bool:
-        return bool(_HTML_TAG_RE.search(content))
 
     @classmethod
     def _body_with_type(cls, message: Message) -> tuple[str, str]:
@@ -253,7 +247,7 @@ class ClassicEmailInterface(BaseInterface):
             recipient=recipient,
             subject=subject,
             content=content,
-            content_type="text/html" if self._looks_like_html(content) else "text/plain",
+            content_type=email_content_type(content),
             in_reply_to=in_reply_to or None,
         )
         message_data = command["message"]
@@ -261,20 +255,13 @@ class ClassicEmailInterface(BaseInterface):
         required = ("outgoing_host", "outgoing_port", "outgoing_username", "outgoing_password")
         if not all(cfg.get(key) for key in required):
             raise RuntimeError("Classic email interface is missing SMTP settings")
-        message = EmailMessage()
+        message = outgoing_message(message_data)
         message["Message-ID"] = make_msgid()
         message["From"] = cfg.get("outgoing_from") or cfg["outgoing_username"]
-        message["To"] = message_data["recipient"]
-        message["Subject"] = message_data["subject"]
         message["X-KoreComms-Auto-Reply"] = "1"
         if message_data.get("in_reply_to"):
             message["In-Reply-To"] = message_data["in_reply_to"]
             message["References"] = references or message_data["in_reply_to"]
-        if message_data["content_type"] == "text/html":
-            message.set_content(html_email_text(message_data["content"], mark_quotes=False))
-            message.add_alternative(message_data["content"], subtype="html")
-        else:
-            message.set_content(message_data["content"])
         context = ssl.create_default_context()
         if cfg.get("outgoing_security") == "ssl":
             client = smtplib.SMTP_SSL(cfg["outgoing_host"], int(cfg["outgoing_port"]), context=context, timeout=30)

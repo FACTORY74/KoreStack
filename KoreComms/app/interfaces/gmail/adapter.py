@@ -37,7 +37,6 @@ import json
 import logging
 import re
 import time
-from email.mime.text import MIMEText
 from email.utils import getaddresses, parseaddr
 
 import google.auth.transport.requests
@@ -47,7 +46,7 @@ from googleapiclient.errors import HttpError
 
 from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
-from app.email_processing import html_email_text, reply_headers
+from app.email_processing import email_content_type, html_email_text, outgoing_message, reply_headers
 from app.interfaces.common.base import BaseInterface
 from app.interfaces.gmail.oauth import SCOPES
 
@@ -231,14 +230,12 @@ class GmailInterface(BaseInterface):
             recipient=to,
             subject=f"Re: {subject}" if not subject.lower().startswith("re:") else subject,
             content=content,
-            content_type="text/plain",
+            content_type=email_content_type(content),
             thread_id=thread_id,
             in_reply_to=anchor or None,
         )
         message_data = command["message"]
-        mime = MIMEText(message_data["content"])
-        mime["To"] = message_data["recipient"]
-        mime["Subject"] = message_data["subject"]
+        mime = outgoing_message(message_data)
         if anchor:
             mime["In-Reply-To"] = anchor
             mime["References"] = references
@@ -259,12 +256,10 @@ class GmailInterface(BaseInterface):
             recipient=recipient,
             subject=subject,
             content=content,
-            content_type="text/plain",
+            content_type=email_content_type(content),
         )
         message_data = command["message"]
-        mime = MIMEText(message_data["content"])
-        mime["To"] = message_data["recipient"]
-        mime["Subject"] = message_data["subject"]
+        mime = outgoing_message(message_data)
         raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
 
         try:

@@ -54,6 +54,10 @@ def apply_sqlite_migrations(
     for migration in migrations:
         if migration.version <= current_version:
             continue
+        if connection.in_transaction:
+            raise SQLiteMigrationError(
+                f"Cannot migrate {database_label} while the connection has an active transaction."
+            )
         try:
             connection.execute("BEGIN IMMEDIATE")
             current_version = int(connection.execute("PRAGMA user_version").fetchone()[0])

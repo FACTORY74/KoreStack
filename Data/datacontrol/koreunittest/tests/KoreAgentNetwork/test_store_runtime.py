@@ -15,6 +15,42 @@ from KoreAgentNetwork.app.server import app
 
 
 class KoreAgentNetworkTests(unittest.TestCase):
+    def test_live_progress_follows_nested_writer_and_clears_after_failure(self) -> None:
+        network = store.validate_network(self._trigger_network())
+        client = TestClient(app)
+        url = f"/api/networks/{network['id']}/progress"
+
+        def execute(node, inputs, timeout, context):
+            token = context["token"]
+            if node["id"] == "a":
+                runtime.fire_trigger(token, "go", {})
+                self.assertEqual(client.get(url).json()["node_id"], "a")
+                raise ValueError("loop stopped")
+            response = client.post("/api/internal/progress", json={"token": token, "message": "Article 12/30"})
+            self.assertEqual(response.status_code, 200)
+            progress = client.get(url).json()
+            self.assertEqual(progress["node_id"], "b")
+            self.assertEqual(progress["message"], "Article 12/30")
+            self.assertNotIn("token", progress)
+            return {"ok": True, "outputs": {"value": 1}}
+
+        with patch.object(runtime, "_execute_node", side_effect=execute):
+            result = runtime.run_node(network["nodes"][0], {}, network)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(client.get(url).json(), {"running": False})
+
+    def test_long_loop_keeps_per_block_limit_after_first_hour(self) -> None:
+        network = store.validate_network({**self._trigger_network(), "run_timeout_seconds": 21600})
+        with patch.object(runtime.time, "monotonic", side_effect=[0, 4000, 21590]):
+            session = runtime._new_session(network)
+            self.assertEqual(runtime._flow_timeout(session), runtime.NODE_TIMEOUT_SECONDS)
+            self.assertEqual(runtime._flow_timeout(session), 10)
+
+    def test_network_rejects_invalid_run_timeout(self) -> None:
+        for timeout in (0, True, "3600", 21601):
+            with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, "run_timeout_seconds"):
+                store.validate_network({**self._trigger_network(), "run_timeout_seconds": timeout})
+
     def test_network_rejects_duplicate_input_connection(self) -> None:
         network = store.default_network()
         network["edges"].append({

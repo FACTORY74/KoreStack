@@ -17,6 +17,22 @@ from KoreCommon.sqlite_migrations import (
 
 
 class SQLiteMigrationTests(unittest.TestCase):
+    def test_migration_preserves_existing_transaction(self) -> None:
+        connection = sqlite3.connect(":memory:")
+        try:
+            connection.execute("CREATE TABLE state (value TEXT)")
+            connection.execute("INSERT INTO state VALUES ('pending')")
+            migration = SQLiteMigration(1, "initial", lambda conn: conn.execute("CREATE TABLE other (id)"))
+
+            with self.assertRaisesRegex(SQLiteMigrationError, "active transaction"):
+                apply_sqlite_migrations(connection, (migration,), database_label="test.db")
+
+            self.assertTrue(connection.in_transaction)
+            self.assertEqual(connection.execute("SELECT value FROM state").fetchone()[0], "pending")
+            connection.commit()
+        finally:
+            connection.close()
+
     def test_concurrent_initializers_do_not_repeat_migration(self):
         from concurrent.futures import ThreadPoolExecutor
         from tempfile import TemporaryDirectory

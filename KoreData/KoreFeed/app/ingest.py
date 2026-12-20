@@ -1,61 +1,4 @@
-# ====================================================================================================
-# MARK: OVERVIEW
-# ====================================================================================================
-# Background RSS/Atom feed polling scheduler for KoreFeed.
-#
-# Runs a threading-based scheduler that polls each enabled feed on a configurable interval.
-# Uses feedparser + trafilatura for article parsing.  Enforces age-based retention rules
-# and logs polling activity to the KoreComms activity_log.
-#
-# Public API:
-#   start()   -- launch the background polling thread (called from server.py lifespan)
-#   stop()    -- signal the polling thread to exit
-#
-# Related modules:
-#   - app/feed_manager.py  -- loads feed configuration (URLs, domains, enabled state)
-#   - app/database.py      -- writes parsed articles to SQLite
-#   - app/config.py        -- cfg (poll_interval, retention_days)
-# MARK: FUNCTIONS
-# Primary types: _AnchorParser.
-# Function inventory:
-# - _log_init: Implements the  log init operation for this module.
-# - _trim_log_file_locked: Implements the  trim log file locked operation for this module.
-# - _log: Implements the  log operation for this module.
-# - _utc_now: Implements the  utc now operation for this module.
-# - _utc_now_iso: Implements the  utc now iso operation for this module.
-# - _touch_runtime: Implements the  touch runtime operation for this module.
-# - _set_runtime: Implements the  set runtime operation for this module.
-# - _age_seconds: Implements the  age seconds operation for this module.
-# - _normalise_feed_text: Implements the  normalise feed text operation for this module.
-# - _rss_entry_summary: Returns the public summary supplied by an RSS entry.
-# - _fetch_page_text: Implements the  fetch page text operation for this module.
-# - __init__: Implements the   init   operation for this module.
-# - hrefs: Implements the hrefs operation for this module.
-# - handle_starttag: Handles starttag for this module.
-# - handle_endtag: Handles endtag for this module.
-# - _extract_links: Implements the  extract links operation for this module.
-# - _parse_json_items: Implements the  parse json items operation for this module.
-# - _parse_date_flexible: Implements the  parse date flexible operation for this module.
-# - _try_json_listing: Implements the  try json listing operation for this module.
-# - _assess_html: Implements the  assess html operation for this module.
-# - ingest_web_feed: Implements the ingest web feed operation for this module.
-# - _try_save: Implements the  try save operation for this module.
-# - ingest_json_listing_feed: Implements the ingest json listing feed operation for this module.
-# - ingest_feed: Implements the ingest feed operation for this module.
-# - _enqueue: Implements the  enqueue operation for this module.
-# - _enqueue_due_feeds: Implements the  enqueue due feeds operation for this module.
-# - _feed_is_current: Implements the  feed is current operation for this module.
-# - _worker: Implements the  worker operation for this module.
-# - _scheduler_keepalive: Implements the  scheduler keepalive operation for this module.
-# - _feed_job_id: Implements the  feed job id operation for this module.
-# - _watchdog: Implements the  watchdog operation for this module.
-# - schedule_feeds: Implements the schedule feeds operation for this module.
-# - trigger_immediate: Implements the trigger immediate operation for this module.
-# - _daily_prune: Implements the  daily prune operation for this module.
-# - start_scheduler: Starts scheduler for this module.
-# - stop_scheduler: Stops scheduler for this module.
-# - get_runtime_status: Returns runtime status for this module.
-# ====================================================================================================
+"""Poll RSS, website and JSON feeds on a shared background worker."""
 import collections
 import html as _html
 import queue
@@ -66,7 +9,8 @@ import httpx
 import trafilatura
 from KoreCommon.article_text import article_quality, best_text, embedded_text, extract_article
 from datetime import datetime, timedelta
-from html.parser import HTMLParser
+from itertools import islice
+from bs4 import BeautifulSoup
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -79,7 +23,9 @@ from app.database import (
     get_domain_age_settings,
     insert_entry,
     list_domains,
+    recent_web_articles,
 )
+from app.web_articles import article_info, discover, publication_time, site_url, story_url
 from app.feed_manager import get_domain_enabled, load_feeds, get_feed, update_feed_last_fetched, update_feed_status
 
 scheduler = BackgroundScheduler(
@@ -231,78 +177,10 @@ def _fetch_page_text(url: str) -> tuple[str, str]:
 # Web-crawl feed helpers
 # ---------------------------------------------------------------------------
 
-class _AnchorParser(HTMLParser):
-    """
-    Collects <a href> links with semantic zone awareness.
-
-    Priority order:
-      1. Links inside <main> or <article> elements (content zone).
-      2. Fallback: links outside <nav>, <header>, and <footer> (body links).
-
-    Links inside navigation/header/footer are always excluded so that listing
-    pages (e.g. news indexes) don't flood the crawl queue with site-chrome URLs.
-    """
-
-    def __init__(self):
-        super().__init__()
-        self._main_hrefs: list[str] = []  # links inside <main> / <article>
-        self._body_hrefs: list[str] = []  # links outside nav/header/footer
-        self._main_depth: int = 0         # nesting depth inside content zones
-        self._skip_depth: int = 0         # nesting depth inside chrome zones
-
-    @property
-    def hrefs(self) -> list[str]:
-        """Return content-zone links when available, else body-level fallback."""
-        return self._main_hrefs if self._main_hrefs else self._body_hrefs
-
-    def handle_starttag(self, tag: str, attrs: list) -> None:
-        if tag in ("main", "article"):
-            self._main_depth += 1
-        elif tag in ("nav", "header", "footer"):
-            self._skip_depth += 1
-        elif tag == "a" and self._skip_depth == 0:
-            for name, val in attrs:
-                if name == "href" and val:
-                    if self._main_depth > 0:
-                        self._main_hrefs.append(val)
-                    else:
-                        self._body_hrefs.append(val)
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("main", "article"):
-            self._main_depth = max(0, self._main_depth - 1)
-        elif tag in ("nav", "header", "footer"):
-            self._skip_depth = max(0, self._skip_depth - 1)
-
-
-def _extract_links(html: str, base_url: str) -> list[str]:
-    """Return same-domain absolute hrefs from an HTML page, deduped, no fragments."""
-    p = _AnchorParser()
-    try:
-        p.feed(html)
-    except Exception:
-        pass
-    base_netloc = urlparse(base_url).netloc
-    seen: set[str] = {base_url}
-    result: list[str] = []
-    for href in p.hrefs:
-        try:
-            abs_url = urljoin(base_url, href)
-            parsed = urlparse(abs_url)
-        except Exception:
-            continue
-        if parsed.scheme not in ("http", "https"):
-            continue
-        if parsed.netloc != base_netloc:
-            continue
-        clean = parsed._replace(fragment="").geturl()
-        if clean not in seen:
-            seen.add(clean)
-            result.append(clean)
-    return result
-
-
-_MIN_ARTICLE_WORDS = 200  # word-count floor for calling a page an article
+_WEB_STORY_LIMIT   = 20
+_WEB_PAGE_LIMIT    = 30
+_WEB_SECTION_LIMIT = 3
+_MIN_ARTICLE_WORDS = 200
 
 
 # ---------------------------------------------------------------------------
@@ -404,30 +282,21 @@ def _parse_date_flexible(date_str: str) -> str:
     return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _try_json_listing(page_url: str) -> tuple[str, list[tuple[str, str, str]]]:
+def _try_json_listing(client: httpx.Client, page_url: str) -> list[tuple[str, str, str]]:
     """Try a JSON listing API corresponding to a JS-rendered page URL.
 
     Strategy: inject ``/api`` before the URL path so that, for example,
     ``/news/?page=1&pageSize=25`` becomes ``/api/news?page=1&pageSize=25``.
 
-    Returns ``(api_url, items)`` on success, or ``("", [])`` if not found.
     """
     try:
         parsed = urlparse(page_url)
         path = parsed.path.rstrip("/") or "/"
         api_url = parsed._replace(path=f"/api{path}").geturl()
-        r = httpx.get(
-            api_url, timeout=10, follow_redirects=True,
-            headers={**_HTTP_HEADERS, "Accept": "application/json"},
-        )
-        if r.status_code != 200:
-            return "", []
-        ct = r.headers.get("content-type", "")
-        if "json" not in ct and r.text.lstrip()[:1] not in ("{", "["):
-            return "", []
-        return api_url, _parse_json_items(r.json(), page_url)
-    except Exception:
-        return "", []
+        response = _web_page(client, api_url)
+        return _parse_json_items(response.json(), page_url)
+    except (httpx.HTTPError, ValueError):
+        return []
 
 
 def _assess_deagel_html(html: str, url: str) -> tuple[bool, str, str, str, dict] | None:
@@ -486,36 +355,27 @@ def _assess_deagel_html(html: str, url: str) -> tuple[bool, str, str, str, dict]
 
 def _assess_html(html: str, url: str) -> tuple[bool, str, str, str, dict]:
     """Return whether *html* is an article and the content suitable for storage."""
-    result = extract_article(html, url)
-    text = result.get("text") or ""
-    title = _html.unescape(result.get("title") or "")
-    # Fallback title extraction from <h1> or <title> tag
-    if not title:
-        m = re.search(r'<h1[^>]*>(.*?)</h1>', html, re.IGNORECASE | re.DOTALL)
-        if m:
-            title = _html.unescape(re.sub(r'<[^>]+>', '', m.group(1)).strip())
-    if not title:
-        m = re.search(r'<title[^>]*>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
-        if m:
-            raw = _html.unescape(m.group(1).strip())
-            title = re.split(r'\s[\-|\u2013]\s', raw)[0].strip()
+    soup = BeautifulSoup(html, "html.parser")
+    info = article_info(soup, url)
+    if info is None:
+        return False, "", "", "", {}
+    result     = extract_article(soup, url)
+    text       = result.get("text") or ""
+    title      = _html.unescape(info["title"] or result.get("title") or "")
     word_count = len(text.split())
-    raw_date = result.get("date") or ""
-    try:
-        published = (
-            datetime.strptime(raw_date[:10], "%Y-%m-%d").strftime("%Y-%m-%d 00:00:00")
-            if raw_date else datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-        )
-    except ValueError:
-        published = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    published  = publication_time(info["date"], result.get("date"))
     metadata = {
+        "canonical_url":     info["canonical"],
         "extraction_method": result["extraction_method"],
-        "author": result.get("author") or "",
-        "tags": list(result.get("categories") or []) + list(result.get("tags") or []),
-        "summary": text[:300] if text else "",
-        "word_count": word_count,
+        "author":            result.get("author") or "",
+        "tags":              list(result.get("categories") or []) + list(result.get("tags") or []),
+        "summary":           text[:300],
+        "word_count":        word_count,
     }
-    if word_count >= _MIN_ARTICLE_WORDS:
+    dedicated = result["extraction_method"] in {"article_body", "json_ld"}
+    supported = dedicated or info["prose"] >= 80
+    minimum   = 100 if info["marked"] and title else _MIN_ARTICLE_WORDS
+    if supported and word_count >= minimum and (title or dedicated):
         return True, title, text, published, metadata
     return _assess_deagel_html(html, url) or (False, title, text, published, metadata)
 
@@ -528,98 +388,149 @@ def _content_stats(scores: list[float], summaries: int, duplicates: int) -> tupl
                     "duplicates": duplicates, "average_quality": average}
 
 
+def _age_window(domain: str) -> tuple[datetime | None, datetime | None]:
+    age = get_domain_age_settings(domain)
+    gate_after = gate_before = None
+    if age["mode"] == "days_previous" and age["days"]:
+        gate_after = _utc_now() - timedelta(days=age["days"])
+    elif age["mode"] == "calendar_period":
+        if age["start_date"]:
+            gate_after = datetime.fromisoformat(age["start_date"])
+        if age["end_date"]:
+            gate_before = datetime.fromisoformat(age["end_date"]).replace(hour=23, minute=59, second=59)
+    return gate_after, gate_before
+
+
+def _web_page(client: httpx.Client, url: str) -> httpx.Response:
+    """Keep discovered links on the publisher's site, including redirects."""
+    for _ in range(5):
+        response = client.get(url)
+        if not response.has_redirect_location:
+            response.raise_for_status()
+            return response
+        target = site_url(str(response.url), response.headers["location"])
+        if not target or target == url:
+            raise ValueError("Off-site or circular redirect")
+        url = target
+    raise ValueError("Too many redirects")
+
+
+def _web_candidates(client: httpx.Client, html: str, base: str) -> dict[str, tuple[str, str]]:
+    soup = BeautifulSoup(html, "html.parser")
+    links, sections = discover(soup, base)
+    if not links:
+        # A JavaScript shell can still advertise a server-rendered feed.
+        for tag in soup.select('link[rel="alternate"][type][href]'):
+            if tag["type"] not in ("application/rss+xml", "application/atom+xml"):
+                continue
+            url = site_url(base, tag["href"])
+            if not url or "comment" in url.lower():
+                continue
+            try:
+                entries = feedparser.parse(_web_page(client, url).content).entries
+                links = [link for entry in entries
+                         if entry.get("link") and (link := story_url(base, entry["link"])) and link != base]
+            except (httpx.HTTPError, ValueError) as exc:
+                _log(f"Advertised feed failed: {url}: {exc}")
+            break
+    if len(links) < 5:
+        for section in sections[:_WEB_SECTION_LIMIT]:
+            try:
+                response = _web_page(client, section)
+                more, _  = discover(BeautifulSoup(response.text, "html.parser"), str(response.url))
+                links.extend(more)
+            except (httpx.HTTPError, ValueError) as exc:
+                _log(f"Section request failed: {section}: {exc}")
+    if links:
+        return dict.fromkeys(islice(dict.fromkeys(links), _WEB_PAGE_LIMIT), ("", ""))
+    items = _try_json_listing(client, base)
+    return {link: (title, date) for url, title, date in items[:_WEB_PAGE_LIMIT]
+            if (link := story_url(base, url))}
+
+
 def ingest_web_feed(feed: dict) -> None:
-    t_start = datetime.utcnow()
+    started = _utc_now()
+    domain  = feed["domain"]
+    scores  = []
+    seen    = set()
+    bodies  = set()
+    saved = accepted = reused = rejected = expired = failed = 0
     _log(f"Web crawl: {feed['name']} ({feed['url']})")
-
-    # Fetch the starting page
-    try:
-        r0 = httpx.get(feed["url"], timeout=15, follow_redirects=True, headers=_HTTP_HEADERS)
-        r0.raise_for_status()
-        html0, base_url = r0.text, str(r0.url)
-    except httpx.TimeoutException:
-        duration = (datetime.utcnow() - t_start).total_seconds()
-        update_feed_status(feed["id"], "error", error="Start page timed out (>15s)",
-                           duration_s=duration, new_entries=0, content_status="none")
-        return
-    except Exception as exc:
-        duration = (datetime.utcnow() - t_start).total_seconds()
-        update_feed_status(feed["id"], "error", error=f"{type(exc).__name__}: {exc}",
-                           duration_s=duration, new_entries=0, content_status="none")
-        return
-
-    visited: set[str] = {base_url}
-    scores = []
-    new_entries = pages_assessed = pages_with_content = 0
-
-    def _try_save(url: str, html: str) -> bool:
-        nonlocal pages_assessed, pages_with_content, new_entries
-        pages_assessed += 1
-        is_art, title, text, published, meta = _assess_html(html, url)
-        scores.append(article_quality(text, title, published, meta.get("extraction_method", "site"))["quality"] if is_art else 0)
-        if is_art:
-            pages_with_content += 1
-            if _feed_is_current(feed) and insert_entry(
-                domain=feed["domain"], feed_name=feed["name"],
-                headline=title or url, url=url,
-                published=published, metadata=meta, page_text=text,
-            ):
-                new_entries += 1
-        return is_art
-
-    l1_links = _extract_links(html0, base_url)[:50]
-    _log(f"  {feed['name']}: {len(l1_links)} level-1 candidates")
-
-    # If the HTML has fewer than 5 content-zone links the page is likely JS-rendered
-    # (a real listing page would have many article links; 1-4 are just inline references).
-    # Auto-probe for a JSON listing API (inserts /api before the path).
-    if len(l1_links) < 5:
-        api_url, json_items = _try_json_listing(base_url)
-        if json_items:
-            _log(f"  {feed['name']}: JS-rendered page \u2014 delegating to JSON API fallback ({len(json_items)} candidates)")
-            ingest_json_listing_feed({**feed, "url": api_url})
-            return
-        else:
-            _log(f"  {feed['name']}: no links found; page may require JS rendering")
-
-    l2_budget = 30  # total extra requests allowed for level-2 expansion
-
-    for url1 in l1_links:
-        if url1 in visited:
-            continue
-        visited.add(url1)
+    after, before = _age_window(domain)
+    with httpx.Client(timeout=12, headers={"User-Agent": "KoreFeed/1.0"}) as client:
         try:
-            r1 = httpx.get(url1, timeout=12, follow_redirects=True, headers=_HTTP_HEADERS)
-            r1.raise_for_status()
-            html1, final1 = r1.text, str(r1.url)
-        except httpx.HTTPError as exc:
-            scores.append(0)
-            _log(f"Article request failed: {url1}: {exc}")
-            continue
-        is_art = _try_save(final1, html1)
-        if not is_art and l2_budget > 0:
-            for url2 in _extract_links(html1, final1)[:10]:
-                if l2_budget <= 0:
-                    break
-                if url2 in visited:
-                    continue
-                visited.add(url2)
-                l2_budget -= 1
-                try:
-                    r2 = httpx.get(url2, timeout=12, follow_redirects=True, headers=_HTTP_HEADERS)
-                    r2.raise_for_status()
-                    _try_save(str(r2.url), r2.text)
-                except httpx.HTTPError as exc:
-                    scores.append(0)
-                    _log(f"Article request failed: {url2}: {exc}")
-                    continue
+            root = client.get(feed["url"], timeout=15, follow_redirects=True)
+            root.raise_for_status()
+            base  = str(root.url)
+            links = _web_candidates(client, root.text, base)
+        except (httpx.HTTPError, ValueError) as exc:
+            update_feed_status(feed["id"], "error", error=str(exc), new_entries=0,
+                               duration_s=(_utc_now() - started).total_seconds(), content_status="none")
+            return
 
-    content_status, stats = _content_stats(scores, 0, pages_with_content - new_entries)
-    duration = (datetime.utcnow() - t_start).total_seconds()
+        cached = recent_web_articles(domain, list(links))
+        seen.add(site_url(base, base))
+        for url, (listing_title, listing_date) in links.items():
+            if accepted >= _WEB_STORY_LIMIT:
+                break
+            if url in seen:
+                continue
+            if url in cached:
+                published, quality = cached[url]
+                date = datetime.fromisoformat(published)
+                if (after and date < after) or (before and date > before):
+                    expired += 1
+                    continue
+                seen.add(url)
+                scores.append(quality)
+                reused   += 1
+                accepted += 1
+                continue
+            try:
+                response = _web_page(client, url)
+                final    = story_url(base, str(response.url))
+                if not final or final in seen:
+                    continue
+                if "html" not in response.headers.get("content-type", "text/html").lower():
+                    rejected += 1
+                    continue
+                ok, title, text, published, meta = _assess_html(response.text, final)
+            except (httpx.HTTPError, ValueError, RecursionError) as exc:
+                scores.append(0)
+                failed += 1
+                _log(f"Article request failed: {url}: {exc}")
+                continue
+            if not ok:
+                rejected += 1
+                continue
+            canonical = meta.get("canonical_url", final)
+            if canonical in seen or text in bodies:
+                continue
+            seen.update((url, final, canonical))
+            bodies.add(text)
+            title = title or listing_title
+            if listing_date:
+                published = _parse_date_flexible(listing_date)
+            date = datetime.fromisoformat(published)
+            if (after and date < after) or (before and date > before):
+                expired += 1
+                continue
+            if not _feed_is_current(feed):
+                return
+            accepted += 1
+            scores.append(article_quality(text, title, published, meta.get("extraction_method", "site"))["quality"])
+            if insert_entry(domain=domain, feed_name=feed["name"], headline=title or canonical, url=canonical,
+                            published=published, metadata=meta, page_text=text):
+                saved += 1
+
+    status, stats = _content_stats(scores, 0, accepted - saved)
+    stats.update(candidates=len(links), rejected=rejected, outside_window=expired, reused=reused, failed=failed)
+    duration = (_utc_now() - started).total_seconds()
     update_feed_last_fetched(feed["id"])
-    update_feed_status(feed["id"], "ok", error=None, duration_s=duration,
-                       new_entries=new_entries, content_status=content_status, diagnostics=stats)
-    _log(f"  {feed['name']}: +{new_entries} articles from {pages_assessed} pages in {duration:.1f}s [{content_status}]")
+    update_feed_status(feed["id"], "ok", duration_s=duration, new_entries=saved,
+                       content_status=status, diagnostics=stats)
+    _log(f"  {feed['name']}: +{saved} stories, {reused} cached, {rejected} rejected, "
+         f"{expired} outside date window, {failed} failed in {duration:.1f}s")
 
 
 def ingest_json_listing_feed(feed: dict) -> None:
@@ -710,19 +621,7 @@ def ingest_feed(feed: dict) -> None:
     _log(f"Ingesting: {feed['name']}")
     t_start = datetime.utcnow()
 
-    age = get_domain_age_settings(feed["domain"])
-    now = datetime.utcnow()
-    gate_after: datetime | None = None
-    gate_before: datetime | None = None
-    if age["mode"] == "days_previous" and age["days"]:
-        gate_after = now - timedelta(days=age["days"])
-    elif age["mode"] == "calendar_period":
-        if age["start_date"]:
-            gate_after = datetime.strptime(age["start_date"], "%Y-%m-%d")
-        if age["end_date"]:
-            gate_before = datetime.strptime(age["end_date"], "%Y-%m-%d").replace(
-                hour=23, minute=59, second=59
-            )
+    gate_after, gate_before = _age_window(feed["domain"])
 
     # Fetch the RSS feed via httpx so we can enforce a timeout
     try:

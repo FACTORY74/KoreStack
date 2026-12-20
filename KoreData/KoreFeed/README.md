@@ -1,6 +1,6 @@
 # KoreFeed
 
-KoreFeed is the RSS ingestion service inside KoreData. It continuously fetches RSS feeds, extracts full page text via trafilatura, and stores entries in per-domain SQLite databases with FTS5 full-text search. A REST API and browser UI manage feeds, search content, and control how far back entries are kept.
+KoreFeed collects articles from websites, RSS, Atom and JSON feeds. It stores entries in per-domain SQLite databases with FTS5 full-text search. A REST API and browser UI manage feeds, search content, and control how far back entries are kept.
 
 ![KoreFeed Web UI](progress/2026-04-06-WebUI.jpeg)
 
@@ -26,6 +26,24 @@ On startup the scheduler respects each feed's last-fetched timestamp, so a resta
 | `http://<host>:<services.korefeed.port>/api/docs` | Interactive Swagger API documentation |
 
 ### Domain view features
+
+#### Collect news from a website
+
+In **Add Feed**, choose **Website (news articles)**. Enter a name, a homepage
+or section URL such as `https://www.defensenews.com/`, and the polling interval.
+For the API, set `"feed_type": "web"` in the add or update request.
+
+KoreFeed ranks headline links on the same site, drops tracking parameters and
+skips navigation, adverts, labelled promotions, video pages and author profiles.
+If the page has few headlines it can check up to three sections. When there
+are no story links, it can use an advertised RSS or Atom feed or a JSON listing.
+It does not execute JavaScript or unlock restricted articles.
+
+Each poll considers up to 30 candidates and stops after 20 qualifying stories,
+including cached ones. KoreFeed checks the article body, uses publisher dates
+for the domain's age filter, and merges links to the same canonical URL. If
+no date is available it uses the poll time. High quality web articles can be
+reused for six hours after insertion. Select the feed to see the latest counts.
 
 #### Feeds panel
 
@@ -143,8 +161,8 @@ Search uses SQLite FTS5 with a `unicode61` tokenizer and BM25 ranking — result
 
 1. **APScheduler** runs an interval job for each feed at its configured rate.
 2. The job calls `_enqueue()` which reloads the feed from disk and checks `last_fetched_at`. If the feed was fetched recently (within its rate window), it is skipped with a log message.
-3. A single background worker thread drains the queue one feed at a time via `feedparser`.
-4. Each entry's publication date is checked against the domain's **Entry Age Category** gate — out-of-range entries are discarded before any HTTP request is made for the page.
+3. A single background worker thread drains the queue one feed at a time using the configured feed type.
+4. KoreFeed checks the domain's **Entry Age Category** before fetching dated RSS entries and after extracting website publication dates.
 5. KoreFeed filters navigation, advertising, sharing controls, related links and comments. It compares dedicated article bodies, structured JSON-LD, Trafilatura and semantic HTML with embedded RSS content and summaries. Substantial publisher text gets preference over similarly scored generic page text. The chosen method and quality are stored with the article.
 6. Entries are deduplicated by URL. A better extraction can refresh the existing record and search index without creating another receipt. A shorter replacement must match a substantial body inside the old page followed directly by a recognised comments or related-links section.
 7. On success, `last_fetched_at` is written to the feed JSON file — this gate survives server restarts.

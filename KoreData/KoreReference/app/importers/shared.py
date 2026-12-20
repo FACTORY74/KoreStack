@@ -20,11 +20,13 @@
 # - _serialize_list: Implements the  serialize list operation for this module.
 # - extract_article_html: Extracts article html for this module.
 # ====================================================================================================
+import json
 import re
 from copy import deepcopy
 from typing import Optional
 
 from bs4 import BeautifulSoup
+from KoreCommon.math_text import mathml_source
 
 _PUNCT_SPACE_RE = re.compile(r' +([,\.;:!?])')
 _EDIT_RE = re.compile(r'\s*\[edit\]\s*$', re.IGNORECASE)
@@ -35,7 +37,7 @@ _ALLOWED_TABLE_TAGS  = frozenset({"table", "thead", "tbody", "tfoot", "tr", "th"
 _ALLOWED_TABLE_ATTRS = frozenset({"colspan", "rowspan", "scope"})
 
 _NOISE_SELECTOR = (
-    "sup, .reference, .reflist, .navbox, .sidebar, "
+    "sup.reference, sup:has(a[href*='#cite_note']), .reference, .reflist, .navbox, .sidebar, "
     ".thumb, .gallery, .mw-editsection, #toc, "
     ".hatnote, .noprint, style, script, "
     ".redirectMsg, .mw-redirectedfrom"
@@ -77,10 +79,63 @@ def _inside_list(el) -> bool:
     return any(p.name in ("ul", "ol") for p in el.parents)
 
 
+def _formula_source(tag) -> str:
+    for node in [tag, *tag.select("[data-mw]")]:
+        if node.has_attr("data-mw"):
+            try:
+                source = json.loads(node["data-mw"])["body"]["extsrc"]
+                if isinstance(source, str) and source.strip():
+                    return source
+            except (KeyError, TypeError, ValueError):
+                pass
+    annotation = tag.select_one('annotation[encoding="application/x-tex"]')
+    if annotation:
+        return annotation.get_text(strip=True)
+    fallback = tag.select_one("math[alttext], img[alt]")
+    if fallback is not None:
+        return fallback.get("alttext") or fallback.get("alt", "")
+    return tag.get("alttext") or tag.get("alt", "")
+
+
+def _preserve_math(soup: BeautifulSoup) -> None:
+    for tag in soup.select('.mwe-math-element, [typeof~="mw:Extension/math"], math, img.tex'):
+        if not tag.parent or tag.find_parent(["math", "annotation"]):
+            continue
+        source = " ".join(_formula_source(tag).split())
+        if not source:
+            math = tag if tag.name == "math" else tag.find("math")
+            source = mathml_source(str(math)) if math else ""
+        block = tag.find_parent("dd") or tag.get("display") == "block" or tag.select_one('math[display="block"]')
+        if source:
+            text  = r"\[" + source + r"\]" if block else r"\(" + source + r"\)"
+        else:
+            text = tag.get_text(" ", strip=True)
+        if not tag.find_parent(["p", "li", "td", "th", "h2", "h3", "h4"]):
+            paragraph = soup.new_tag("p")
+            paragraph.string = text
+            tag.replace_with(paragraph)
+        else:
+            tag.replace_with(text)
+    for tag in soup.select("sub, sup"):
+        value = tag.get_text(strip=True)
+        if not value:
+            continue
+        alphabet = "0123456789+-=()"
+        scripts  = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾" if tag.name == "sup" else "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎"
+        if all(ch in alphabet for ch in value):
+            text = value.translate(str.maketrans(alphabet, scripts))
+        else:
+            text = ("^" if tag.name == "sup" else "_") + "(" + value + ")"
+        parent = tag.parent
+        tag.replace_with(text)
+        parent.smooth()
+
+
 def remove_noise(soup: BeautifulSoup) -> None:
     """Decompose navigation, reference, caption, and other non-content tags in-place."""
     for tag in soup.select(_NOISE_SELECTOR):
         tag.decompose()
+    _preserve_math(soup)
 
 
 def extract_facts(soup: BeautifulSoup) -> list[list[str]]:

@@ -1,6 +1,6 @@
 {
-  "model": "nemotron-3.5-lightning:latest",
-  "system_one_model": "clef:latest",
+  "model": "hf.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF:MXFP4",
+  "system_one_model": "clef-flash:latest",
   "ctx": 100000,
   "max_predict": 4096,
   "llmhost": "http://localhost:11434",

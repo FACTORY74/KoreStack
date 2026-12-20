@@ -1,8 +1,28 @@
 from __future__ import annotations
 
 import re
+from email.message import EmailMessage
 
 from bs4 import BeautifulSoup
+
+
+_HTML_TAG_RE = re.compile(r"</?(?:article|blockquote|body|br|div|h[1-6]|html|li|ol|p|table|td|th|tr|ul)\b", re.I)
+
+
+def email_content_type(content: str) -> str:
+    return "text/html" if _HTML_TAG_RE.search(content) else "text/plain"
+
+
+def outgoing_message(data: dict) -> EmailMessage:
+    message = EmailMessage()
+    message["To"]      = data["recipient"]
+    message["Subject"] = data["subject"]
+    if data["content_type"] == "text/html":
+        message.set_content(html_email_text(data["content"], mark_quotes=False))
+        message.add_alternative(data["content"], subtype="html")
+    else:
+        message.set_content(data["content"])
+    return message
 
 
 _REPLY_SUBJECT_PREFIX_RE = re.compile(r"^\s*re(?:\[\d+\])?\s*:\s*", re.IGNORECASE)
@@ -46,6 +66,9 @@ def html_email_text(content: str, *, mark_quotes: bool = True) -> str:
                 if quote.name != "blockquote" and quote.find("blockquote"):
                     continue
                 quote.replace_with("\n> quoted email\n")
+    for formula in soup.select('span[role="math"][aria-label]'):
+        if formula.parent:
+            formula.replace_with(formula["aria-label"])
     for element in soup.select("br, div, p, li, tr, h1, h2, h3, h4, h5, h6"):
         element.insert_before("\n")
         element.insert_after("\n")

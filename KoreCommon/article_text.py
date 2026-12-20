@@ -6,9 +6,9 @@ from bs4 import BeautifulSoup
 import trafilatura
 
 
-_BODY = (
+ARTICLE_BODY_SELECTOR = (
     '[itemprop~="articleBody"], .article-body, .article__body, .article-content, '
-    '.entry-content, .post-content, .td-post-content, .story-body, .story-content'
+    '.entry-content, .wp-block-post-content, .post-content, .td-post-content, .story-body, .story-content'
 )
 _CLUTTER = (
     'nav, aside, footer, form, noscript, iframe, button, [role="navigation"], '
@@ -64,13 +64,15 @@ def best_text(candidates: list[tuple[str, str]], title: str = "") -> tuple[str, 
     return max(candidates, key=rank)
 
 
-def extract_article(html: str, url: str = "", *, formatted: str = "", title: str = "") -> dict:
-    soup = BeautifulSoup(html, "html.parser")
+def extract_article(html: str | BeautifulSoup, url: str = "", *, formatted: str = "", title: str = "") -> dict:
+    """Extract from raw HTML or consume an already parsed, mutable document."""
+    soup = html if isinstance(html, BeautifulSoup) else BeautifulSoup(html, "html.parser")
     clutter = soup.select(_CLUTTER)
     for tag in clutter:
         tag.decompose()
-    result = trafilatura.bare_extraction(
-        str(soup) if clutter else html, url=url or None, include_comments=False, include_tables=True, as_dict=True
+    cleaned = str(soup) if clutter or isinstance(html, BeautifulSoup) else html
+    result  = trafilatura.bare_extraction(
+        cleaned, url=url or None, include_comments=False, include_tables=True, as_dict=True
     ) or {}
     heading = soup.select_one("h1, title")
     title = result.get("title") or title or (heading.get_text(" ", strip=True) if heading else "")
@@ -85,9 +87,13 @@ def extract_article(html: str, url: str = "", *, formatted: str = "", title: str
         candidates.extend(("json_ld", body.strip()) for body in _article_bodies(data))
     for tag in soup.select("script, style"):
         tag.decompose()
-    bodies = [_body_text(body) for body in soup.select(_BODY)]
+    bodies = [_body_text(body) for body in soup.select(ARTICLE_BODY_SELECTOR)]
     candidates.extend(("article_body", body) for body in bodies if body)
-    if not any(len(body.split()) >= 200 for body in bodies):
+    # When two extractors agree on a short story, the surrounding page can
+    # only win points for extra text such as share controls and author bios.
+    extracted = (result.get("text") or "").split()
+    if not any(len(body.split()) >= 200 or (len(extracted) >= 100 and body.split() == extracted)
+               for body in bodies):
         container = soup.find("article") or soup.select_one("main, [role=main]")
         if container:
             candidates.append(("semantic", _body_text(container)))

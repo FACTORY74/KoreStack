@@ -18,6 +18,7 @@ beautifulsoup4>=4.12.0
 trafilatura>=1.9.0
 markdownify>=0.12.0
 markdown>=3.6
+latex2mathml>=3.78.0
 feedparser>=6.0.0
 
 # Scheduling

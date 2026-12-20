@@ -153,12 +153,21 @@ def restore_datacontrol(archive_path: Path, target_dir: Path) -> Path:
                 raise ValueError("Backup archive is not a datacontrol snapshot.")
 
             restored_files = 0
+            restored_bytes = 0
+            restored_paths: set[Path] = set()
+            manifest_count = 0
             for member in archive.infolist():
                 if member.filename == "manifest.json":
+                    manifest_count += 1
+                    if manifest_count > 1:
+                        raise ValueError("Backup archive contains duplicate manifests.")
                     continue
                 if stat.S_ISLNK(member.external_attr >> 16):
                     raise ValueError(f"Symlinks are not supported in backups: {member.filename}")
                 output_path = _safe_archive_path(stage_dir, member.filename)
+                if output_path in restored_paths:
+                    raise ValueError(f"Backup archive contains a duplicate path: {member.filename}")
+                restored_paths.add(output_path)
                 if member.is_dir():
                     output_path.mkdir(parents=True, exist_ok=True)
                     continue
@@ -166,9 +175,12 @@ def restore_datacontrol(archive_path: Path, target_dir: Path) -> Path:
                 with archive.open(member, "r") as source, output_path.open("wb") as target_file:
                     shutil.copyfileobj(source, target_file)
                 restored_files += 1
+                restored_bytes += output_path.stat().st_size
 
             if manifest.get("file_count") != restored_files:
                 raise ValueError("Backup archive file count does not match its manifest.")
+            if "total_bytes" in manifest and manifest["total_bytes"] != restored_bytes:
+                raise ValueError("Backup archive byte count does not match its manifest.")
         stage_dir.rename(target)
     except Exception:
         try:

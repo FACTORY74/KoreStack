@@ -16,7 +16,7 @@ from KoreCommon.service_app import register_suite_shell_routes
 from KoreCommon.suite_paths import get_suite_urls_map
 
 from .config import SERVICE_KEY, SERVICE_LABEL
-from .runtime import NetworkBusy, fire_trigger, is_locked, run_network, run_node
+from .runtime import NetworkBusy, fire_trigger, is_locked, report_progress, run_network, run_node, run_progress
 from .templates import add_template, delete_template, list_templates
 from .store import NetworkConflict, count_networks, create_network, delete_network, duplicate_network, list_networks, load_network, load_run_state, save_network, save_run_state, validate_node
 
@@ -54,6 +54,11 @@ class NodeRunBody(BaseModel):
     inputs: dict = {}
     network_id: str | None = None
     outputs: dict = {}
+
+
+class ProgressBody(BaseModel):
+    token: str
+    message: str
 
 
 class TriggerBody(BaseModel):
@@ -270,6 +275,20 @@ def api_create_korecode_python_temp(body: KoreCodePythonImportBody) -> dict:
     if not path:
         raise HTTPException(status_code=502, detail="KoreCode did not return the temporary file path")
     return {"path": path, "korecode_url": get_suite_urls_map()["korecode"]}
+
+
+@app.get("/api/networks/{network_id}/progress")
+def api_network_progress(network_id: str) -> dict:
+    return run_progress(network_id)
+
+
+@app.post("/api/internal/progress")
+def api_internal_progress(body: ProgressBody) -> dict:
+    try:
+        report_progress(body.token, body.message)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"ok": True}
 
 
 @app.post("/api/internal/trigger")

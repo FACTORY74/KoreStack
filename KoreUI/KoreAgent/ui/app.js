@@ -29,7 +29,7 @@ const CSS_WRAP_ACTIVE  = "is-on";
 
 // All registered slash commands - used for command-name tab completion.
 const _ALL_COMMANDS = [
-    "/help", "/llmserver", "/llmserverconfig", "/ctx", "/rounds", "/timeout",
+    "/help", "/llmserver", "/llmserverconfig", "/systemone", "/ctx", "/rounds", "/timeout",
     "/stopmodel", "/stoprun",
     "/clearmemory", "/reskill", "/sandbox", "/tools",
     "/deletelogs",
@@ -42,10 +42,13 @@ const _ALL_COMMANDS = [
 const _CHAT_SUBS = ["new", "name", "list", "resume", "resumecopy", "park", "delete", "info"];
 
 // Sub-commands for /llmserverconfig.
-const _LLMSERVERCFG_SUBS = ["model", "ctx", "cpugpu"];
+const _LLMSERVERCFG_SUBS = ["model", "ctx", "cpugpu", "systemone"];
+const _SYSTEMONE_SUBS    = ["status", "model"];
 const _LLMSERVER_SUBS    = ["ollama", "lmstudio"];
 const _LLMSERVER_CONFIGS = ["forcecpu", "forcegpu", "autogpu"];
 const _SUGGEST_HINTS     = {
+    "/systemone": "System One decision model: status | model list | model <name>",
+    systemone: "Configure the System One decision model",
     cpugpu:    "Set Ollama CPU/GPU model placement",
     forcecpu:  "No GPU: run the model entirely on CPU",
     forcegpu:  "Request all model layers on the GPU",
@@ -988,19 +991,22 @@ function _parseSuggestContext(value) {
         return { pool: _WORKSPACE_SUBS, prefix: rest, base: "/workspace " };
     }
 
-    if (cmd === "/llmserverconfig") {
-        const subSpace = rest.indexOf(" ");
+    if (cmd === "/llmserverconfig" || cmd === "/systemone") {
+        const nested = cmd === "/llmserverconfig" && rest.startsWith("systemone ");
+        const systemOne = cmd === "/systemone" || nested;
+        const base = nested ? "/llmserverconfig systemone " : `${cmd} `;
+        const args = value.slice(base.length);
+        const subSpace = args.indexOf(" ");
         if (subSpace === -1) {
-            // Slot 1: completing the sub-command name.
-            return { pool: _LLMSERVERCFG_SUBS, prefix: rest, base: "/llmserverconfig " };
+            return { pool: systemOne ? _SYSTEMONE_SUBS : _LLMSERVERCFG_SUBS, prefix: args, base };
         }
-        const sub      = rest.slice(0, subSpace);
-        const arg1Base = value.slice(0, firstSpace + 1 + subSpace + 1);
+        const sub      = args.slice(0, subSpace);
+        const arg1Base = `${base}${sub} `;
         const arg1Text = value.slice(arg1Base.length);
         if (sub === "model" && !arg1Text.includes(" ")) {
             return { pool: ["list", ..._completions.models], prefix: arg1Text.trimEnd(), base: arg1Base };
         }
-        if (sub === "cpugpu" && !arg1Text.includes(" ")) {
+        if (!systemOne && sub === "cpugpu" && !arg1Text.includes(" ")) {
             return { pool: _LLMSERVER_CONFIGS, prefix: arg1Text.trimEnd(), base: arg1Base };
         }
         return null;

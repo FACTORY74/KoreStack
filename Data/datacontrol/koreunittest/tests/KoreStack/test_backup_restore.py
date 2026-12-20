@@ -21,6 +21,33 @@ from KoreStack.backup_restore import (
 
 
 class BackupRestoreTests(unittest.TestCase):
+    def test_restore_rejects_mismatched_byte_count(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "invalid.zip"
+            target = root / "restored"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("manifest.json", json.dumps({"scope": "datacontrol", "file_count": 1, "total_bytes": 10}))
+                archive.writestr("datacontrol/state.txt", "short")
+
+            with self.assertRaisesRegex(ValueError, "byte count"):
+                restore_datacontrol(archive_path, target)
+            self.assertFalse(target.exists())
+
+    def test_restore_rejects_duplicate_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "invalid.zip"
+            target = root / "restored"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr("manifest.json", json.dumps({"scope": "datacontrol", "file_count": 2}))
+                archive.writestr("datacontrol/state.txt", "first")
+                archive.writestr("datacontrol/./state.txt", "second")
+
+            with self.assertRaisesRegex(ValueError, "duplicate path"):
+                restore_datacontrol(archive_path, target)
+            self.assertFalse(target.exists())
+
     def test_backup_restores_datacontrol_and_excludes_sibling_datauser(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

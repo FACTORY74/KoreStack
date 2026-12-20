@@ -30,6 +30,7 @@ The working directory of a Python block is the `datauser` root, so file operatio
 | `llm(prompt, model="")`, `llm_result(...)`, `decide(question, state)`, `judge(...)` | Model calls |
 | `read_text`, `write_text`, `append_text`, `read_json`, `write_json`, `exists`, `list_files`, `delete_file`, `open` | Files, confined to `datauser` |
 | `NoValue`, `json`, `math`, `re` | Utilities |
+| `report_progress("Article 12/30")` | Show a short status message while a saved network block runs. Do not include private data. |
 
 ```python
 outputs['result'] = NoValue
@@ -52,8 +53,12 @@ Use **MediaWiki to HTML** for email networks. It shares the table parser with
 padding and shaded headers using inline email-compatible styles. Article headings,
 lists and compact references remain intact; cell text is escaped rather than
 inserting source HTML. Malformed table markers fail the block before email delivery.
-Existing networks store their own block code, so replace their converter code with
-this template to adopt the fix.
+The HTML converter renders equations as selectable text with inline styles.
+The JSON converter emits inline `math` nodes containing `latex`, `display` and
+plain `text`. Custom renderers can display `text` as a fallback. Both converters
+use the shared KoreCommon renderer. Unsupported notation remains escaped text.
+Known stock copies of the previous converters upgrade on execution. Custom
+blocks retain their saved code.
 
 ## Triggers and exits
 
@@ -65,6 +70,7 @@ Triggers are the flow control of a diagram; connections only share values. A tri
 - Shared data: a fired block reads its connections' latest outputs (or port defaults). Set `outputs[...]` before calling `trigger()`; they are published to the target immediately.
 - **Run network** schedules every block once. Trigger links establish execution order, and a target that is reached early through `next` or `trigger()` is not run again in the normal pass. Named exits still only fire immediately when their source block calls `trigger('name')`.
 - Manual play runs only that block and does not follow `next`; exits it fires from code still run.
+- In the editor, **Run network** shows the current block and progress, stopping on failure. **Step** runs the first unfinished block in dependency order, including `next` targets.
 - Timeouts: time spent inside `trigger()` calls does not count against the calling block's limit, and a fired flow respects the overall run deadline.
 - Edit/run mode: while a trigger-capable block or network runs, saving or deleting that network returns HTTP 409, and so does starting a second run of it. Trigger loops are rejected on save.
 - Older networks are converted on load: a block whose code calls `trigger(...)` keeps its triggers as named exits; otherwise its first trigger becomes `next` and the rest become exits.
@@ -72,7 +78,7 @@ Triggers are the flow control of a diagram; connections only share values. A tri
 
 ## Execution
 
-**Run network** executes every block once in dependency order, including blocks connected through exits. Each Python block runs in a fresh subprocess (60 second limit) and a network has a five-minute limit. This is bounded, trusted-local execution, not a security boundary.
+**Run network** schedules each block in dependency order. A loop can call a named exit repeatedly; the writer it triggers is not run again in the normal pass. Each Python block runs in a fresh subprocess with a 30-minute limit. The default server-side run limit is one hour. For long batches, set `run_timeout_seconds` in the network JSON (1–21600 seconds). The same limit applies to a manually started block and all its triggered children together. Caller timeouts are independent. This is bounded, trusted-local execution, not a security boundary.
 
 ## API
 
@@ -81,6 +87,7 @@ Triggers are the flow control of a diagram; connections only share values. A tri
 | `GET/POST /api/networks` | List and create |
 | `GET/PUT/DELETE /api/networks/{id}` | Read, save, delete |
 | `POST /api/networks/{id}/run` | Run a whole network |
+| `GET /api/networks/{id}/progress` | Current block, elapsed seconds and optional progress message, including nested trigger calls. The editor checks every two seconds, including after refresh. |
 | `POST /api/run-node` | Run one block with given inputs |
 
 ## UI

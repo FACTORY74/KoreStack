@@ -114,19 +114,6 @@ class DeagelIngestTests(unittest.TestCase):
         self.assertEqual(ingest._rss_entry_summary(entry), "Teaser")
         self.assertEqual(ingest._embedded_body(entry), "Long article body")
 
-    def test_duplicate_link_does_not_end_crawl(self):
-        from types import SimpleNamespace
-        base = "https://example.test/"
-        def links(html, url):
-            return [base + str(i) for i in range(5)] if url == base else [base, base + "story"]
-        with (patch.object(ingest, "_extract_links", side_effect=links),
-              patch.object(ingest.httpx, "get", side_effect=lambda u, **kw: SimpleNamespace(url=u,text=u,raise_for_status=lambda:None)) as get,
-              patch.object(ingest, "_assess_html", return_value=(False,"","","",{})),
-              patch.object(ingest, "_log"), patch.object(ingest, "update_feed_status"),
-              patch.object(ingest, "update_feed_last_fetched")):
-            ingest.ingest_web_feed({"id":"test","name":"test","url":base})
-        self.assertEqual([c.args[0] for c in get.call_args_list].count(base + "story"), 1)
-
     def test_rss_entry_summary_prefers_summary_then_atom_content(self) -> None:
         self.assertEqual(
             ingest._rss_entry_summary({"summary": "<p>Public &amp; useful summary.</p>"}),

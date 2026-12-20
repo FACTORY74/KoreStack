@@ -361,6 +361,39 @@ def _cleaner_body(old_text: str, previous: dict, text: str, metadata: dict) -> b
     ))
 
 
+def _ensure_domain_ready(domain: str) -> None:
+    with _domains_lock:
+        if domain not in _domains_ready:
+            init_db(domain)
+            _domains_ready.add(domain)
+
+
+def recent_web_articles(domain: str, urls: list[str]) -> dict[str, tuple[str, float]]:
+    """Reuse good extractions during frequent polls, leaving weak ones eligible for upgrades."""
+    if not urls:
+        return {}
+    _ensure_domain_ready(domain)
+    placeholders = ",".join("?" for _ in urls)
+    with db_connection(domain) as conn:
+        rows = conn.execute(f"""
+            SELECT url, published, metadata FROM entries
+            WHERE url IN ({placeholders}) AND deleted = 0
+              AND ingested_at >= datetime('now', '-6 hours')
+        """, urls).fetchall()
+    cached = {}
+    for row in rows:
+        try:
+            metadata = json.loads(row["metadata"] or "{}")
+        except ValueError:
+            continue
+        if not isinstance(metadata, dict) or not metadata.get("canonical_url"):
+            continue
+        quality  = metadata.get("quality", 0)
+        if isinstance(quality, (float, int)) and quality >= .7 and not metadata.get("quality_reasons"):
+            cached[row["url"]] = row["published"], quality
+    return cached
+
+
 def insert_entry(
     domain: str,
     feed_name: str,
@@ -373,10 +406,7 @@ def insert_entry(
     inserted_entry_id: int | None = None
     metadata = dict(metadata)
     metadata.update(article_quality(page_text, headline, published, metadata.get("extraction_method", "")))
-    with _domains_lock:
-        if domain not in _domains_ready:
-            init_db(domain)
-            _domains_ready.add(domain)
+    _ensure_domain_ready(domain)
     with db_connection(domain) as conn:
         cur = conn.execute(
             """

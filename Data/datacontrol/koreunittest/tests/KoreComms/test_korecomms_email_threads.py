@@ -41,6 +41,19 @@ def _close_pool() -> None:
 
 
 class KoreCommsEmailThreadTests(unittest.TestCase):
+    def test_gmail_sends_html_and_plain_math_alternatives(self):
+        from email import policy
+        from KoreCommon.math_text import math_html
+        adapter = GmailInterface(8, "Gmail", {})
+        service = MagicMock()
+        send    = service.users.return_value.messages.return_value.send
+        with patch.object(adapter, "_build_service", return_value=service):
+            adapter.send_new("test@example.test", "Formula", "<p>" + math_html(r"\(r^3\)") + "</p>")
+        raw = base64.urlsafe_b64decode(send.call_args.kwargs["body"]["raw"])
+        mail = email.message_from_bytes(raw, policy=policy.default)
+        self.assertIn("r^3", mail.get_body(preferencelist=("plain",)).get_content())
+        self.assertIn("r<sup>3</sup>", mail.get_body(preferencelist=("html",)).get_content())
+
     def test_legacy_conversation_gets_name_before_index(self):
         import sqlite3
         db = sqlite3.connect(":memory:")

@@ -212,6 +212,10 @@ def validate_network(network: object) -> dict:
         raise ValueError("Network id must contain letters, numbers, _ or -")
     result["title"] = str(result.get("title") or "Untitled network").strip() or "Untitled network"
     result["protected"] = result.get("protected") is True
+    if "run_timeout_seconds" in result:
+        timeout = result["run_timeout_seconds"]
+        if type(timeout) is not int or not 1 <= timeout <= 21600:
+            raise ValueError("run_timeout_seconds must be an integer between 1 and 21600")
 
     nodes = result.get("nodes")
     if not isinstance(nodes, list):

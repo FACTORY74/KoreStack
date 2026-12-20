@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -241,6 +242,9 @@ if "<<<TABLE>>>" in src or "<<<ENDTABLE>>>" in src:
 _MEDIAWIKI_TO_JSON = r'''src = str(inputs.get("content") or "")
 
 def inline(source):
+    return math_json(source, wiki_text)
+
+def wiki_text(source):
     nodes = []
     buffer = []
 
@@ -345,6 +349,9 @@ outputs["chars"] = len(src)
 _MEDIAWIKI_TO_HTML = r'''src = str(inputs.get("content") or "")
 
 def inline(source):
+    return math_html(source, wiki_text)
+
+def wiki_text(source):
     text = (source.replace("&", "&amp;").replace("<", "&lt;")
                   .replace(">", "&gt;").replace('"', "&quot;"))
 
@@ -507,10 +514,31 @@ def _write(templates: list[dict]) -> None:
     TEMPLATES_FILE.write_text(json.dumps({"templates": templates}, indent=2) + "\n", encoding="utf-8")
 
 
+def current_wiki_code(code: str) -> str:
+    """Upgrade only exact stock copies, including blocks saved inside networks."""
+    if "def inline(source):" not in code:
+        return code
+    digest = hashlib.sha256(code.replace("\r\n", "\n").encode()).hexdigest()
+    if digest == "eb807dd846a506b6fade7690bd06b114c8ce9e9765114fcbe68aef3320699ed1":
+        return _MEDIAWIKI_TO_HTML
+    if digest in {
+        "ba17e9192f73e70b8cf0504ace4bb73dd26a9da81da60aaff73243df5341eb4f",
+        "6d6d8780cb20cef274838ca86c7f2dd009812ae28675d9c381f6c1bfe30cdc89",
+        "533dd6c945da25bd8b5183bdbc92dc5b453474a0ea408883f0c800f33dc38d1f",
+    }:
+        return _MEDIAWIKI_TO_JSON
+    return code
+
+
 def list_templates() -> list[dict]:
     if not TEMPLATES_FILE.exists():
         _write(DEFAULT_TEMPLATES)
-    return _read()
+    templates = _read()
+    for item in templates:
+        node = item["node"]
+        if node.get("code"):
+            node["code"] = current_wiki_code(node["code"])
+    return templates
 
 
 def add_template(node: object, name: str = "", description: str = "") -> dict:

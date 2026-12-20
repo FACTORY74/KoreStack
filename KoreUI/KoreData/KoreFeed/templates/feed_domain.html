@@ -14,7 +14,7 @@
         <span id="feed-count" class="badge badge-dim" style="margin-left:0.5rem;">{{ feeds|length }}</span>
       </div>
       <div class="panel-body kcui-panel-body" style="padding:0;">
-        {% if feed_delete_options %}
+        {% if feeds %}
         <table>
           <thead>
             <tr>
@@ -30,7 +30,7 @@
           <tbody id="feeds-tbody">
             {% for f in feeds %}
             <tr data-feed-id="{{ f.id }}"
-                data-quality="{% if f.diagnostics %}{{ f.diagnostics.average_quality }} / 1 — {{ f.diagnostics.assessed }} assessed, {{ f.diagnostics.empty }} without article, {{ f.diagnostics.summaries }} summaries, {{ f.diagnostics.duplicates }} duplicates{% endif %}"
+                data-quality="{{ f.quality_summary }}"
                 style="cursor:pointer;" onclick="editFeed(this,'{{ f.name | replace("'","\\'") }}','{{ f.url }}','{{ f.get("type","rss") }}',{{ f.update_rate }})">
               <td>
                 {{ f.name }}
@@ -38,8 +38,9 @@
               </td>
               <td class="meta">{{ f.update_rate }}m</td>
               <td class="meta" data-col="content" style="font-size:11px;">
-                {% set cs = f.get('content_status', 'good') %}
-                {% if cs == 'poor' %}<span style="color:var(--amber);">Poor Content</span>
+                {% set cs = f.get('content_status') %}
+                {% if not cs %}<span class="meta">Pending</span>
+                {% elif cs == 'poor' %}<span style="color:var(--amber);">Poor Content</span>
                 {% elif cs == 'summary' %}<span style="color:var(--amber);">RSS Summary</span>
                 {% elif cs == 'none' %}<span style="color:var(--red);">No Content Found</span>
                 {% else %}<span>Good Feed</span>
@@ -161,7 +162,7 @@
             <label for="add-feed_type">Type</label>
             <select id="add-feed_type" name="feed_type" onchange="syncTypeLabel('add')">
               <option value="rss">RSS Feed</option>
-              <option value="web">Web Page</option>
+              <option value="web">Website (news articles)</option>
             </select>
           </div>
           <div>
@@ -190,7 +191,7 @@
             <label for="edit-feed_type">Type</label>
             <select id="edit-feed_type" name="feed_type" onchange="syncTypeLabel('edit')">
               <option value="rss">RSS Feed</option>
-              <option value="web">Web Page</option>
+              <option value="web">Website (news articles)</option>
             </select>
           </div>
           <div>
@@ -222,7 +223,7 @@
       </div>
     </div>
 
-    {% if feeds %}
+    {% if feed_delete_options %}
     <div class="panel kcui-panel">
       <div class="panel-header kcui-panel-header">
         MANAGE ENTRIES
@@ -312,9 +313,9 @@
 <script>
 function syncTypeLabel(prefix) {
   const isWeb = document.getElementById(prefix + '-feed_type').value === 'web';
-  document.getElementById(prefix + '-url_label').textContent = isWeb ? 'Starting URL' : 'RSS URL';
+  document.getElementById(prefix + '-url_label').textContent = isWeb ? 'Homepage or news section URL' : 'RSS URL';
   const urlInput = document.getElementById(prefix + '-url');
-  if (urlInput) urlInput.placeholder = isWeb ? 'https://example.com/news/' : 'https://.../feed';
+  if (urlInput) urlInput.placeholder = isWeb ? 'https://www.defensenews.com/' : 'https://.../feed';
 }
 
 function showFeedQuality(row) {

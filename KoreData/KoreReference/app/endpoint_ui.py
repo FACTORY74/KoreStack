@@ -116,6 +116,11 @@ def _resolve_wikilinks_in_html(html: str, dead_links: set | None = None) -> str:
 
 
 def _process_inline(text: str, dead_links: set | None = None) -> str:
+    from KoreCommon.math_text import math_html
+    return math_html(text, lambda part: _process_links(part, dead_links))
+
+
+def _process_links(text: str, dead_links: set | None = None) -> str:
     parts: list[str] = []
     last_end         = 0
     for match in _WIKILINK_RE.finditer(text):

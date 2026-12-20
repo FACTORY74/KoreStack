@@ -154,8 +154,14 @@ const isProtected = () => state.network?.protected === true;
 
 // Protected networks stay runnable but refuse every edit and deletion.
 function applyProtection() {
-  const on = isProtected();
+  const localRun = Boolean(state.running || state.activeNodeId);
+  const busy = localRun || Boolean(state.liveNodeId);
+  const on = isProtected() || busy;
   document.querySelectorAll('#node-form input, #node-form textarea, #node-form select, #node-form button, #add-node, #new-node-kind, #delete-node, #delete-network').forEach((el) => { el.disabled = on; });
+  document.querySelectorAll('#run-network, #step-network, #play-selected, .kan-node-play, #new-network, #duplicate-network').forEach((el) => { el.disabled = busy; });
+  $('#network-list').inert = localRun;
+  document.querySelectorAll('.kan-lock').forEach((el) => { el.disabled = busy; });
+  if (!localRun) $('#run-network').textContent = state.liveNodeId ? 'Running' : 'Run network';
   $('#network-title').readOnly = on;
   document.querySelectorAll('.kan-network-name').forEach((el) => { el.readOnly = on; });
   graphStage.classList.toggle('kan-protected', on);
@@ -195,12 +201,17 @@ async function loadNetwork(networkId) {
   state.selectedNodeId = null;
   state.pendingOutput  = null;
   state.run            = null;
+  state.liveNodeId     = null;
   resetStatus();
   state.edits          = {};
   try {
-    const saved = await request(`/api/networks/${encodeURIComponent(networkId)}/state`);
+    const [saved, progress] = await Promise.all(['state', 'progress'].map((part) =>
+      request(`/api/networks/${encodeURIComponent(networkId)}/${part}`)));
+    if (state.network !== network) return;
     state.run   = saved.run;
     state.edits = saved.edits || {};
+    if (progress.running) showProgress(progress);
+    else showSavedStatus();
   } catch (error) { setStatus(error.message, 'error'); }
   $('#network-title').value = network.title;
   recentre({ revealContent: true });
@@ -584,7 +595,7 @@ function triggerRow(node) { return `<div class="kan-trigger-block"><div class="k
 function renderNode(node) {
   const result = state.run?.nodes?.[node.id];
   const element = document.createElement('article');
-  element.className = `kan-node ${node.id === state.selectedNodeId ? 'selected' : ''} ${result?.status || ''} ${node.id === state.activeNodeId ? 'active' : ''} kan-node--${node.kind || 'python'}`;
+  element.className = `kan-node ${node.id === state.selectedNodeId ? 'selected' : ''} ${result?.status || ''} ${node.id === (state.liveNodeId || state.activeNodeId) ? 'active' : ''} kan-node--${node.kind || 'python'}`;
   const seq = triggeredBlocks().has(node.id)
     ? svgIconMask('bolt-svgrepo-com', { size: 13 })
     : escapeHtml(node.order ?? executionOrder().indexOf(node.id) + 1);
@@ -970,31 +981,31 @@ function resolveInputs(node) {
   return values;
 }
 
-async function playNode(nodeId) {
+async function playNode(nodeId, progress = '') {
   const node = state.network?.nodes.find((item) => item.id === nodeId);
   if (!node) return false;
   try {
-    setStatus(`Running ${node.label}…`, 'running');
+    setStatus(`Running ${progress}${node.label}…`, 'running');
     state.activeNodeId = node.id; render({ inspector: false });
     const { result } = await request('/api/run-node', { method: 'POST', body: JSON.stringify({ node, inputs: resolveInputs(node), network_id: state.network.id, outputs: Object.fromEntries(state.network.nodes.map((item) => [item.id, outputValues(item.id)])) }) });
     state.run ||= { nodes: {} };
     const { triggered, ...record } = result;
     state.run.nodes[node.id] = record;
     Object.entries(triggered || {}).forEach(([id, item]) => { state.run.nodes[id] = item; });
-    state.activeNodeId = null;
+    state.activeNodeId = state.liveNodeId = null;
     if (state.edits[node.id]) state.edits[node.id].outputs = {};
     persistState();
     render();
     setStatus(result.status === 'completed' ? `${node.label} completed in ${result.elapsed_seconds}s` : `${node.label} failed: ${result.error}`, result.status === 'completed' ? 'ok' : 'error');
     return result.status === 'completed';
-  } catch (error) { state.activeNodeId = null; render({ inspector: false }); setStatus(error.message, 'error'); return false; }
+  } catch (error) { state.activeNodeId = state.liveNodeId = null; render({ inspector: false }); setStatus(error.message, 'error'); return false; }
 }
 
-function naturalOrder() { const owned = triggeredBlocks(); return executionOrder().filter((id) => !owned.has(id)); }
 function triggeredBlocks() { return new Set((state.network.triggers || []).map((item) => item.target_node).filter(Boolean)); }
-function executionLinks() { return state.network.edges.map((edge) => [edge.source_node, edge.target_node]); }
 function executionOrder() {
-  const links = executionLinks();
+  const links = [...state.network.edges, ...(state.network.triggers || [])]
+    .filter((link) => link.target_node)
+    .map((link) => [link.source_node, link.target_node]);
   const incoming = new Map(state.network.nodes.map((node) => [node.id, 0]));
   links.forEach(([, target]) => incoming.set(target, (incoming.get(target) || 0) + 1));
   const rank = new Map(state.network.nodes.map((node, index) => [node.id, [Number.isFinite(node.order) ? node.order : Infinity, index]]));
@@ -1012,11 +1023,12 @@ function executionOrder() {
 
 async function stepNetwork() {
   if (!state.network) return;
-  if (executionOrder().length < state.network.nodes.length) { setStatus('This network contains a connection loop; remove it before running.', 'error'); return; }
-  const next = naturalOrder().find((nodeId) => state.run?.nodes?.[nodeId]?.status !== 'completed');
+  const order = executionOrder();
+  if (order.length < state.network.nodes.length) { setStatus('This network contains a connection loop; remove it before running.', 'error'); return; }
+  const next = order.find((nodeId) => state.run?.nodes?.[nodeId]?.status !== 'completed');
   if (!next) { setStatus('All blocks have run. Use a block’s play button to re-run it.', 'ok'); return; }
   state.selectedNodeId = next;
-  await playNode(next);
+  await playNode(next, `${order.indexOf(next) + 1}/${order.length}: `);
 }
 
 function dataCard(kind, port, value, note, edited) {
@@ -1091,6 +1103,56 @@ $('#step-network').addEventListener('click', stepNetwork);
 // The status line describes the open network, so it returns to a baseline whenever the network changes.
 function resetStatus() { if (isProtected()) setStatus('Protected: runs only, no edits.', 'ok'); else setStatus('Ready'); }
 function setStatus(text, kind = '') { const status = $('#run-status'); status.textContent = text; status.className = `kan-run-status ${kind}`; }
+
+function showSavedStatus() {
+  const records = state.run?.nodes || {};
+  const failed = state.network.nodes.find((node) => records[node.id]?.status === 'failed');
+  const count = state.network.nodes.filter((node) => records[node.id]?.status === 'completed').length;
+  if (failed) setStatus(`${failed.label} failed: ${records[failed.id].error}`, 'error');
+  else if (state.run?.ok || (count && count === state.network.nodes.length)) setStatus('Last run completed', 'ok');
+  else if (count) setStatus(`Last run: ${count}/${state.network.nodes.length} blocks completed`);
+  else resetStatus();
+}
+
+function showProgress(progress) {
+  state.liveNodeId = progress.node_id;
+  const order = executionOrder();
+  const step = order.indexOf(progress.node_id) + 1;
+  const seconds = progress.elapsed_seconds;
+  const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const detail = progress.message ? ` · ${progress.message}` : '';
+  setStatus(`Running ${step}/${order.length}: ${progress.label}${detail} · ${elapsed} elapsed`, 'running');
+}
+
+async function pollProgress() {
+  const network = state.network;
+  const active = state.activeNodeId;
+  try {
+    if (!network) return;
+    const base = `/api/networks/${encodeURIComponent(network.id)}`;
+    const progress = await request(`${base}/progress`);
+    if (network !== state.network || active !== state.activeNodeId) return;
+    if (progress.running) {
+      const changed = state.liveNodeId !== progress.node_id;
+      showProgress(progress);
+      if (changed) render({ inspector: false });
+    } else if (state.liveNodeId && !active && !state.running) {
+      const saved = await request(`${base}/state`);
+      if (network !== state.network) return;
+      state.liveNodeId = null;
+      state.run = saved.run;
+      state.edits = saved.edits || {};
+      render();
+      if (Object.keys(state.run?.nodes || {}).length) showSavedStatus();
+      else setStatus('Run stopped without a saved result.', 'error');
+    }
+  } catch (error) {
+    if (network && network === state.network) setStatus(`Progress unavailable: ${error.message}`, 'error');
+  } finally {
+    setTimeout(pollProgress, 2000);
+  }
+}
+setTimeout(pollProgress, 2000);
 
 $('#node-form').addEventListener('submit', (event) => event.preventDefault());
 $('#node-form').addEventListener('change', applyNode);
@@ -1202,25 +1264,34 @@ $('#new-network').addEventListener('click', async () => { try { const { network 
 $('#duplicate-network').addEventListener('click', async () => { if (!state.network) return; try { const { network } = await request(`/api/networks/${encodeURIComponent(state.network.id)}/duplicate`, { method: 'POST' }); await loadList(); await loadNetwork(network.id); setStatus(`Duplicated as ${network.title}.`, 'ok'); } catch (error) { setStatus(error.message, 'error'); } });
 $('#delete-network').addEventListener('click', async () => { if (!state.network || !await kcuiConfirm('Delete network', `Delete ${state.network.title}?`, { confirmLabel: 'Delete' })) return; try { await request(`/api/networks/${encodeURIComponent(state.network.id)}`, { method: 'DELETE' }); state.network = null; const networks = await loadList(); if (networks[0]) await loadNetwork(networks[0].id); } catch (error) { setStatus(error.message, 'error'); } });
 $('#run-network').addEventListener('click', async () => {
-  if (!state.network || state.running) return;
-  if (executionOrder().length < state.network.nodes.length) { setStatus('This network contains a connection loop; remove it before running.', 'error'); return; }
+  if (!state.network || state.running || state.activeNodeId) return;
+  const order = executionOrder();
+  if (!order.length && !state.network.nodes.length) { setStatus('Add a block before running the network.', 'error'); return; }
+  if (order.length < state.network.nodes.length) { setStatus('This network contains a connection loop; remove it before running.', 'error'); return; }
   const started = performance.now();
   state.run = { nodes: {} };
   state.edits = {};
   persistState();
   state.running = true;
-  render();
-  let ok = true;
-  for (const nodeId of naturalOrder()) {
-    state.selectedNodeId = nodeId;
-    ok = await playNode(nodeId);
-    if (!ok) break;
-    await new Promise((resolve) => setTimeout(resolve, 400));
+  const button = $('#run-network');
+  try {
+    for (const [index, nodeId] of order.entries()) {
+      // A named exit may already have executed this block and its next chain.
+      const record = state.run.nodes[nodeId];
+      if (record?.status === 'completed') continue;
+      if (record) { setStatus(`Network stopped: ${record.error || record.status}`, 'error'); return; }
+      const progress = `${index + 1}/${order.length}`;
+      button.textContent = `Running ${progress}`;
+      state.selectedNodeId = nodeId;
+      if (!await playNode(nodeId, `${progress}: `)) return;
+    }
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    setStatus(`Network completed: ${order.length}/${order.length} blocks in ${seconds}s`, 'ok');
+  } finally {
+    state.running = false;
+    button.textContent = 'Run network';
+    render();
   }
-  state.running = false;
-  render();
-  const seconds = ((performance.now() - started) / 1000).toFixed(1);
-  setStatus(ok ? `Network completed in ${seconds}s` : `Stopped after ${seconds}s; inspect the failed block`, ok ? 'ok' : 'error');
 });
 
 loadList().then((networks) => {

@@ -12,6 +12,17 @@ and relationships between articles are first-class data.
 - Preserves inter-article relationships as part of the model, not just search text
 - Fits encyclopedia or reference-style corpora better than feed or book storage
 
+## Mathematical expressions
+
+Imports keep one TeX source per formula, using `\(...\)` inline and `\[...\]` for
+display equations. The importer checks MediaWiki source data, TeX annotations
+and alternate text before reconstructing common operators from bare MathML.
+It keeps numeric superscripts and subscripts and removes citation markers.
+
+To recover equations omitted by an earlier import, crawl the original page
+again with **Skip already-imported** cleared. Set depth to zero and the limit
+to one for a single article.
+
 ## How it fits the suite
 
 KoreReference is the KoreData home for linked reference material where navigation and relationship structure matter alongside full-text retrieval.

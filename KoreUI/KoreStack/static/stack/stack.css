@@ -13,6 +13,7 @@
   --stack-action-stop: var(--kcui-action-stop);
   --stack-action-restart: var(--kcui-action-restart);
   --service-koreagent: var(--kcui-service-koreagent);
+  --service-koreagentnetwork: var(--kcui-service-koreagentnetwork);
   --service-korechat: var(--kcui-service-korechat);
   --service-koredatagateway: var(--kcui-service-koredatagateway);
   --service-koredocs: var(--kcui-service-koredocs);
@@ -367,6 +368,7 @@ code {
 }
 
 .service-koreagent { --service-accent: var(--service-koreagent); }
+.service-koreagentnetwork { --service-accent: var(--service-koreagentnetwork); }
 .service-korechat { --service-accent: var(--service-korechat); }
 .service-koredatagateway { --service-accent: var(--service-koredatagateway); }
 .service-koredocs { --service-accent: var(--service-koredocs); }

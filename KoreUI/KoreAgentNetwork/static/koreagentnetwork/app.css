@@ -4,7 +4,7 @@
   --kan-panel-soft: #171d2a;
   --kan-text: #dde4f2;
   --kan-dim: #93a0b8;
-  --kan-blue: #70abff;
+  --kan-accent: var(--kcui-service-koreagentnetwork);
   --kan-green: #56d89a;
   --kan-red: #f27a85;
   --kan-line: 2.3px;
@@ -48,7 +48,7 @@ button, input, textarea { font: inherit; }
 .kan-data-status.failed, .kan-data-status.blocked, .kan-data-status.skipped { color: var(--kan-red); }.kan-data-status.completed { color: var(--kan-green); }
 .kan-data-list { display: flex; flex-direction: column; gap: 10px; }
 .kan-data-item { border: 1px solid var(--kan-border); border-radius: 5px; padding: 8px; }
-.kan-data-name { color: var(--kan-blue); font-size: 12px; font-weight: 700; }
+.kan-data-name { color: var(--kan-accent); font-size: 12px; font-weight: 700; }
 .kan-data-name small { color: var(--kan-dim); font-weight: 400; margin-left: 6px; }
 .kan-data-item label { color: var(--kan-dim); display: block; font-size: 11px; margin-top: 6px; }
 .kan-data-item textarea, .kan-data-item pre { background: #0e1420; border: 1px solid var(--kan-border); border-radius: 4px; color: var(--kan-text); display: block; font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; line-height: 1.4; margin: 3px 0 0; max-height: 220px; overflow: auto; padding: 6px; resize: vertical; white-space: pre-wrap; width: 100%; }
@@ -63,7 +63,7 @@ button, input, textarea { font: inherit; }
 .kan-network-meta { align-items: center; display: flex; justify-content: space-between; margin-top: 3px; }
 .kan-lock { background: transparent; border: 0; color: var(--kan-dim); cursor: pointer; display: inline-flex; opacity: .45; padding: 2px; }
 .kan-lock:hover { opacity: 1; }
-.kan-lock.on { color: var(--kan-accent, #f5b942); opacity: 1; }
+.kan-lock.on { color: var(--kan-accent); opacity: 1; }
 .kan-protected .kan-node-head { cursor: default; }
 .kan-sidebar-actions { border-top: 1px solid var(--kan-border); display: flex; gap: 8px; padding: 12px; }
 .kan-sidebar-actions button { flex: 1; }
@@ -85,15 +85,15 @@ button, input, textarea { font: inherit; }
 .kan-edges { overflow: visible; }.kan-edges path { fill: none; stroke: #6685b8; stroke-width: var(--kan-line); }.kan-edges path:not(.kan-edge-gap) { pointer-events: stroke; }.kan-edges path:not(.kan-edge-gap):hover { stroke-width: calc(var(--kan-line) + 1px); }
 .kan-nodes { pointer-events: none; }
 .kan-node { --kan-outline: #7b8598; background: #141c2a; border: var(--kan-line) solid var(--kan-outline); border-radius: 7px; box-shadow: 0 6px 18px #0005; min-height: 126px; pointer-events: auto; position: absolute; width: 220px; }
-.kan-node.selected { --kan-outline: var(--kan-blue); box-shadow: 0 0 0 2px #70abff33, 0 6px 18px #0005; }.kan-node.failed, .kan-node.blocked, .kan-node.skipped { --kan-outline: #a54d58; }
+.kan-node.selected { --kan-outline: var(--kan-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--kan-accent) 20%, transparent), 0 6px 18px #0005; }.kan-node.failed, .kan-node.blocked, .kan-node.skipped { --kan-outline: #a54d58; }
 .kan-node-head { align-items: center; background: #1c2739; border-bottom: var(--kan-line) solid var(--kan-outline); border-radius: 6px 6px 0 0; cursor: grab; display: flex; font-size: 13px; font-weight: 650; min-height: 36px; padding: 7px 10px; user-select: none; }.kan-node-head:active { cursor: grabbing; }
 .kan-node-id { color: var(--kan-dim); font-size: 10px; font-weight: 500; margin-left: auto; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kan-port-lines { display: grid; grid-template-columns: 1fr 1fr; min-height: 78px; padding: 7px 0; }.kan-port-column { display: flex; flex-direction: column; gap: 4px; }.kan-port-column:last-child { align-items: flex-end; }.kan-port { align-items: center; background: transparent; border: 0; color: var(--kan-dim); cursor: pointer; display: flex; font-size: 11px; gap: 5px; max-width: 106px; padding: 2px 8px; }.kan-port:hover, .kan-port.pending { color: var(--kan-text); }.kan-port-dot { background: #6c7890; border: var(--kan-line) solid #a5b3cc; border-radius: 50%; height: 11px; width: 11px; }.kan-port--output .kan-port-dot { background: #356fae; border-color: #70abff; }.kan-port.pending .kan-port-dot { background: #f3c96e; border-color: #ffe59d; box-shadow: 0 0 10px #f3c96e; }
+.kan-port-lines { display: grid; grid-template-columns: 1fr 1fr; min-height: 78px; padding: 7px 0; }.kan-port-column { display: flex; flex-direction: column; gap: 4px; }.kan-port-column:last-child { align-items: flex-end; }.kan-port { align-items: center; background: transparent; border: 0; color: var(--kan-dim); cursor: pointer; display: flex; font-size: 11px; gap: 5px; max-width: 106px; padding: 2px 8px; }.kan-port:hover, .kan-port.pending { color: var(--kan-text); }.kan-port-dot { background: #6c7890; border: var(--kan-line) solid #a5b3cc; border-radius: 50%; height: 11px; width: 11px; }.kan-port--output .kan-port-dot { background: color-mix(in srgb, var(--kan-accent) 55%, var(--kan-panel)); border-color: var(--kan-accent); }.kan-port.pending .kan-port-dot { background: #f3c96e; border-color: #ffe59d; box-shadow: 0 0 10px #f3c96e; }
 .kan-canvas-hint { color: #7e8ba3; font-size: 14px; left: 50%; pointer-events: none; position: absolute; text-align: center; top: 48%; transform: translate(-50%, -50%); width: min(340px, 80%); }.kan-canvas-hint[hidden] { display: none; }
 
-.kan-empty-inspector { color: var(--kan-dim); font-size: 13px; line-height: 1.5; padding: 14px; }.kan-inspector form { padding: 13px; }.kan-inspector label { color: var(--kan-dim); display: block; font-size: 12px; margin-bottom: 12px; }.kan-inspector input, .kan-inspector textarea, .kan-inspector select { background: #0e1420; border: 1px solid var(--kan-border); border-radius: 4px; color: var(--kan-text); display: block; margin-top: 5px; padding: 7px; resize: vertical; width: 100%; }.kan-inspector textarea { font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; line-height: 1.45; }.kan-ports-head { align-items: center; display: flex; font-size: 12px; font-weight: 700; justify-content: space-between; margin: 12px 0 6px; }.kan-ports-head button { background: transparent; border: 0; color: var(--kan-blue); cursor: pointer; font-size: 12px; }.kan-port-editor { display: flex; flex-direction: column; gap: 5px; }.kan-port-row { display: grid; gap: 5px; grid-template-columns: 1fr 28px; }.kan-port-row input { margin: 0; }.kan-port-row button { background: #38202a; border: 1px solid #75414c; border-radius: 4px; color: #f5b3bc; cursor: pointer; }.kan-code-help { color: var(--kan-dim); font-size: 11px; line-height: 1.4; }.kan-result-panel { border-top: 1px solid var(--kan-border); margin-top: 5px; padding: 9px 13px; }.kan-result-panel pre { color: #b8c5da; font-size: 11px; line-height: 1.4; margin: 0; overflow: auto; white-space: pre-wrap; }
-.kan-code-label { align-items: baseline; display: flex; gap: 8px; justify-content: flex-start; }.kan-code-label a { color: var(--kan-blue); font-size: 11px; font-weight: 600; text-decoration: none; }.kan-code-label a:hover, .kan-code-label a:focus-visible { text-decoration: underline; }.kan-code-label a[aria-disabled="true"] { cursor: progress; opacity: 0.65; pointer-events: none; }
-code { color: #a5c8ff; }
+.kan-empty-inspector { color: var(--kan-dim); font-size: 13px; line-height: 1.5; padding: 14px; }.kan-inspector form { padding: 13px; }.kan-inspector label { color: var(--kan-dim); display: block; font-size: 12px; margin-bottom: 12px; }.kan-inspector input, .kan-inspector textarea, .kan-inspector select { background: #0e1420; border: 1px solid var(--kan-border); border-radius: 4px; color: var(--kan-text); display: block; margin-top: 5px; padding: 7px; resize: vertical; width: 100%; }.kan-inspector textarea { font-family: Consolas, "Cascadia Code", monospace; font-size: 12px; line-height: 1.45; }.kan-ports-head { align-items: center; display: flex; font-size: 12px; font-weight: 700; justify-content: space-between; margin: 12px 0 6px; }.kan-ports-head button { background: transparent; border: 0; color: var(--kan-accent); cursor: pointer; font-size: 12px; }.kan-port-editor { display: flex; flex-direction: column; gap: 5px; }.kan-port-row { display: grid; gap: 5px; grid-template-columns: 1fr 28px; }.kan-port-row input { margin: 0; }.kan-port-row button { background: #38202a; border: 1px solid #75414c; border-radius: 4px; color: #f5b3bc; cursor: pointer; }.kan-code-help { color: var(--kan-dim); font-size: 11px; line-height: 1.4; }.kan-result-panel { border-top: 1px solid var(--kan-border); margin-top: 5px; padding: 9px 13px; }.kan-result-panel pre { color: #b8c5da; font-size: 11px; line-height: 1.4; margin: 0; overflow: auto; white-space: pre-wrap; }
+.kan-code-label { align-items: baseline; display: flex; gap: 8px; justify-content: flex-start; }.kan-code-label a { color: var(--kan-accent); font-size: 11px; font-weight: 600; text-decoration: none; }.kan-code-label a:hover, .kan-code-label a:focus-visible { text-decoration: underline; }.kan-code-label a[aria-disabled="true"] { cursor: progress; opacity: 0.65; pointer-events: none; }
+code { color: var(--accent-2); }
 @media (max-width: 980px) {
   .kan-layout {
   margin: 0;
@@ -129,20 +129,20 @@ code { color: #a5c8ff; }
 .kan-node--judge .kan-node-head { background: #5c4a1f; }
 .kan-node-play { color: var(--kan-green); flex: 0 0 auto; font-size: 11px; height: 22px; line-height: 18px; margin-right: 8px; width: 22px; }
 .kan-data-actions { display: flex; gap: 8px; margin-top: 4px; }
-.kan-data-actions button { background: transparent; border: 0; color: var(--kan-blue); cursor: pointer; font-size: 11px; padding: 0; }
+.kan-data-actions button { background: transparent; border: 0; color: var(--kan-accent); cursor: pointer; font-size: 11px; padding: 0; }
 .kan-node.active { --kan-outline: #f2c66f; box-shadow: 0 0 0 2px #f2c66f55, 0 6px 18px #0005; }
 .kan-edges path.kan-edge-live { stroke-width: var(--kan-line); }
 .kan-io { border-top: var(--kan-line) solid var(--kan-outline); display: flex; flex-direction: column; font-size: 11px; gap: 2px; padding: 6px 10px 8px; }
 .kan-io-row { display: flex; gap: 6px; overflow: hidden; white-space: nowrap; }
 .kan-io-row b { color: var(--kan-dim); flex: 0 0 auto; font-weight: 600; }
-.kan-io-row--out b { color: #70abff; }
+.kan-io-row--out b { color: var(--kan-accent); }
 .kan-io-row span { color: var(--kan-text); font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; }
 .kan-io-error { color: var(--kan-red); }
 .kan-network-name { background: #0e1420; border: 1px solid var(--kan-border); border-radius: 4px; color: var(--kan-text); font-size: 13px; font-weight: 700; padding: 3px 6px; width: 100%; }
 .kan-left > [hidden] { display: none; }
 .kan-tabs { border-bottom: 1px solid var(--kan-border); display: flex; flex: 0 0 auto; }
 .kan-tab { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--kan-dim); cursor: pointer; flex: 1; font-size: 12px; font-weight: 700; letter-spacing: .08em; padding: 11px 0; text-transform: uppercase; }
-.kan-tab.active { border-bottom-color: var(--kan-blue); color: var(--kan-text); }
+.kan-tab.active { border-bottom-color: var(--kan-accent); color: var(--kan-text); }
 .kan-left .kan-library { border-bottom: 0; flex: 1; max-height: none; min-height: 0; }
 .kan-node { min-height: 0; }
 .kan-node-head { box-sizing: border-box; height: 30px; min-height: 0; padding: 0 8px; }
@@ -177,7 +177,7 @@ code { color: #a5c8ff; }
 .kcui-shell-bg button.kcui-icon-button.kan-node-play { --kcui-icon-button-color: var(--kan-green); --kcui-icon-button-current-size: 20px; --kcui-icon-button-current-glyph-size: 11px; border-color: transparent; margin-right: 6px; }
 .kcui-shell-bg button.kcui-icon-button.kan-port-remove { --kcui-icon-button-color: #f5b3bc; --kcui-icon-button-current-glyph-size: 14px; background: #38202a; border-color: #75414c; height: 100%; min-height: 0; width: 28px; }
 .kan-splitter { background: var(--kan-border); min-height: 0; }
-.kan-splitter:hover, .kan-splitter.is-dragging { background: var(--kan-blue); }
+.kan-splitter:hover, .kan-splitter.is-dragging { background: var(--kan-accent); }
 .kan-inspector form { padding: 8px 10px; }
 .kan-inspector label { margin-bottom: 6px; }
 .kan-inspector input, .kan-inspector textarea, .kan-inspector select { padding: 4px 6px; margin-top: 3px; }

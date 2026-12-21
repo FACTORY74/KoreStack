@@ -105,7 +105,13 @@ def _preserve_math(soup: BeautifulSoup) -> None:
         if not source:
             math = tag if tag.name == "math" else tag.find("math")
             source = mathml_source(str(math)) if math else ""
-        block = tag.find_parent("dd") or tag.get("display") == "block" or tag.select_one('math[display="block"]')
+        definition = tag.find_parent("dd")
+        if definition and not definition.find(["p", "dl", "ul", "ol", "table"]):
+            # Keep the whole definition, not just the isolated formula inside it.
+            definition.name = "p"
+            if definition.get_text(strip=True) != tag.get_text(strip=True):
+                definition = None
+        block = definition or tag.get("display") == "block" or tag.select_one('math[display="block"]')
         if source:
             text  = r"\[" + source + r"\]" if block else r"\(" + source + r"\)"
         else:

@@ -54,6 +54,8 @@ padding and shaded headers using inline email-compatible styles. Article heading
 lists and compact references remain intact; cell text is escaped rather than
 inserting source HTML. Malformed table markers fail the block before email delivery.
 The HTML converter renders equations as selectable text with inline styles.
+Aligned equations keep their row breaks, and older imports with flattened
+maths followed by a matching TeX annotation display the expression once.
 The JSON converter emits inline `math` nodes containing `latex`, `display` and
 plain `text`. Custom renderers can display `text` as a fallback. Both converters
 use the shared KoreCommon renderer. Unsupported notation remains escaped text.

@@ -1,6 +1,7 @@
 """Selectable maths for MediaWiki documents, HTML email and plain text."""
 import html
 import re
+import unicodedata
 from functools import lru_cache
 from xml.etree import ElementTree as ET
 
@@ -8,6 +9,23 @@ from xml.etree import ElementTree as ET
 _FORMULA = re.compile(r"\\\((.+?)\\\)|\\\[(.+?)\\\]|<math\b[^>]*>(.+?)</math>", re.I | re.S)
 _SPACE   = re.compile(r"\s+")
 _STYLES  = {"mstyle", "math", "mrow", "mtd", "mpadded"}
+_ALIGNED = re.compile(r"\\begin\{(alignedat|aligned)\}(.*?)\\end\{\1\}", re.S)
+
+
+def _aligned_rows(tex):
+    # Kiwix may wrap the environment in both a display-style and a grouping brace.
+    tex = re.sub(r"\\(?:display|text)style\b", "", tex).strip()
+    for _ in range(2):
+        if not (tex.startswith("{") and tex.endswith("}")):
+            break
+        tex = tex[1:-1].strip()
+    match = _ALIGNED.fullmatch(tex)
+    if not match:
+        return None
+    rows = match[2]
+    if match[1] == "alignedat":
+        rows = re.sub(r"^\s*\{\d+\}", "", rows)
+    return re.sub(r"(?<!\\)&", "", rows)
 
 
 def _group(value):
@@ -54,6 +72,10 @@ def _render(node, rich):
     if name == "mtr":
         return ", ".join(parts)
     if name == "mtable":
+        if node.get("data-aligned"):
+            if not rich:
+                return "\n".join(parts)
+            return '<span style="display:inline-block;text-align:left">' + "<br>".join(parts) + "</span>"
         if not rich:
             return "[" + "; ".join(parts) + "]"
         return '<span style="display:inline-block;vertical-align:middle;text-align:center">' + "<br>".join(parts) + "</span>"
@@ -99,7 +121,19 @@ def render_formula(tex, display=False):
     try:
         if len(source) > 4096 or re.search(r"\\(?:def|gdef|newcommand|renewcommand|newenvironment)\b", source):
             raise ValueError("Unsupported formula")
-        tree  = ET.fromstring(convert(source))
+        # MediaWiki inserts spaces that prevent single-letter alphabet conversion.
+        expression = re.sub(r"\\(mathbb|mathcal)\s+(?=\{[a-zA-Z]\})", r"\\\1", source)
+        rows = _aligned_rows(expression)
+        if rows is not None:
+            # Keep the row breaks, but not the alignment tabs or column count.
+            expression = r"\begin{matrix}" + rows + r"\end{matrix}"
+        tree  = ET.fromstring(convert(expression))
+        if rows is not None:
+            table = tree.find(".//{*}mtable")
+            if table is None:
+                raise ValueError("Missing equation rows")
+            table.set("data-aligned", "true")
+            display = True
         plain = _render(tree, False)
         rich  = _render(tree, True)
         if not plain.strip():
@@ -120,10 +154,11 @@ def _legacy_annotations(text):
         if marker.start() < start:
             continue
         depth = 1
-        for end in range(marker.end(), min(len(text), marker.end() + 4096)):
-            if text[end - 1] != "\\":
-                depth += (text[end] == "{") - (text[end] == "}")
+        # A row break (two backslashes) does not escape the next opening brace.
+        for token in re.finditer(r"\\.|[{}]", text[marker.end():marker.end() + 4096]):
+            depth += (token[0] == "{") - (token[0] == "}")
             if not depth:
+                end = marker.end() + token.start()
                 break
         if depth:
             continue
@@ -131,11 +166,14 @@ def _legacy_annotations(text):
         tex    = text[marker.end():end].strip()
         rich   = render_formula(tex)[1]
         visual = html.unescape(re.sub(r"<[^>]*>", "", rich.replace('<span style="display:none">/</span>', "")))
-        # Only remove an exact, whitespace-insensitive duplicate with a clear boundary.
+        # Older MathML flattened styled letters (e.g. blackboard bold) to plain ones.
         compact = "".join(visual.split())
-        if 3 <= len(compact) <= 256:
-            pattern = r"(?<!\w)" + r"\s*".join(map(re.escape, compact)) + r"\s*$"
-            prefix  = re.sub(pattern, "", prefix)
+        if 0 < len(compact) <= 256:
+            for spelling in dict.fromkeys((compact, unicodedata.normalize("NFKC", compact))):
+                pattern = r"(?<!\w)" + r"[ \t\u2061]*".join(map(re.escape, spelling)) + r"[ \t]*\Z"
+                prefix, removed = re.subn(pattern, "", prefix)
+                if removed:
+                    break
         yield prefix
         yield r"\(" + tex + r"\)"
         start = end + 1
@@ -151,15 +189,19 @@ def math_parts(text):
         if match.start() > pos:
             yield text[pos:match.start()]
         tex     = _SPACE.sub(" ", next(part for part in match.groups() if part)).strip()
-        display = match[2] is not None
+        display = match[2] is not None or _aligned_rows(tex) is not None
         plain, rich = render_formula(tex, display)
         yield {"type": "math", "latex": tex, "display": display, "text": plain, "html": rich}
         pos = match.end()
+        if re.match(r" -[a-z]", text[pos:pos + 3]):
+            pos += 1
     if pos < len(text):
         yield text[pos:]
 
 
 def math_html(text, format_text=html.escape):
+    # A formula in a link label would otherwise split the wiki link across text runs.
+    text = re.sub(r"\[\[([^\[\]|]*\\\([^\[\]|]*\\\)[^\[\]|]*)\|[^\[\]]+\]\]", r"\1", text)
     return "".join(format_text(part) if isinstance(part, str) else part["html"] for part in math_parts(text))
 
 

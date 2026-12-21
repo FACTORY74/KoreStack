@@ -109,6 +109,7 @@ The top bar is the primary cross-suite navigation strip. It is fixed at the top 
 
 Each entry is a `.ktopbar-item` link. The active service gets `.is-active` which draws a 2px accent underline
 colored by that service's theme accent (`--topbar-accent`).
+Register new service accents in `tokens.css` and reference the same token in `theme.js`, the Stack dashboard and the service UI. Without a theme entry the shared top bar inherits the host page's accent.
 
 **Initialization:**
 

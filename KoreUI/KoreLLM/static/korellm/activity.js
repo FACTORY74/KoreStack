@@ -87,7 +87,7 @@ $('plot').onkeydown = event => {
   }
 };
 
-function graph({ load, waiting, demand, start, now, width }) {
+function graph({ load, waiting, demand, start, width }) {
   const ceiling = Math.max(2, Math.ceil(Math.max(...demand)));
   const step = Math.ceil(ceiling / 5);
   $('grid').replaceChildren();
@@ -111,11 +111,11 @@ function graph({ load, waiting, demand, start, now, width }) {
   }));
   const intervals = width === 3600 ? 7 : 8;
   $('axis').replaceChildren(...Array.from({ length: intervals + 1 }, (_, i) => {
-    const t = (start + (now - start) * i / intervals) * 1000;
+    const t = (start + width * load.length * i / intervals) * 1000;
     return element('span', width >= 3600 ? date.format(t) : minute.format(t));
   }));
   const interval = width < 60 ? `${width}s` : width === 3600 ? '1h' : `${width / 60}m`;
-  $('description').textContent = `Average requests per ${interval} interval · local time. The dashed line marks one fully occupied slot. Demand = active + waiting.`;
+  $('description').textContent = `Average requests per ${interval} interval · local time. Only the last interval is still accumulating. The dashed line marks one fully occupied slot. Demand = active + waiting.`;
   inspect(inspected);
 }
 
@@ -235,7 +235,7 @@ async function refresh() {
   } catch (error) {
     if (id !== pending) return;
     message('error', `Activity unavailable: ${error.message}. ${snapshot ? 'Showing the last successful snapshot.' : 'Retrying…'}`);
-    if (snapshot) $('range').value = Math.round(snapshot.now - snapshot.start);
+    if (snapshot) $('range').value = snapshot.width * snapshot.load.length;
     $('pause').disabled = true;
     $('queue').querySelectorAll('button').forEach(button => { button.disabled = true; });
   } finally {

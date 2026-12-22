@@ -285,18 +285,23 @@ def register_session_routes(
 
     @app.get("/api/sessions/{session_id}/history")
     @app.get("/sessions/{session_id}/history", include_in_schema=False)
-    def get_session_history(session_id: str):
+    def get_session_history(session_id: str, wait_for_reply: bool = False):
         validate_session_id(session_id)
-        conv = get_session_conversation(session_id)
+        conv = get_session_conversation(session_id, refresh=True)
         if conv is None:
             conv = ensure_session_conversation(session_id)
+        status = conv.get("status") if isinstance(conv, dict) else None
+        # A returning browser has no run stream. Avoid reloading the whole transcript
+        # on each poll while KoreChat is still waiting for the reply.
+        if wait_for_reply and status in {"waiting_agent", "agent_processing"}:
+            return {"session_id": session_id, "status": status}
         turns = get_session_turns(session_id)
         title = session_id
         if isinstance(conv, dict):
             subject = str(conv.get("subject") or "").strip()
             external_id = str(conv.get("external_id") or "")
             title = subject or external_id.removeprefix("webchat_") or session_id
-        return {"session_id": session_id, "title": title, "turns": turns}
+        return {"session_id": session_id, "title": title, "turns": turns, "status": status}
 
     @app.delete("/api/sessions/{session_id}")
     @app.delete("/sessions/{session_id}", include_in_schema=False)

@@ -345,6 +345,7 @@ async function refreshQueue() {
 }
 
 function _applySessionSwitch(sessionId, name) {
+    _liveRuns.clear();
     _sessionId = sessionId;
     const label = _resolveSessionTitle(sessionId, name);
     _setChatPanelTitle(label);
@@ -726,6 +727,11 @@ function appendChatLine(wrap, text) {
 
 function appendThinking(runId, text = "thinking...") {
     const el   = dom.chat();
+    const existing = el.querySelector(".chat-thinking[data-run-id='" + runId + "']");
+    if (existing) {
+        if (existing.textContent !== text) existing.textContent = text;
+        return;
+    }
     const wrap = document.createElement("div");
     wrap.className = "chat-thinking";
     wrap.setAttribute("data-run-id", runId);
@@ -812,6 +818,7 @@ function listenRun(runId, sessionId) {
                 _setChatPanelTitle(_resolveSessionTitle(ev.session_id, ev.name));
                 _loadCompletions();
             } else if (ev.type === "switch_session") {
+                sessionId = ev.session_id;
                 _applySessionSwitch(ev.session_id, ev.name || "");
             } else if (ev.type === "done") {
                 closeRun();
@@ -876,7 +883,6 @@ async function _loadSessionHistory(sessionId, refresh = false) {
         }
         if (pending || (polling && _liveRuns.size)) {
             if (!_liveRuns.size) {
-                removeThinking("restored");
                 appendThinking("restored", data.status === "waiting_agent" ? "queued..." : "thinking...");
             }
             _replyTimer = setTimeout(() => load(true), POLL_QUEUE_MS);
@@ -1327,6 +1333,9 @@ function init() {
     // Restore any existing chat session after a browser refresh.
     clearChatPanel();
     _loadSessionHistory(_sessionId);
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && !_liveRuns.size) _loadSessionHistory(_sessionId, true);
+    });
 
     let _resizeTimer = null;
     window.addEventListener("resize", () => {

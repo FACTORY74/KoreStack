@@ -10,7 +10,9 @@ The default URL is `http://127.0.0.1:29619/ui`. Run one hub process per data roo
 The default is **one inference slot**. A minute containing 45 seconds of model
 work and 30 seconds of queueing shows 0.75 active, 0.50 waiting and 1.25 demand.
 Demand above 1 means requests overlap beyond a single slot's capacity, not that
-the GPU exceeds 100% utilisation. Inspect the 24-hour or seven-day view, then
+the GPU exceeds 100% utilisation. Bars use fixed clock intervals. The last bar
+accumulates work against the full interval length; the chart advances by one
+bar at the next boundary. Inspect the 24-hour or seven-day view, then
 match busy periods to the network and block labels before moving a KoreCron job.
 The graph and source totals cover the selected interval; the detailed timeline
 shows the latest 200 calls. Today starts at local midnight. Token counts are

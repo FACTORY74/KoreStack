@@ -56,8 +56,9 @@ class Activity:
 
 
 def summarise(rows, now, seconds, midnight, warning=""):
-    start = now - seconds
     width = WINDOWS[seconds]
+    # Keep the last bucket open until its clock boundary, not until the next poll.
+    start = (int(now) // width + 1) * width - seconds
     load = [0.0] * (seconds // width)
     waiting = [0.0] * len(load)
     calls, queue, active = [], [], []
@@ -83,7 +84,7 @@ def summarise(rows, now, seconds, midnight, warning=""):
             today["calls"] += row["queued"] >= midnight
             if began is not None and now > midnight:
                 today["utilisation"] += max(0, end - max(midnight, began)) / (now - midnight)
-        if end < start:
+        if end <= start:
             continue
         count += 1
         failed += row["status"] in ("failed", "interrupted", "expired")

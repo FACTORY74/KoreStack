@@ -203,10 +203,11 @@ class SessionService:
         else:
             self._kc_session_names.pop(session_id, None)
 
-    def kc_get_conversation_for_session(self, session_id: str) -> dict | None:
-        with self._kc_conv_cache_lock:
-            if session_id in self._kc_conv_cache:
-                return self._kc_conv_cache[session_id]
+    def kc_get_conversation_for_session(self, session_id: str, *, refresh: bool = False) -> dict | None:
+        if not refresh:
+            with self._kc_conv_cache_lock:
+                if session_id in self._kc_conv_cache:
+                    return self._kc_conv_cache[session_id]
         try:
             conv_id = self.kc_conversation_id_for_session(session_id)
             if conv_id is not None:
@@ -215,7 +216,7 @@ class SessionService:
                 external_id = self.kc_external_id_for_session(session_id)
                 result      = self.kc_get(f"/conversations/by-external-id/{urllib.parse.quote(external_id, safe='')}")
         except HTTPException as exc:
-            if exc.status_code in {404, 503}:
+            if exc.status_code == 404 or (exc.status_code == 503 and not refresh):
                 return None
             raise
         conv = result if isinstance(result, dict) else None

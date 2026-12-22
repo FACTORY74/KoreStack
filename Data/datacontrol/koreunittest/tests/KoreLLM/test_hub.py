@@ -104,9 +104,9 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
 
 class HubTests(unittest.TestCase):
     def test_interval_overlap_and_cancelled_wait(self):
-        row = dict(source="test", queued=80, started=95, ended=115, status="completed",
+        row = dict(source="test", queued=85, started=100, ended=120, status="completed",
                    input_tokens=8, output_tokens=2)
-        cancelled = dict(row, queued=100, started=None, ended=107.5, status="cancelled",
+        cancelled = dict(row, queued=105, started=None, ended=112.5, status="cancelled",
                          input_tokens=None, output_tokens=None)
         result = summarise([row, cancelled], 1000, 900, 90)
         self.assertEqual(result["load"][:2], [1, 0])
@@ -114,6 +114,21 @@ class HubTests(unittest.TestCase):
         self.assertEqual(result["demand"][0], 1.5)
         self.assertEqual(result["sources"][0]["seconds"], 15)
         self.assertAlmostEqual(result["today"]["utilisation"], 20 / 910)
+
+    def test_polls_only_accumulate_in_the_current_clock_interval(self):
+        row = dict(source="test", queued=3555, started=3585, ended=None, status="running",
+                   input_tokens=None, output_tokens=None)
+        early, late, rollover = [summarise([row], now, 3600, 0) for now in (3605, 3659.5, 3660)]
+        self.assertEqual(early["start"], 60)
+        self.assertEqual(early["start"], late["start"])
+        self.assertEqual(early["waiting"][-2], 0.5)
+        self.assertEqual(early["load"][-2], 0.25)
+        self.assertAlmostEqual(early["load"][-1], 5 / 60)
+        self.assertAlmostEqual(late["load"][-1], 59.5 / 60)
+        for series in ("load", "waiting", "demand"):
+            self.assertEqual(early[series][:-1], late[series][:-1])
+            self.assertEqual(late[series][1:-1], rollover[series][:-2])
+        self.assertEqual(rollover["load"][-2:], [1, 0])
 
     def test_stream_uses_persisted_local_configuration_and_reports_failure(self):
         def infer(config, payload, on_token):

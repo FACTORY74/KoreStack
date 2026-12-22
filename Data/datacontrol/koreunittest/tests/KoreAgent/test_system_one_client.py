@@ -10,7 +10,6 @@ import sys
 import unittest
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -19,8 +18,6 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 import llm_client_system_one
-from input_layer import slash_command_handlers_models
-from input_layer.slash_command_context import SlashCommandContext
 
 
 class SystemOneClientTests(unittest.TestCase):
@@ -51,29 +48,6 @@ class SystemOneClientTests(unittest.TestCase):
                 state="test",
                 questions={"route": {"type": "choice", "criteria": {"a": None, "b": None}}},
             )
-
-    def test_system_one_slash_command_selects_and_warms_model(self) -> None:
-        output: list[tuple[str, str]] = []
-        config = SimpleNamespace(
-            resolved_model   = "chat:latest",
-            system_one_model = "clef:27b",
-            num_ctx          = 8192,
-            max_predict      = 1024,
-        )
-        context = SlashCommandContext(
-            config        = config,
-            output        = lambda text, level: output.append((text, level)),
-            clear_history = lambda: None,
-        )
-        with patch.object(slash_command_handlers_models, "list_ollama_models", return_value=["chat:latest", "clef:27b"]), \
-             patch.object(slash_command_handlers_models, "register_system_one_model") as register_model, \
-             patch.object(slash_command_handlers_models, "preload_system_one_model") as preload_model:
-            slash_command_handlers_models._cmd_systemone("model clef:27b", context)
-
-        self.assertEqual(config.system_one_model, "clef:27b")
-        register_model.assert_called_once_with("clef:27b")
-        preload_model.assert_called_once_with("clef:27b")
-        self.assertEqual(output[-1][1], "success")
 
 
 if __name__ == "__main__":

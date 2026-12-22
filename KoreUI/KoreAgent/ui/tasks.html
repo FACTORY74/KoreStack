@@ -6,7 +6,7 @@
     <title>Persistent tasks | KoreAgent</title>
     <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
     <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
-    <link rel="stylesheet" href="/static/tasks.css">
+    <link rel="stylesheet" href="/static/tasks.css?v=2">
     <script src="/suite-config.js"></script>
 </head>
 <body class="kcui-shell-bg">
@@ -20,41 +20,129 @@
         <div id="error" role="alert"></div>
         <div id="overview" class="columns" hidden>
             <section class="kcui-panel">
-                <h1>All tasks <small id="count"></small></h1>
-                <div id="list"></div>
-            </section>
-            <section class="kcui-panel">
-                <h2>New task</h2>
+                <h1 id="heading">New persistent task</h1>
+                <p id="delegation" hidden>Review your latest request and up to four earlier prompts. Remove unrelated context and refine the checks. Agent replies and the rest of the chat aren’t sent. Nothing starts until you submit.</p>
                 <form id="create">
-                    <label>Objective<textarea class="kcui-input" name="objective" required maxlength="5000" rows="4" placeholder="What should KoreAgent do?"></textarea></label>
-                    <label>Completion criteria<textarea class="kcui-input" name="criteria" required maxlength="2000" rows="3" placeholder="How should it verify success?"></textarea></label>
+                    <label>What would you like me to achieve?<textarea class="kcui-input" name="objective" required maxlength="5000" rows="4" placeholder="Research European launch capability and produce a report."></textarea></label>
+                    <label>Constraints and context (optional)<textarea class="kcui-input" id="constraints" rows="2" maxlength="5000" placeholder="Use public sources only. Save locally; do not publish."></textarea></label>
+                    <label>What would a successful result look like?<textarea class="kcui-input" name="criteria" required maxlength="2000" rows="3" placeholder="List the acceptance checks, e.g. compare costs, cite each source and verify the saved HTML."></textarea></label>
                     <div class="limits">
+                        <label>Mode<select class="kcui-input" name="mode">
+                            <option value="auto">Automatic</option><option value="direct">Produce</option>
+                            <option value="batch">Process</option><option value="research">Research</option>
+                            <option value="investigate">Investigate</option><option value="monitor">Monitor</option>
+                            <option value="optimise">Optimise</option>
+                        </select></label>
+                        <label>Effort<select id="effort" class="kcui-input">
+                            <option value="quick">Quick</option><option value="standard" selected>Standard</option>
+                            <option value="extended">Extended</option><option value="custom" disabled>Custom</option>
+                        </select></label>
+                        <label>Deliverable<select class="kcui-input" name="deliverable">
+                            <option value="">Automatic</option>
+                            <option>HTML report</option><option>Markdown report</option>
+                            <option>CSV spreadsheet</option><option>JSON file</option>
+                            <option>Change summary</option><option>Comparison report</option>
+                            <option value="custom">Custom</option>
+                        </select></label>
+                        <label>Notify me<select class="kcui-input" name="notify">
+                            <option value="off">Off</option><option value="on">Complete or blocked</option>
+                        </select></label>
+                    </div>
+                    <label id="custom-format" hidden>Custom deliverable<input id="custom-deliverable" class="kcui-input" maxlength="1000" required disabled></label>
+                    <p id="notify-hint" hidden>Allow browser notifications and keep the task page open. Failures also trigger alerts.</p>
+                    <div id="monitor" hidden>
+                        <label><input type="checkbox" name="watch_feed"> Watch incoming KoreFeed entries</label>
+                        <label>Or watch a datauser file<input class="kcui-input" name="watch_path" maxlength="1000" placeholder="reports/status.json"></label>
+                        <p>Choose one change source to wake on new data, or leave both blank for scheduled checks. Set the interval below and describe what should trigger completion.</p>
+                    </div>
+                    <details>
+                        <summary>Use evidence from an Agent Network</summary>
+                        <p>Attach the last saved run summary. This does not run, schedule or publish anything.</p>
+                        <button id="load-networks" type="button" class="kcui-btn kcui-btn-sm">Load networks</button>
+                        <label id="network-choice" hidden>Network<select class="kcui-input" name="network_id"><option value="">None</option></select></label>
+                        <p id="network-status" role="status"></p>
+                    </details>
+                    <details>
+                        <summary>Advanced settings</summary>
+                        <p>Only research and investigation compare exploratory branches. Effort sets active time, cycles and model tokens. Pauses and scheduled waits don’t use active time. The last step may exceed the token budget.</p>
+                        <div class="limits" id="budgets">
                         <label>Wait (sec)<input class="kcui-input" name="interval" type="number" min="1" max="86400" value="5" required></label>
                         <label>Max cycles<input class="kcui-input" name="max_cycles" type="number" min="1" max="500" value="500" required></label>
-                        <label>Time (min)<input class="kcui-input" name="minutes" type="number" min="1" max="10080" value="1440" required></label>
+                        <label>Active minutes<input class="kcui-input" name="minutes" type="number" min="1" max="10080" value="1440" required></label>
                         <label>Token budget<input class="kcui-input" name="max_total_tokens" type="number" min="10000" max="100000000" step="10000" value="2000000" required></label>
-                    </div>
-                    <p>Organizes the task, tests up to three approaches in separate conversations, compares their evidence, then continues until a separate no-tools review accepts completion or the task reaches its limits. Exploration runs sequentially with up to eight tool rounds per approach; normal work sessions allow up to 25. The initial objective, criteria and limits are saved so an ended task can be re-tried from its original setup. Token use is based on model-reported prompt and completion tokens and may exceed the budget during the final work session. State resumes after restart; time includes waits and downtime.</p>
-                    <button class="kcui-btn kcui-btn-primary">Start task</button>
+                        </div>
+                        <label>Absolute deadline (optional, local time, includes pauses)<input class="kcui-input" name="deadline" type="datetime-local"></label>
+                    </details>
+                    <button class="kcui-btn kcui-btn-primary">Start persistent task</button>
                 </form>
-                <hr>
-                <h2>Test persistence</h2>
-                <p>Create ten files 30 seconds apart, then verify a summary. Restart KoreStack after file 03 to test recovery. No model required.</p>
-                <button class="kcui-btn" id="demo">Start ten-file test</button>
+                <h2>Try an example</h2>
+                <div class="actions" id="examples"></div>
+                <details>
+                    <summary>Restart diagnostic</summary>
+                    <p>Create ten files 30 seconds apart, then verify a summary. Restart KoreStack after file 03 to test recovery. No model required.</p>
+                    <button class="kcui-btn" id="demo">Start ten-file test</button>
+                </details>
+            </section>
+            <section class="kcui-panel">
+                <h2>All tasks <small id="count"></small></h2>
+                <div id="list"></div>
             </section>
         </div>
         <div id="detail" class="columns" hidden>
             <section class="kcui-panel">
                 <div id="inspection"></div>
-                <div id="organization"></div>
-                <div id="plan"></div>
-                <div id="attempts"></div>
-                <label id="notes" hidden>Instructions for resuming or the next run<textarea id="note" class="kcui-input" rows="3" maxlength="2000" placeholder="For timed-out work, summarize the log and side-effect review before resuming."></textarea></label>
-                <div id="controls"></div>
+                <div id="outputs"></div>
+                <div id="preview" hidden>
+                    <div class="actions"><strong id="filename"></strong><button id="close-preview" class="kcui-btn kcui-btn-sm">Close preview</button></div>
+                    <pre id="contents" tabindex="0"></pre>
+                </div>
+                <div id="progress"></div>
+                <div id="remaining"></div>
+                <p id="approval" class="blocked" hidden></p>
+                <label id="notes" hidden><span id="instruction-label"></span><textarea id="note" class="kcui-input" rows="3" maxlength="2000"></textarea></label>
+                <div id="controls" class="actions"></div>
+                <details id="extension">
+                    <summary>Extend budgets</summary>
+                    <p>Add to the current limits without restarting or moving the deadline. Resume separately if paused or blocked.</p>
+                    <form id="extend">
+                        <div class="limits">
+                            <label>Extra active minutes<input class="kcui-input" type="number" name="minutes" min="0" max="10080" value="0" required></label>
+                            <label>Extra cycles<input class="kcui-input" type="number" name="max_cycles" min="0" max="500" value="0" required></label>
+                            <label>Extra tokens<input class="kcui-input" type="number" name="max_total_tokens" min="0" max="100000000" value="0" required></label>
+                        </div>
+                        <button class="kcui-btn">Add budget</button>
+                    </form>
+                </details>
+                <details id="proposal" hidden>
+                    <summary>Propose a reusable Agent Network</summary>
+                    <p>Review and edit this draft before copying it into the Network editor. Check existing networks first. No run, publication, delivery or schedule is authorised.</p>
+                    <label>Procedure proposal<textarea class="kcui-input" id="procedure" rows="12"></textarea></label>
+                    <div class="actions">
+                        <button class="kcui-btn" id="copy">Copy proposal</button>
+                        <button class="kcui-btn" id="download">Download text</button>
+                        <a id="editor" target="_blank" rel="noopener" hidden>Open Network editor ↗</a>
+                    </div>
+                    <p id="copy-status" role="status"></p>
+                </details>
+                <hr>
+                <details>
+                    <summary>Advanced inspector</summary>
+                    <div id="metadata"></div>
+                    <div id="organization"></div>
+                    <div id="plan"></div>
+                    <div id="attempts"></div>
+                    <h2>Activity history</h2>
+                    <div id="history"></div>
+                </details>
             </section>
             <section class="kcui-panel">
-                <h2>Activity history</h2>
-                <div id="history"></div>
+                <h2>Recent activity</h2>
+                <div id="activity"></div>
+                <div id="network-result" hidden>
+                    <h2>Saved network evidence</h2>
+                    <a id="source-editor" target="_blank" rel="noopener" hidden>Open Network editor ↗</a>
+                    <pre id="network-data" tabindex="0"></pre>
+                </div>
             </section>
         </div>
     </main>
@@ -62,6 +150,6 @@
         import { initTopbar } from "/ui-elements/assets/js/chrome.js";
         initTopbar({ currentService: "koreagent", urls: window.__koreSuiteUrls || {} });
     </script>
-    <script type="module" src="/static/tasks.js"></script>
+    <script type="module" src="/static/tasks.js?v=3"></script>
 </body>
 </html>

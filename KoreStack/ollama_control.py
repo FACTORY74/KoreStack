@@ -141,24 +141,15 @@ class OllamaControl:
         self._log_handle: Any = None
         self._lock = threading.RLock()
         self._snapshot_cache = self._initial_snapshot()
-        self._refresh_stop = threading.Event()
-        self._refresh_thread: threading.Thread | None = None
         self._warmup_thread: threading.Thread | None = None
         self._warmup_status = "idle"
         self._warmup_detail = ""
         self._warmup_models: list[str] = []
 
     def snapshot(self) -> dict[str, Any]:
-        """Return the last state refreshed by the worker without network I/O."""
+        """Return the last known state without network I/O."""
         with self._lock:
             return self._snapshot_cache
-
-    def start_refreshing(self) -> None:
-        with self._lock:
-            if self._refresh_thread is not None:
-                return
-            self._refresh_thread = threading.Thread(target=self._refresh_loop, daemon=True)
-            self._refresh_thread.start()
 
     def refresh(self) -> dict[str, Any]:
         """Synchronously refresh state for a user-initiated lifecycle action."""
@@ -166,13 +157,6 @@ class OllamaControl:
         with self._lock:
             self._snapshot_cache = state
         return state
-
-    def _refresh_loop(self) -> None:
-        while not self._refresh_stop.is_set():
-            try:
-                self.refresh()
-            finally:
-                self._refresh_stop.wait(3)
 
     @staticmethod
     def _initial_snapshot() -> dict[str, Any]:
@@ -333,9 +317,6 @@ class OllamaControl:
         return {"changed": False, "message": "No KoreStack-managed Ollama server is running.", "state": self.refresh()}
 
     def close(self) -> None:
-        self._refresh_stop.set()
-        if self._refresh_thread is not None:
-            self._refresh_thread.join(timeout=2)
         self.stop(include_external=False)
 
     def _close_log_handle(self) -> None:

@@ -39,6 +39,7 @@ from working_data import working_data_save as working_data_auto_save
 from working_data import working_data_pin
 from working_data import working_data_unpin_all
 from skill_executor import execute_tool_call
+from task_operations import save_routed_collection
 from tool_result import ToolCallResult
 from utils.workspace_utils import trunc
 
@@ -501,6 +502,8 @@ def run_tool_loop(
                         auto_collection_manifest = auto_route_working_data_result(func_name, arguments, raw_result_content)
                     except Exception as exc:
                         _log_file_only(f"[working-data-auto-route] skipped for {func_name}: {exc}")
+                if auto_collection_manifest:
+                    save_routed_collection()
                 result_content = auto_collection_manifest or raw_result_content
                 if not isinstance(result_content, str):
                     result_content = json.dumps(result_content, default=str)

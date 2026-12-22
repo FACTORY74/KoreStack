@@ -133,13 +133,11 @@ def _dashboard_bootstrap(
     snapshot: dict[str, object],
     suite_urls: dict[str, str],
     dashboard_url: str,
-    ollama_state: dict[str, object],
 ) -> dict[str, object]:
     stack = snapshot["stack"]
     metrics = stack["metrics"]
     return {
         "snapshot": snapshot,
-        "ollama": ollama_state,
         "suiteUrls": suite_urls,
         "chips": [
             {"label": "Running", "value": f"{metrics['running']} / {metrics['selected']}", "valueId": "stack-running-value", "tone": "accent"},
@@ -165,13 +163,11 @@ def html_page(
     stack_static_dir: Path,
     ui_assets_dir: Path,
     service_icon_keys: dict[str, str],
-    ollama_control: Any,
 ) -> str:
     snapshot       = manager.snapshot()
     stack          = snapshot["stack"]
     suite_urls     = build_suite_urls(manager, dashboard_url, service_icon_keys)
-    ollama_state   = ollama_control.snapshot()
-    bootstrap_json = json.dumps(_dashboard_bootstrap(snapshot, suite_urls, dashboard_url, ollama_state)).replace("</", "<\\/")
+    bootstrap_json = json.dumps(_dashboard_bootstrap(snapshot, suite_urls, dashboard_url)).replace("</", "<\\/")
     root_command   = f"python .\\main.py --services {','.join(stack['services'])}"
     template       = _template_env(stack_static_dir).get_template("index.html")
     return template.render(
@@ -179,7 +175,6 @@ def html_page(
         service_rows   = [_service_row_view(service) for service in snapshot["services"]],
         root_command   = root_command,
         bootstrap_json = bootstrap_json,
-        ollama         = ollama_state,
     )
 
 
@@ -257,7 +252,7 @@ def build_handler(
                 return
 
             if request_path in ("/", ""):
-                body = html_page(self.manager_ref, self.dashboard_ref, stack_static_dir, ui_assets_dir, service_icon_keys, ollama_control).encode("utf-8")
+                body = html_page(self.manager_ref, self.dashboard_ref, stack_static_dir, ui_assets_dir, service_icon_keys).encode("utf-8")
                 self._send_bytes(body, "text/html; charset=utf-8")
                 return
 
@@ -300,7 +295,7 @@ def build_handler(
                 return
 
             if request_path == "/api/ollama/status":
-                self._send_json(ollama_control.snapshot())
+                self._send_json(ollama_control.refresh())
                 return
 
             if request_path == "/api/endpoints/catalog":

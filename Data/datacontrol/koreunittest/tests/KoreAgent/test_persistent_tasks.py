@@ -99,6 +99,16 @@ class PersistentTasks(unittest.TestCase):
     def create(self, kind="agent", **options):
         return self.store.create(TaskRequest(objective="Check files", criteria="Report", kind=kind, **options))["id"]
 
+    def legacy_agent(self):
+        key = self.create()
+        with self.store.connect(True) as db:
+            task = self.store.load(db, key)
+            task.pop("mode")
+            task["initial_state"].pop("mode")
+            task["next_action"] = "Organize the task before execution"
+            self.store.save(db, task, "Imported", "Existing planning-based task")
+        return key
+
     def test_incremental_history_survives_restart(self):
         key = self.create()
         url = "/api/tasks/" + key
@@ -134,6 +144,13 @@ class PersistentTasks(unittest.TestCase):
                 "max_cycles": 500,
                 "minutes": 1440,
                 "max_total_tokens": 2_000_000,
+                "mode": "auto",
+                "deliverable": "",
+                "watch_path": "",
+                "watch_feed": False,
+                "network_id": "",
+                "deadline": None,
+                "notify": False,
             },
         )
         demo = self.store.create(TaskRequest(
@@ -254,7 +271,7 @@ class PersistentTasks(unittest.TestCase):
             self.assertEqual((result["sections"], result["source_urls"]), (1, 1))
 
     def test_batch_resumes_only_unfinished_ids(self):
-        task = self.store.create(TaskRequest(objective="Process records", criteria="Report all"))
+        task = self.store.detail(self.legacy_agent())
         session = Mock()
         config = SimpleNamespace(max_iterations=25, resolved_model="test", num_ctx=8192)
         model = Mock()
@@ -276,7 +293,7 @@ class PersistentTasks(unittest.TestCase):
         self.assertEqual(len(self.store.detail(task["id"])["batch_results"]), 2)
 
     def test_model_retry_and_continuation(self):
-        key      = self.create()
+        key      = self.legacy_agent()
         sessions = Mock()
         model    = Mock()
         reviewer = Mock(return_value=SimpleNamespace(
@@ -510,7 +527,7 @@ class PersistentTasks(unittest.TestCase):
             ("pending", 2, 0, 0),
         )
         self.assertEqual(reopened["summary"], "")
-        self.assertEqual(reopened["next_action"], "Organize the task before execution")
+        self.assertEqual(reopened["next_action"], "Start the first verifiable action")
         self.assertEqual(reopened["plan"], [])
         self.assertEqual(reopened["attempts"], [])
         self.assertEqual(reopened["quality_review"], "")
@@ -1158,7 +1175,7 @@ class PersistentTasks(unittest.TestCase):
         self.assertFalse(resumed.json()["timeout_review_required"])
 
     def test_separate_reviewer_rejects_completion_and_saves_findings(self):
-        key = self.create()
+        key = self.legacy_agent()
         sessions = Mock()
         sessions.kc_ensure_conversation.return_value = object()
         checkpoint = (
@@ -1352,8 +1369,8 @@ class PersistentTasks(unittest.TestCase):
         self.assertIsNone(task["criteria_met"])
         self.assertIn("completion evidence was missing", task["activity"])
 
-    def test_interrupted_agent_requires_review(self):
-        key = self.create()
+    def test_interrupted_legacy_agent_requires_review(self):
+        key = self.legacy_agent()
         with self.assertRaises(SystemExit):
             self.store.execute(key, Mock(side_effect=SystemExit))
         self.restart()
@@ -1372,7 +1389,7 @@ class PersistentTasks(unittest.TestCase):
         self.assertEqual((task["status"], task["summary"]), ("paused", "A complete"))
 
     def test_missing_action_blocks_and_deadline_stops(self):
-        key = self.create(minutes=1)
+        key = self.create(deadline=self.now + 60)
         self.store.execute(key, lambda task: Step(status="continue", summary="Done", next_action=None))
         self.assertEqual(self.store.detail(key)["status"], "blocked")
         self.now += 61
@@ -1381,9 +1398,9 @@ class PersistentTasks(unittest.TestCase):
         self.assertEqual(self.store.detail(key)["status"], "failed")
 
     def test_limits_and_stall(self):
-        step = Step(status="continue", summary="Same", next_action="Repeat")
         key  = self.create()
-        for _ in range(2):
+        for index in range(3):
+            step = Step(status="continue", summary=f"Rephrased {index}", next_action=f"Repeat {index}")
             self.store.execute(key, lambda task: step)
             self.now += 30
         self.assertEqual(self.store.detail(key)["status"], "blocked")
@@ -1395,4 +1412,192 @@ class PersistentTasks(unittest.TestCase):
             self.store.execute(key, Mock(side_effect=Unavailable("Offline")))
             self.now += 300
         self.assertEqual(self.store.detail(key)["status"], "failed")
+
+    def test_pause_and_sleep_excluded_and_extension_preserves_progress(self):
+        key = self.create(minutes=1, interval=120)
+
+        def work(task):
+            self.now += 30
+            return Step(status="continue", summary="Investigated", next_action="Check result", prompt_tokens=50)
+
+        self.store.execute(key, work)
+        self.store.control(key, "pause")
+        self.now += 86400
+        self.restart()
+        self.store.control(key, "resume")
+        self.now += 120
+        self.store.execute(key, work)
+        task = self.store.detail(key)
+        self.assertEqual((task["status"], task["active_seconds"]), ("failed", 60))
+        url = "/api/tasks/" + key
+        self.assertEqual(self.client.post(url + "/extend", json={"minutes": -1}).status_code, 422)
+        extended = self.client.post(url + "/extend", json={"minutes": 3}).json()
+        self.assertEqual((extended["minutes"], extended["tokens_used"], extended["cycles"]), (4, 100, 2))
+        self.assertEqual(extended["initial_state"]["minutes"], 1)
+        self.store.control(key, "resume")
+        self.store.execute(key, lambda t: Step(status="blocked", summary="Need input", next_action="Which format?"))
+        self.assertEqual(self.store.detail(key)["next_action"], "Which format?")
+
+    def test_steering_during_final_step_requires_recheck(self):
+        key = self.create()
+
+        def work(task):
+            response = self.client.post(f"/api/tasks/{key}/steer", json={"note": "Include a table"})
+            self.assertEqual(response.status_code, 200)
+            return Step(status="completed", summary="Draft", criteria_met=True,
+                        completion_evidence="Draft verified", reviewer_verdict="accepted")
+
+        self.store.execute(key, work)
+        self.restart()
+        task = self.store.detail(key)
+        self.assertEqual((task["status"], task["note"], task["criteria_met"]), ("sleeping", "Include a table", False))
+        self.store.execute(key, lambda t: Step(status="blocked", summary=t["note"], next_action="Which columns?"))
+        self.assertEqual(self.store.detail(key)["summary"], "Include a table")
+
+    def test_monitor_waits_for_file_change_without_model_or_cycle_use(self):
+        key = self.create(mode="monitor", watch_path="changes.txt")
+        worker = Mock(return_value=Step(status="continue", summary="Checking", next_action="Wait"))
+        self.store.execute(key, worker)
+        self.restart()
+        for _ in range(5):
+            self.now += 10
+            self.store.execute(key, worker)
+        self.assertEqual((worker.call_count, self.store.detail(key)["cycles"]), (1, 1))
+        (self.root / "changes.txt").write_text("new")
+        self.now += 10
+        self.store.execute(key, worker)
+        self.assertEqual(worker.call_count, 2)
+        self.assertNotIn("absent", worker.call_args.args[0]["observation"])
+
+    def test_inactive_feed_waits_and_failed_observation_is_retried(self):
+        key = self.create(mode="monitor", watch_feed=True)
+        worker = Mock(return_value=Step(status="continue", summary="Checking", next_action="Wait"))
+        entry = dict(domain="News", incoming_id="new", headline="Announcement")
+        with patch("task_sources._get", side_effect=[[], [], OSError("Unavailable"), [entry]]):
+            for _ in range(4):
+                self.store.execute(key, worker)
+                self.now += 30
+        self.assertEqual(worker.call_count, 1)
+        self.assertIn("Announcement", self.store.detail(key)["observation"])
+
+    def test_network_snapshot_is_read_only_and_excludes_raw_outputs(self):
+        run = {"network_id": "network_news", "ok": True, "elapsed_seconds": 5,
+               "nodes": {"story": {"status": "completed", "outputs": {"text": "full article"}}}}
+        with patch("task_sources._get", return_value={"run": run}) as get:
+            key = self.create(network_id="network_news")
+            get.assert_called_once_with("koreagentnetwork", "/api/networks/network_news/state")
+        snapshot = self.store.detail(key)["network_result"]
+        self.assertEqual(snapshot["nodes"]["story"]["status"], "completed")
+        self.assertNotIn("full article", json.dumps(snapshot))
+
+    def test_digest_survives_interruption_and_invalid_checkpoint_without_rewriting(self):
+        articles = [
+            f'<article><h2>Story {i}</h2><p>{"word " * 300}</p>'
+            f'<a href="https://example.test/{i}">Source</a></article>'
+            for i in range(10)
+        ]
+        self.replay_digest(articles, "Exactly 10 articles. Each article has exactly 300 words and a unique source link.")
+
+    def test_process_100_records_skipping_successful_items_after_partial_failure(self):
+        key = self.create(mode="batch")
+        records = [f"record-{n}" for n in range(100)]
+        sessions = Mock()
+        config = SimpleNamespace(max_iterations=25, resolved_model="test", num_ctx=8192)
+        saved = {}
+        processed = []
+
+        def process(user_prompt, **kwargs):
+            response = dict(status="continue", completed="Saved records", next="Process pending records")
+            if not saved:
+                response["batch_items"] = records
+            else:
+                pending = json.JSONDecoder().raw_decode(user_prompt.split("pending IDs: ", 1)[1])[0]
+                if not processed:
+                    pending.remove("record-3")
+                for name in pending:
+                    saved[name] = "classified"
+                    processed.append(name)
+                response["batch_results"] = {name: name for name in pending}
+            return json.dumps(response), 1, 1, True, 1
+
+        def run(task):
+            return agent_step(task, sessions, config, {"status": "ready"}, process, nullcontext)
+
+        with patch("task_execution.get_working_data_values", return_value=saved):
+            self.store.execute(key, run)
+            saved["source"] = "input"
+            for n in range(11):
+                if n == 5:
+                    self.restart()
+                self.now += 5
+                self.store.execute(key, run)
+        self.assertCountEqual(processed, records)
+        self.assertEqual(set(self.store.detail(key)["batch_results"]), set(records))
+
+    def replay_digest(self, articles, criteria):
+        from skill_executor import execute_tool_call, skill_manager
+
+        self.enterContext(patch("KoreCommon.datauser_fs.get_datauser_root", return_value=self.root))
+        self.enterContext(patch("sessions.tool_state.fetch_conversation_for_session", return_value=None))
+        self.enterContext(patch.object(skill_manager, "get_tool", return_value=None))
+        request = TaskRequest(objective="Prepare a local HTML digest", mode="batch", criteria=criteria)
+        key = self.store.create(request)["id"]
+        folder = f"PersistentTasks/{key}/run-1"
+        ids = [f"story-{index}" for index in range(len(articles))]
+        paths = [f"{folder}/item_{index:06d}.html" for index in range(1, len(articles) + 1)]
+        sessions = Mock()
+        config = SimpleNamespace(max_iterations=25, resolved_model="test", num_ctx=8192)
+        reviewer = Mock(return_value=SimpleNamespace(
+            response='{"verdict":"accept","findings":[]}', tool_calls=[], prompt_tokens=3, completion_tokens=2,
+        ))
+
+        def write(path, content):
+            result = execute_tool_call("file_write", {"path": "datauser/" + path, "content": content}, {},
+                                       catalog_gates={"file_write": (
+                                           "KoreAgent/app/system_skills/FileAccess/file_access_skill.py", "file_write"
+                                       )})
+            self.assertFalse(result.is_error, result.result)
+
+        def model(user_prompt, **kwargs):
+            if "Return batch_items" in user_prompt:
+                reply = dict(status="continue", completed="Selected", next="Process", batch_items=ids)
+            elif "pending IDs:" in user_prompt:
+                pending = json.JSONDecoder().raw_decode(user_prompt.split("pending IDs: ", 1)[1])[0]
+                for name in pending:
+                    index = ids.index(name)
+                    write(paths[index], articles[index])
+                    if index == 3:
+                        raise SystemExit("simulated restart")
+                return "{broken", 10, 5, True, 1
+            else:
+                body = "".join((self.root / path).read_text(encoding="utf8") for path in paths)
+                write("digest.html", "<html><body>" + body + "</body></html>")
+                reply = dict(status="completed", completed="Assembled", evidence="Checked saved articles",
+                             output="digest.html")
+            return json.dumps(reply), 10, 5, True, 1
+
+        def run(task):
+            return agent_step(task, sessions, config, {"status": "ready"}, model, nullcontext, reviewer)
+
+        self.store.execute(key, run)
+        self.now += 5
+        with self.assertRaises(SystemExit):
+            self.store.execute(key, run)
+        self.restart()
+        url = f"/api/tasks/{key}/output"
+        self.assertEqual(self.client.get(url, params={"path": paths[0]}).text.strip(), articles[0])
+        self.assertEqual(self.client.get(url, params={"path": "persistent_tasks.sqlite3"}).status_code, 404)
+        self.store.execute(key, run)
+        self.assertEqual(self.store.detail(key)["batch_results"], dict(zip(ids, paths)))
+        reviewer.assert_not_called()
+        self.now += 5
+        self.store.execute(key, run)
+        task = self.store.detail(key)
+        self.assertEqual(task["status"], "completed", task["activity"])
+        self.assertEqual(len(task["operations"]), len(articles) + 1)
+        preview = self.client.get(url, params={"path": "digest.html"})
+        self.assertIn("text/plain", preview.headers["content-type"])
+        self.assertEqual(preview.text.count("<article>"), len(articles))
+        reviewer.assert_called_once()
+        return preview.text
 

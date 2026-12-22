@@ -33,7 +33,7 @@ import urllib.request
 
 payload = json.loads(sys.stdin.read())
 services = payload["services"]
-payload_info = {"trigger": payload.get("trigger")}
+payload_info = {"trigger": payload.get("trigger"), "origin": payload["origin"]}
 
 def _url(service, path):
     if service not in services:
@@ -43,9 +43,9 @@ def _url(service, path):
         suffix = "/" + suffix
     return services[service].rstrip("/") + suffix
 
-def _call(request, timeout):
+def _call(request, timeout, limit=180):
     try:
-        with urllib.request.urlopen(request, timeout=min(max(float(timeout), 1), 180)) as response:
+        with urllib.request.urlopen(request, timeout=min(max(float(timeout), 1), limit)) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:500]
@@ -59,22 +59,23 @@ def api_post(service, path, body=None, timeout=20):
     request = urllib.request.Request(_url(service, path), data=encoded, method="POST", headers={"Content-Type": "application/json"})
     return _call(request, timeout)
 
+def _infer(model, timeout, **body):
+    seconds = min(max(float(timeout), 1), 180)
+    body.update(payload_info["origin"], model=str(model).strip(), timeout=seconds, queue_timeout=900)
+    request = urllib.request.Request(_url("korellm", "/api/inference"), data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    return _call(request, 910 + seconds, limit=1090)
+
 def llm_result(prompt, model="", timeout=60):
-    packet = {"route": "llm", "prompt": str(prompt)}
-    if str(model).strip():
-        packet["model"] = str(model).strip()
-    return api_post("koreagent", "/api/work-packet", {"json_text": json.dumps(packet)}, timeout=min(max(float(timeout), 1), 180))
+    return _infer(model, timeout, kind="chat", messages=[{"role": "user", "content": str(prompt)}])
 
 def llm(prompt, model="", timeout=60):
     return llm_result(prompt, model=model, timeout=timeout)["response"]
 
 def decide(question, state=None, model="", timeout=60):
-    payload = {"route": "system_one", "state": {} if state is None else state, "questions": {"verdict": {"type": "noul", "instructions": str(question)}}}
-    if str(model).strip():
-        payload["model"] = str(model).strip()
-    result = api_post("koreagent", "/api/work-packet", {"json_text": json.dumps(payload)}, timeout=min(max(float(timeout), 1), 180))
-    answers = json.loads(result["response"])
-    return float(answers["verdict"]["noul"])
+    result = _infer(model, timeout, kind="decision", state={} if state is None else state,
+                    questions={"verdict": {"type": "noul", "instructions": str(question)}})
+    return float(result["answers"]["verdict"]["noul"])
 
 judge = decide
 
@@ -289,7 +290,7 @@ def _post_service_json(service: str, path: str, body: dict[str, Any], timeout: f
         headers={"Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=max(1, min(float(timeout), 120))) as response:
+        with urllib.request.urlopen(request, timeout=max(1, min(float(timeout), NODE_TIMEOUT_SECONDS))) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -301,23 +302,21 @@ def _post_service_json(service: str, path: str, body: dict[str, Any], timeout: f
     return payload
 
 
-def _call_llm(prompt: str, model: str, timeout: float) -> dict[str, Any]:
-    packet: dict[str, Any] = {"route": "llm", "prompt": prompt}
-    if model:
-        packet["model"] = model
-    return _post_service_json("koreagent", "/api/work-packet", {"json_text": json.dumps(packet)}, timeout)
+def _infer(origin: dict, model: str, timeout: float, **fields) -> dict[str, Any]:
+    seconds = min(timeout, 120)
+    waiting = min(900, max(1, timeout - seconds))
+    body = dict(origin, model=model, timeout=seconds, queue_timeout=waiting, **fields)
+    return _post_service_json("korellm", "/api/inference", body, min(timeout, seconds + waiting + 10))
 
 
-def _call_decision(question: str, state: dict[str, Any], model: str, timeout: float) -> dict[str, Any]:
-    packet: dict[str, Any] = {
-        "route": "system_one",
-        "state": state,
-        "questions": {"verdict": {"type": "noul", "instructions": question}},
-    }
-    if model:
-        packet["model"] = model
-    result = _post_service_json("koreagent", "/api/work-packet", {"json_text": json.dumps(packet)}, timeout)
-    answers = json.loads(str(result.get("response") or "{}"))
+def _call_llm(prompt: str, model: str, timeout: float, origin: dict) -> dict[str, Any]:
+    return _infer(origin, model, timeout, kind="chat", messages=[{"role": "user", "content": prompt}])
+
+
+def _call_decision(question: str, state: dict[str, Any], model: str, timeout: float, origin: dict) -> dict[str, Any]:
+    result = _infer(origin, model, timeout, kind="decision", state=state,
+                    questions={"verdict": {"type": "noul", "instructions": question}})
+    answers = result["answers"]
     verdict = answers.get("verdict") if isinstance(answers, dict) else None
     probability = float(verdict["noul"]) if isinstance(verdict, dict) and "noul" in verdict else None
     if probability is None:
@@ -329,10 +328,10 @@ def _call_decision(question: str, state: dict[str, Any], model: str, timeout: fl
     }
 
 
-def _execute_llm_node(node: dict, inputs: dict, timeout: float) -> dict[str, Any]:
+def _execute_llm_node(node: dict, inputs: dict, timeout: float, origin: dict) -> dict[str, Any]:
     config = node.get("config") or {}
     prompt = _render_template(str(config.get("prompt_template") or ""), inputs)
-    result = _call_llm(prompt, str(config.get("model") or "").strip(), timeout)
+    result = _call_llm(prompt, str(config.get("model") or "").strip(), timeout, origin)
     return {
         "ok": True,
         "outputs": {
@@ -346,10 +345,10 @@ def _execute_llm_node(node: dict, inputs: dict, timeout: float) -> dict[str, Any
     }
 
 
-def _execute_judge_node(node: dict, inputs: dict, timeout: float) -> dict[str, Any]:
+def _execute_judge_node(node: dict, inputs: dict, timeout: float, origin: dict) -> dict[str, Any]:
     config = node.get("config") or {}
     question = _render_template(str(config.get("question") or ""), inputs)
-    result = _call_decision(question, inputs, str(config.get("model") or "").strip(), timeout)
+    result = _call_decision(question, inputs, str(config.get("model") or "").strip(), timeout, origin)
     probability = float(result["probability"])
     threshold = float(config.get("threshold", 0.7))
     return {
@@ -578,14 +577,18 @@ def fire_trigger(token: str, name: str, payload: dict, outputs: dict | None = No
 
 def _execute_node(node: dict, inputs: dict, timeout: float, context: dict | None = None) -> dict:
     kind = str(node.get("kind") or "python").strip().lower()
+    session = context["session"] if context else {}
+    title = session.get("network", {}).get("title") or "Network"
+    label = node.get("label") or node["id"]
+    origin = {"source": "KoreAgentNetwork", "job": f"{title} / {label}"[:200], "priority": session.get("priority", 2)}
     if kind == "llm":
-        return _execute_llm_node(node, inputs, timeout)
+        return _execute_llm_node(node, inputs, timeout, origin)
     if kind == "judge":
-        return _execute_judge_node(node, inputs, timeout)
+        return _execute_judge_node(node, inputs, timeout, origin)
     root = get_datauser_root()
     root.mkdir(parents=True, exist_ok=True)
     code    = current_wiki_code(node["code"])
-    payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root)}
+    payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root), "origin": origin}
     if "math_html" in code or "math_json" in code:
         payload["math_module"] = math_text.__file__
     if context is not None:
@@ -646,21 +649,22 @@ def run_node(node: dict, inputs: dict, network: dict | None = None, outputs: dic
     return record
 
 
-def run_network(network: dict) -> dict[str, Any]:
+def run_network(network: dict, *, scheduled: bool = False) -> dict[str, Any]:
     """Execute every block in a validated network once, in dependency order."""
     _acquire(network["id"])
     try:
-        return _run_network(network)
+        return _run_network(network, scheduled=scheduled)
     finally:
         _release(network["id"])
 
 
-def _run_network(network: dict) -> dict[str, Any]:
+def _run_network(network: dict, *, scheduled: bool = False) -> dict[str, Any]:
     started  = time.monotonic()
     excluded = 0.0
     order    = _execution_order(network)
     incoming = _incoming(network)
     session  = _new_session(network)
+    session["priority"] = 3 if scheduled else 2
     results  = session["results"]
     timeout = network.get("run_timeout_seconds", RUN_TIMEOUT_SECONDS)
     session["deadline"] = started + timeout

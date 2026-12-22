@@ -15,6 +15,7 @@ export const ICON_SETS = SVG_ICON_SETS;
 export const ICON_FILES = Object.freeze({
   korestack:     'layer-group-svgrepo-com',
   koreagent:     'circuit-svgrepo-com',
+  korellm:       'bolt-svgrepo-com',
   koreagentnetwork: 'signs-post-svgrepo-com',
   koredata:      'database-svgrepo-com',
   korefeed:      'square-rss-svgrepo-com',
@@ -50,6 +51,7 @@ function makePackIcon(iconName, setName = 'dazzle-line') {
 
 export const KORESTACK_ICON     = makePackIcon(ICON_FILES.korestack);
 export const KOREAGENT_ICON     = makePackIcon(ICON_FILES.koreagent);
+export const KORELLM_ICON       = makePackIcon(ICON_FILES.korellm);
 export const KOREAGENTNETWORK_ICON = makePackIcon(ICON_FILES.koreagentnetwork);
 export const KOREDATA_ICON      = makePackIcon(ICON_FILES.koredata);
 export const KOREFEED_ICON      = makePackIcon(ICON_FILES.korefeed);
@@ -82,6 +84,7 @@ export const KOREFILE_ICON       = makePackIcon(ICON_FILES.korefile);
 export const SUITE_ICONS = {
   korestack:     KORESTACK_ICON,
   koreagent:     KOREAGENT_ICON,
+  korellm:       KORELLM_ICON,
   koreagentnetwork: KOREAGENTNETWORK_ICON,
   koredata:      KOREDATA_ICON,
   korefeed:      KOREFEED_ICON,

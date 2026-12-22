@@ -9,9 +9,12 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from typing import Literal
 
+from KoreCommon.datauser_fs import resolve_datauser_path
+from task_operations import attach_operations, delete_operations, init_operations, operation_scope, read_operations
+from task_sources import network_summary, observe
 
 MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 3
 MAX_EXPLORATION_BRANCHES = 3
@@ -23,6 +26,7 @@ INITIAL_STATE_FIELDS = (
     "max_cycles",
     "minutes",
     "max_total_tokens",
+    "mode", "deliverable", "notify", "deadline", "watch_path", "watch_feed", "network_id",
 )
 
 
@@ -38,10 +42,25 @@ class TaskRequest(BaseModel):
     objective: str = Field(min_length=1, max_length=5000)
     criteria:  str = Field(min_length=1, max_length=2000)
     kind: Literal["agent", "demo"] = "agent"
+    mode: Literal["auto", "direct", "batch", "research", "investigate", "monitor", "optimise"] = "auto"
+    deliverable: str = Field(default="", max_length=1000)
+    notify: bool = False
+    deadline: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    watch_path: str = Field(default="", max_length=1000)
+    watch_feed: bool = False
+    network_id: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,128}$")
     interval:   int = Field(default=5, ge=1, le=86400)
     max_cycles: int = Field(default=500, ge=1, le=500)
     minutes:    int = Field(default=1440, ge=1, le=10080)
     max_total_tokens: int = Field(default=2_000_000, ge=10_000, le=100_000_000)
+
+    @model_validator(mode="after")
+    def check_monitor(self):
+        if self.watch_path and self.watch_feed:
+            raise ValueError("Choose either a file or KoreFeed to monitor.")
+        if (self.watch_path or self.watch_feed) and (self.mode != "monitor" or self.kind != "agent"):
+            raise ValueError("A change source requires monitor mode.")
+        return self
 
 
 class PlanItem(BaseModel):
@@ -237,7 +256,7 @@ def evaluate_step(task, runner, clock):
             or step.completion_evidence != task.get("completion_evidence", "")
             or step.unmet_criteria != task.get("unmet_criteria", [])
         )
-        if (step.status == "continue" and step.summary == task["summary"]
+        if (not task.get("mode") and step.status == "continue" and step.summary == task["summary"]
                 and step.next_action == task["next_action"] and not structured_progress):
             raise ValueError("Repeated checkpoint without progress")
         if step.batch_items:
@@ -315,6 +334,7 @@ def evaluate_step(task, runner, clock):
                 and bool(step.completion_evidence.strip())
                 and not step.unmet_criteria
                 and not unfinished_plan
+                and not set(task.get("batch_items", [])).difference(task.get("batch_results", {}))
                 and (task["kind"] != "agent" or step.reviewer_verdict == "accepted")
             )
             if step.status == "completed" and not completion_verified:
@@ -327,6 +347,8 @@ def evaluate_step(task, runner, clock):
                     issues.append("unmet criteria: " + "; ".join(step.unmet_criteria))
                 if unfinished_plan:
                     issues.append("persistent plan has unfinished steps")
+                if set(task.get("batch_items", [])).difference(task.get("batch_results", {})):
+                    issues.append("batch has unfinished items")
                 if task["kind"] == "agent" and step.reviewer_verdict != "accepted":
                     issues.append("separate completion review was not accepted")
                 reason = "Completion rejected: " + "; ".join(issues) + "."
@@ -377,6 +399,7 @@ def evaluate_step(task, runner, clock):
 class TaskStore:
     def __init__(self, root: Path, output: Path, clock=time.time):
         self.path   = root / "persistent_tasks.sqlite3"
+        self.data_root = output
         self.output = output / "PersistenceTest"
         self.clock  = clock
         self._execution_lock = threading.Lock()
@@ -400,6 +423,7 @@ class TaskStore:
             db.execute("CREATE INDEX IF NOT EXISTS schedule ON tasks(status,due)")
             db.execute("CREATE TABLE IF NOT EXISTS events(task TEXT, at REAL, event TEXT, message TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS history ON events(task)")
+            init_operations(db)
             for body, in db.execute("SELECT body FROM tasks WHERE status IN ('pending','sleeping','running','pausing')").fetchall():
                 task = json.loads(body)
                 task["recoveries"] += 1
@@ -408,9 +432,16 @@ class TaskStore:
                     if task["kind"] == "demo":
                         task["status"] = "paused" if task["status"] == "pausing" else "pending"
                         task["cycles"] -= 1
+                    elif task.get("mode") and not any(
+                        op["status"] in ("pending", "uncertain") for op in read_operations(db, task)
+                    ):
+                        task["status"] = "paused" if task["status"] == "pausing" else "pending"
+                        reason = "Restored recorded operations; check unfinished work before continuing."
                     else:
                         task["status"] = "blocked"
+                        task["timeout_review_required"] = True
                         reason = "Interrupted during execution. Check effects before resuming."
+                    task.pop("active_since", None)
                 self.save(db, task, "Recovered", reason)
 
     def save(self, db, task, event, message):
@@ -422,10 +453,15 @@ class TaskStore:
 
     def create(self, request):
         now  = self.clock()
+        if request.deadline is not None and request.deadline <= now:
+            raise ValueError("Choose a future deadline.")
+        if request.watch_path:
+            resolve_datauser_path(request.watch_path, root_dir=self.data_root)
         key  = uuid.uuid4().hex
         task = dict(request.model_dump(), id=key, created=now, run_started=now, run_number=1,
                     due=now, status="pending", cycles=0, retries=0, recoveries=0,
-                    summary="", next_action="Organize the task before execution", note="", criteria_met=None,
+                    summary="", next_action="Start the first verifiable action", note="", criteria_met=None,
+                    active_seconds=0, stalls=0, outputs=[], observation="",
                     last_valid_summary="",
                     completion_evidence="", unmet_criteria=[], organization=None, exploration_plan=[],
                     exploration_results=[], exploration_decision=None, plan=[], plan_history=[],
@@ -435,6 +471,8 @@ class TaskStore:
         if request.kind == "demo":
             task.update(objective="Ten-file persistence test", criteria="Verify 01.txt through 10.txt and summary.txt",
                         interval=30, max_cycles=10, folder=str(self.output / key), next_action="Create 01.txt")
+        if request.network_id:
+            task["network_result"] = network_summary(request.network_id)
         task["initial_state"] = task_initial_state(task)
         with self.connect(True) as db:
             self.save(db, task, "Created", "Waiting for the execution queue")
@@ -450,7 +488,10 @@ class TaskStore:
                            json_extract(body, '$.cycles') AS cycles,
                            json_extract(body, '$.max_cycles') AS max_cycles,
                            json_extract(body, '$.updated') AS updated,
-                           json_extract(body, '$.run_number') AS run_number
+                           json_extract(body, '$.run_number') AS run_number,
+                           json_extract(body, '$.notify') AS notify,
+                           json_extract(body, '$.mode') AS mode,
+                           json_extract(body, '$.activity') AS activity
                     FROM tasks ORDER BY rowid DESC
                 """)]
             return [json.loads(row[0]) for row in db.execute("SELECT body FROM tasks ORDER BY rowid DESC")]
@@ -467,11 +508,30 @@ class TaskStore:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             task = self.load(db, key)
-            if after and not db.execute("SELECT 1 FROM events WHERE task=? AND rowid>?", (key, after)).fetchone():
+            watching = task["status"] == "sleeping" and (task.get("watch_feed") or task.get("watch_path"))
+            if after and not watching and not db.execute("SELECT 1 FROM events WHERE task=? AND rowid>?", (key, after)).fetchone():
                 return None
             task["events"] = [dict(r) for r in db.execute(
                 "SELECT rowid AS seq,at,event,message FROM events WHERE task=? AND rowid>? ORDER BY rowid DESC", (key, after))]
+            attach_operations(db, task)
+            if task.get("active_since") is not None:
+                task["active_seconds"] += max(0, self.clock() - task["active_since"])
             return task
+
+    def preview(self, key, path):
+        with self.connect() as db:
+            task = self.load(db, key)
+            attach_operations(db, task)
+        if path not in task["outputs"]:
+            raise KeyError(path)
+        file = resolve_datauser_path(path, root_dir=self.data_root)
+        if not file.is_file():
+            raise KeyError(path)
+        with file.open("rb") as stream:
+            content = stream.read(1_048_577)
+        if len(content) > 1_048_576 or b"\x00" in content:
+            raise ValueError("Preview requires a text file no larger than 1 MiB.")
+        return content.decode("utf-8-sig")
 
     def delete(self, key, queue=None):
         with self._execution_lock:
@@ -493,13 +553,42 @@ class TaskStore:
                 if task["status"] in ("running", "pausing"):
                     raise ValueError("Pause or stop this task before deleting it.")
                 db.execute("DELETE FROM events WHERE task=?", (key,))
+                delete_operations(db, key)
                 db.execute("DELETE FROM tasks WHERE id=?", (key,))
 
-    def control(self, key, action, note="", objective=None, criteria=None):
+    def control(self, key, action, note="", objective=None, criteria=None, *, extension=None):
         with self.connect(True) as db:
             task   = self.load(db, key)
             status = task["status"]
-            if action == "reopen" and status in ("completed", "cancelled", "failed", "blocked"):
+            if action == "extend" and status in ("paused", "blocked", "failed", "sleeping", "pending"):
+                if task.get("deadline") is not None and self.clock() >= task["deadline"]:
+                    raise ValueError("The absolute deadline has passed. Create a new task with a future deadline.")
+                if not extension or not any(extension.values()):
+                    raise ValueError("Specify an additional budget.")
+                if status == "failed" and not task.get("limit_reached"):
+                    raise ValueError("Only a budget failure can be extended.")
+                for name, amount in extension.items():
+                    if name not in ("minutes", "max_cycles", "max_total_tokens") or amount < 0:
+                        raise ValueError("Invalid budget extension.")
+                    if amount:
+                        task[name] = task.get(name, 0) + amount
+                if status == "failed":
+                    task["status"] = "paused"
+                task.pop("limit_reached", None)
+                event, message = "Extended", "Additional budget: " + json.dumps(extension)
+            elif action == "steer" and task["kind"] == "agent" and status in (
+                "pending", "sleeping", "running", "pausing", "paused", "blocked"
+            ):
+                if not note.strip():
+                    raise ValueError("Enter instructions to steer the task.")
+                task["note"] = note.strip()
+                task["steering_revision"] = task.get("steering_revision", 0) + 1
+                task["stalls"] = 0
+                task["force_check"] = True
+                if status == "sleeping":
+                    task.update(status="pending", due=self.clock())
+                event, message = "Instructions updated", note
+            elif action == "reopen" and status in ("completed", "cancelled", "failed", "blocked"):
                 now = self.clock()
                 run_number = task.get("run_number", 1) + 1
                 run_history = task.get("run_history", [])
@@ -526,6 +615,8 @@ class TaskStore:
                     "quality_review": task.get("quality_review", ""),
                     "review_history": task.get("review_history", []),
                     "tokens_used": task.get("tokens_used", 0),
+                    "active_seconds": task.get("active_seconds", 0),
+                    "outputs": task.get("outputs", []),
                     "max_total_tokens": task.get("max_total_tokens"),
                 })
                 initial_state = task_initial_state(task)
@@ -536,10 +627,16 @@ class TaskStore:
                 if not initial_state.get("objective") or not initial_state.get("criteria"):
                     raise ValueError("A retry requires a non-empty objective and success criteria.")
                 task.update(initial_state)
+                task.setdefault("mode", "auto")
                 task["initial_state"] = initial_state
+                for field in ("baseline", "limit_reached", "active_since", "force_check",
+                              "steering_revision", "first_output_at", "monitor_retries"):
+                    task.pop(field, None)
                 task.update(status="pending", due=now, run_started=now,
+                            active_seconds=0, stalls=0, outputs=[], observation="",
                             run_number=run_number, cycles=0, retries=0, summary="",
-                            next_action="Organize the task before execution", note=note, criteria_met=None,
+                            next_action="Start the first verifiable action",
+                            note=note, criteria_met=None,
                             last_valid_summary="",
                             completion_evidence="", unmet_criteria=[], organization=None,
                             batch_items=[], batch_results={},
@@ -556,6 +653,7 @@ class TaskStore:
             elif status in ("completed", "cancelled", "failed"):
                 raise ValueError("This task has ended")
             elif action == "cancel":
+                self._stop_timer(task)
                 task["status"] = "cancelled"
                 event = action.capitalize()
                 message = note or "Requested by user"
@@ -571,7 +669,8 @@ class TaskStore:
                         "A work session timed out or was interrupted. Review its log and side effects, "
                         "then describe that review in Instructions before resuming."
                     )
-                task.update(status="pending", due=self.clock(), retries=0)
+                task.update(status="pending", due=self.clock(), retries=0, stalls=0,
+                            monitor_retries=0, force_check=True)
                 if note:
                     task["note"] = note
                 task["timeout_review_required"] = False
@@ -607,6 +706,7 @@ class TaskStore:
             task = self.load(db, key)
             if task["status"] not in ("running", "pausing"):
                 return
+            self._stop_timer(task)
             task.update(
                 status="blocked",
                 timeout_review_required=True,
@@ -636,30 +736,114 @@ class TaskStore:
             with self._execution_lock:
                 self._executing.discard(key)
 
+    def _stop_timer(self, task):
+        start = task.pop("active_since", None)
+        if start is not None:
+            task["active_seconds"] = task.get("active_seconds", 0) + max(0, self.clock() - start)
+
+    def _limit(self, task):
+        if task.get("deadline") is not None and self.clock() >= task["deadline"]:
+            return "Absolute deadline reached"
+        if task.get("max_total_tokens") is not None and task.get("tokens_used", 0) >= task["max_total_tokens"]:
+            return "Total model-token budget reached"
+        if task["cycles"] >= task["max_cycles"]:
+            return "Cycle limit reached"
+        if task.get("mode"):
+            if task.get("active_seconds", 0) >= task["minutes"] * 60:
+                return "Active processing time limit reached"
+        elif self.clock() >= task.get("run_started", task["created"]) + task["minutes"] * 60:
+            return "Elapsed time limit reached"
+        return ""
+
+    def _schedule(self, task, delay):
+        due = self.clock() + delay
+        if task.get("deadline") is not None:
+            due = min(due, task["deadline"])
+        if not task.get("mode"):
+            due = min(due, task.get("run_started", task["created"]) + task["minutes"] * 60)
+        task["due"] = due
+
+    @staticmethod
+    def _progress(task):
+        completed = {
+            (op["tool"], op.get("fingerprint") or op.get("reference"))
+            for op in task["operations"] if op["status"] == "completed"
+        }
+        return completed, set(task.get("batch_results", {})), bool(task.get("batch_items"))
+
     def _execute(self, key, runner):
+        # Poll outside the write transaction. A pause or cancellation during a slow
+        # feed request must still prevent the worker starting.
+        with self.connect() as db:
+            try:
+                snapshot = self.load(db, key)
+            except KeyError:
+                return
+        if snapshot["status"] not in ("pending", "sleeping") or snapshot["due"] > self.clock():
+            return
+        watching = snapshot.get("watch_path") or snapshot.get("watch_feed")
+        observation_error = None
+        if watching and not self._limit(snapshot):
+            try:
+                baseline, observation = observe(snapshot, self.data_root)
+            except (OSError, ValueError, KeyError) as exc:
+                observation_error = str(exc) or type(exc).__name__
         with self.connect(True) as db:
             try:
                 task = self.load(db, key)
             except KeyError:
                 return
-            if task["status"] not in ("pending", "sleeping") or task["due"] > self.clock():
+            if (task["status"] not in ("pending", "sleeping") or task["due"] > self.clock()
+                    or task.get("run_number") != snapshot.get("run_number")):
                 return
-            token_limit = task.get("max_total_tokens")
-            if token_limit is not None and task.get("tokens_used", 0) >= token_limit:
-                task["status"] = "failed"
-                self.save(db, task, "Limit", "Total model-token budget reached")
+            limit = self._limit(task)
+            if limit:
+                task.update(status="failed", limit_reached=True)
+                self.save(db, task, "Limit", limit)
                 return
-            run_started = task.get("run_started", task["created"])
-            if task["cycles"] >= task["max_cycles"] or self.clock() >= run_started + task["minutes"] * 60:
-                task["status"] = "failed"
-                self.save(db, task, "Limit", "Cycle or elapsed time limit reached")
-                return
+            if watching:
+                if observation_error:
+                    count = task.get("monitor_retries", 0) + 1
+                    task.update(monitor_retries=count, status="sleeping" if count <= 3 else "blocked")
+                    self._schedule(task, 30 * 2 ** min(count - 1, 2))
+                    self.save(db, task, "Monitor unavailable", observation_error)
+                    return
+                task["monitor_retries"] = 0
+                if task.get("watch_feed") and "baseline" not in task and not task.get("force_check"):
+                    task.update(baseline=baseline, status="sleeping",
+                                observation="KoreFeed baseline recorded. Waiting for new incoming entries.",
+                                next_action="Check new entries against the requested condition.")
+                    self._schedule(task, task["interval"])
+                    self.save(db, task, "Watching", task["observation"])
+                    return
+                task["observation"] = observation
+                if ("baseline" in task and baseline == task["baseline"] and not task.get("retries")
+                        and not task.get("force_check")):
+                    self._schedule(task, task["interval"])
+                    task["status"] = "sleeping"
+                    db.execute("UPDATE tasks SET status=?, due=?, body=? WHERE id=?",
+                               ("sleeping", task["due"], json.dumps(task), key))
+                    return
             task["cycles"] += 1
             task["status"]  = "running"
+            task["active_since"] = self.clock()
+            task["active_seconds"] = task.get("active_seconds", 0)
             self.save(db, task, "Started", task["next_action"])
-        status, delay, event, message = evaluate_step(task, runner, self.clock)
+            attach_operations(db, task)
+        before = self._progress(task)
+        previous_count = len(task["operations"])
+        if task.get("mode") and task["kind"] == "agent":
+            def run(current):
+                with operation_scope(self, current):
+                    return runner(current)
+        else:
+            run = runner
+        status, delay, event, message = evaluate_step(task, run, self.clock)
+        self._stop_timer(task)
         with self.connect(True) as db:
             current = self.load(db, key)
+            if current.get("run_number") != task.get("run_number"):
+                return
             if current["status"] not in ("running", "pausing"):
                 if current["status"] == "blocked" and task["tokens_used"] > current.get("tokens_used", 0):
                     interruption = current.get("activity", "")
@@ -672,12 +856,42 @@ class TaskStore:
                         + interruption,
                     )
                 return
-            if current["status"] == "pausing" and status == "sleeping":
+            attach_operations(db, task)
+            new_operations = task["operations"][previous_count:]
+            for op in new_operations:
+                if op["status"] in ("uncertain", "pending") or op["summary"].startswith("Explicit permission required"):
+                    status, event, message = "blocked", "Review required", op["summary"]
+                    task.update(next_action=message, criteria_met=False, completion_evidence="",
+                                timeout_review_required=op["status"] in ("uncertain", "pending"))
+                    break
+            if task["outputs"]:
+                task.setdefault("first_output_at", next(op["at"] for op in task["operations"] if "path" in op))
+            if watching and not task["retries"] and event == "Checkpoint":
+                task["baseline"] = baseline
+            task["force_check"] = False
+            if (task.get("mode") and task["kind"] == "agent" and status == "sleeping"
+                    and task["mode"] != "monitor" and not task["retries"]):
+                task["stalls"] = 0 if self._progress(task) != before else task.get("stalls", 0) + 1
+                if task["stalls"] == 2:
+                    task["next_action"] = "Change approach. No new operation or batch result in two turns. " + task["next_action"]
+                if task["stalls"] >= 3:
+                    status, event = "blocked", "Review required"
+                    message = "No new successful operation or batch result in three turns. Supply a different approach."
+                    task["next_action"] = message
+            task.pop("operations")
+            if current.get("steering_revision") != task.get("steering_revision"):
+                task.update(note=current["note"], steering_revision=current["steering_revision"],
+                            force_check=True, stalls=0, criteria_met=False)
+                if status in ("completed", "sleeping"):
+                    status, delay, event = "sleeping", 0, "Redirected"
+                    task["next_action"] = "Apply the updated user instructions and recheck the result."
+                    message = task["next_action"]
+            if status == "sleeping" and current["status"] == "pausing":
                 status = "paused"
-            if status == "sleeping" and task["cycles"] >= task["max_cycles"]:
-                status = "failed"
-                message += " (cycle limit reached)"
-            deadline = task.get("run_started", task["created"]) + task["minutes"] * 60
-            task.update(status=status, due=min(self.clock() + delay, deadline))
+            if status in ("sleeping", "failed") and (limit := self._limit(task)):
+                status, event, message = "failed", "Limit", limit
+                task["limit_reached"] = True
+            self._schedule(task, delay)
+            task["status"] = status
             self.save(db, task, event, message)
 

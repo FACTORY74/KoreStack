@@ -29,33 +29,16 @@ const CSS_WRAP_ACTIVE  = "is-on";
 
 // All registered slash commands - used for command-name tab completion.
 const _ALL_COMMANDS = [
-    "/help", "/llmserver", "/llmserverconfig", "/systemone", "/ctx", "/rounds", "/timeout",
-    "/stopmodel", "/stoprun",
+    "/help", "/rounds", "/stoprun",
     "/clearmemory", "/reskill", "/sandbox", "/tools",
     "/deletelogs",
     "/workflow", "/workflows",
-    "/version", "/defaults", "/chat", "/kccompress", "/workspace",
+    "/version", "/chat", "/kccompress", "/workspace",
     "/comms",
 ];
 
 // Sub-commands for /chat.
 const _CHAT_SUBS = ["new", "name", "list", "resume", "resumecopy", "park", "delete", "info"];
-
-// Sub-commands for /llmserverconfig.
-const _LLMSERVERCFG_SUBS = ["model", "ctx", "cpugpu", "systemone"];
-const _SYSTEMONE_SUBS    = ["status", "model"];
-const _LLMSERVER_SUBS    = ["ollama", "lmstudio"];
-const _LLMSERVER_CONFIGS = ["forcecpu", "forcegpu", "autogpu"];
-const _SUGGEST_HINTS     = {
-    "/systemone": "System One decision model: status | model list | model <name>",
-    systemone: "Configure the System One decision model",
-    cpugpu:    "Set Ollama CPU/GPU model placement",
-    forcecpu:  "No GPU: run the model entirely on CPU",
-    forcegpu:  "Request all model layers on the GPU",
-    autogpu:   "Let Ollama choose CPU/GPU placement",
-    ollama:    "Use an Ollama server",
-    lmstudio:  "Use an LM Studio server",
-};
 
 // Sub-commands for /tools.
 const _TOOLS_SUBS = ["active", "all"];
@@ -87,11 +70,14 @@ let _queueResizeObserver  = null;
 let _currentLogPath       = "";
 let _logScrollCtl      = null;
 let _chatScrollCtl     = null;
+let _historyRevision = 0;
+let _replyTimer = null;
+const _liveRuns = new Set();
 let _logLineLimit      = MAX_LOG_LINES_LIVE;
 let _sessionTitle      = "";
 
 // Tab-completion state.
-let _completions  = { sessions: [], workflow_names: [], models: [] };
+let _completions  = { sessions: [], workflow_names: [] };
 let _suggestItems = [];   // current filtered candidate list
 let _suggestIdx   = -1;   // highlighted row index (-1 = none)
 let _suggestBase  = "";   // portion of input before the completion token
@@ -682,6 +668,21 @@ async function logNavStep(delta) {
 // MARK: CHAT
 // ====================================================================================================
 
+async function makePersistent() {
+    const { kcuiAlert } = await import("/ui-elements/assets/js/dialogs.js");
+    const prompts = Array.from(dom.chat().querySelectorAll(".chat-msg.user .msg-text"), el => el.textContent.trim());
+    prompts.push(dom.input().value.trim());
+    const turns = prompts.filter(text => text && !text.startsWith("/"));
+    if (!turns.length) return kcuiAlert("Make persistent", "Type an objective or choose a conversation first.");
+    try {
+        // Keep the draft in this tab, never in the URL or a server-side task until reviewed.
+        sessionStorage.setItem("koreagent.taskDraft", JSON.stringify(turns.slice(-5)));
+    } catch {
+        return kcuiAlert("Draft unavailable", "Allow session storage to preview the brief, or create it from Persistent tasks.");
+    }
+    window.location.assign("/tasks#delegate");
+}
+
 function appendChatMessage(role, text, meta) {
     const el    = dom.chat();
     const wrap  = document.createElement("div");
@@ -723,12 +724,13 @@ function appendChatLine(wrap, text) {
     if (_chatScrollCtl) _chatScrollCtl.followSoon();
 }
 
-function appendThinking(runId) {
+function appendThinking(runId, text = "thinking...") {
     const el   = dom.chat();
     const wrap = document.createElement("div");
     wrap.className = "chat-thinking";
     wrap.setAttribute("data-run-id", runId);
-    wrap.textContent = "thinking...";
+    wrap.setAttribute("role", "status");
+    wrap.textContent = text;
     el.appendChild(wrap);
     if (_chatScrollCtl) _chatScrollCtl.followSoon();
 }
@@ -742,13 +744,24 @@ function removeThinking(runId) {
 // MARK: RUN STREAM (SSE per prompt)
 // ====================================================================================================
 
-function listenRun(runId) {
+function listenRun(runId, sessionId) {
     // Each run gets its own EventSource so concurrent in-flight requests
     // do not cancel each other.
     const es = new EventSource(API_BASE + "/runs/" + encodeURIComponent(runId) + "/stream");
     let progressWrap = null;
+    _liveRuns.add(runId);
+
+    function closeRun() {
+        _liveRuns.delete(runId);
+        removeThinking(runId);
+        es.close();
+    }
 
     es.onmessage = e => {
+        if (sessionId !== _sessionId) {
+            closeRun();
+            return;
+        }
         try {
             const ev = JSON.parse(e.data);
             if (ev.type === "start") {
@@ -779,13 +792,13 @@ function listenRun(runId) {
                 } else {
                     appendChatMessage("agent", ev.response, meta);
                     // Refresh the history cache silently so the next page load is instant.
-                    apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/history").then(d => {
-                        if (!d) return;
+                    apiFetch("/sessions/" + encodeURIComponent(sessionId) + "/history").then(d => {
+                        if (!d || sessionId !== _sessionId) return;
                         if (typeof d.title === "string") {
                             _setChatPanelTitle(_resolveSessionTitle(_sessionId, d.title));
                         }
                         if (Array.isArray(d.turns)) {
-                            try { localStorage.setItem("maf_history_" + _sessionId, JSON.stringify(d.turns)); } catch (_) {}
+                            try { localStorage.setItem("maf_history_" + sessionId, JSON.stringify(d.turns)); } catch (_) {}
                         }
                     });
                 }
@@ -794,14 +807,14 @@ function listenRun(runId) {
                 appendChatMessage("agent", "[Error: " + ev.message + "]");
             } else if (ev.type === "rename_session") {
                 // Same chat, file renamed - update routing ID and title in-place; no history replay.
+                sessionId = ev.session_id;
                 _sessionId = ev.session_id;
                 _setChatPanelTitle(_resolveSessionTitle(ev.session_id, ev.name));
                 _loadCompletions();
             } else if (ev.type === "switch_session") {
                 _applySessionSwitch(ev.session_id, ev.name || "");
             } else if (ev.type === "done") {
-                removeThinking(runId);
-                es.close();
+                closeRun();
                 refreshQueue();
             }
         } catch (err) {
@@ -810,8 +823,8 @@ function listenRun(runId) {
     };
 
     es.onerror = () => {
-        removeThinking(runId);
-        es.close();
+        closeRun();
+        if (sessionId === _sessionId) _loadSessionHistory(sessionId, true);
     };
 }
 
@@ -828,29 +841,50 @@ function _renderSessionTurns(turns) {
     }
 }
 
-async function _loadSessionHistory(sessionId) {
+async function _loadSessionHistory(sessionId, refresh = false) {
+    const revision = ++_historyRevision;
+    clearTimeout(_replyTimer);
     _setChatPanelTitle(_resolveSessionTitle(sessionId, _sessionTitle));
     // Render from cache immediately so the panel is populated before the network responds.
     const cacheKey = "maf_history_" + sessionId;
     const cached = (() => { try { const r = localStorage.getItem(cacheKey); return r ? JSON.parse(r) : null; } catch (_) { return null; } })();
-    if (cached && Array.isArray(cached)) {
+    if (!refresh && Array.isArray(cached)) {
         _renderSessionTurns(cached);
     }
-    // Fetch fresh data and update the panel.
-    const data = await apiFetch("/sessions/" + encodeURIComponent(sessionId) + "/history");
-    if (!data) return;
-    if (typeof data.title === "string") {
-        _setChatPanelTitle(_resolveSessionTitle(sessionId, data.title));
+
+    const path = "/sessions/" + encodeURIComponent(sessionId) + "/history";
+    const current = () => revision === _historyRevision && sessionId === _sessionId;
+    async function load(polling) {
+        if (!current()) return;
+        const data = await apiFetch(path + (polling ? "?wait_for_reply=true" : ""));
+        if (!current()) return;
+        if (!data) {
+            if (polling) _replyTimer = setTimeout(() => load(true), POLL_QUEUE_MS);
+            return;
+        }
+        if (typeof data.title === "string") {
+            _setChatPanelTitle(_resolveSessionTitle(sessionId, data.title));
+        }
+        const pending = data.status === "waiting_agent" || data.status === "agent_processing";
+        if (Array.isArray(data.turns) && !_liveRuns.size) {
+            const json = JSON.stringify(data.turns);
+            try { localStorage.setItem(cacheKey, json); } catch (_) {}
+            if (refresh || polling || json !== JSON.stringify(cached)) {
+                clearChatPanel();
+                _renderSessionTurns(data.turns);
+            }
+        }
+        if (pending || (polling && _liveRuns.size)) {
+            if (!_liveRuns.size) {
+                removeThinking("restored");
+                appendThinking("restored", data.status === "waiting_agent" ? "queued..." : "thinking...");
+            }
+            _replyTimer = setTimeout(() => load(true), POLL_QUEUE_MS);
+        } else {
+            removeThinking("restored");
+        }
     }
-    if (!Array.isArray(data.turns)) return;
-    const turns = data.turns;
-    try { localStorage.setItem(cacheKey, JSON.stringify(turns)); } catch (_) {}
-    // Only re-render if the content differs from what was already shown from cache.
-    const cachedJson = cached ? JSON.stringify(cached) : null;
-    if (cachedJson !== JSON.stringify(turns)) {
-        clearChatPanel();
-        _renderSessionTurns(turns);
-    }
+    await load(false);
 }
 
 // ====================================================================================================
@@ -908,6 +942,7 @@ function submitPrompt() {
 }
 
 async function _dispatchPrompt(text) {
+    const sessionId = _sessionId;
     // The endpoint dispatches slash commands directly and persists regular prompts through KoreChat.
     const data = await apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/prompt", {
         method:  "POST",
@@ -921,7 +956,7 @@ async function _dispatchPrompt(text) {
         appendChatMessage("agent", "[Error: could not reach API]");
         return;
     }
-    listenRun(data.run_id);
+    if (sessionId === _sessionId) listenRun(data.run_id, sessionId);
 }
 
 
@@ -976,47 +1011,8 @@ function _parseSuggestContext(value) {
         return null;
     }
 
-    if (cmd === "/llmserver") {
-        const subSpace = rest.indexOf(" ");
-        if (subSpace === -1) {
-            return { pool: _LLMSERVER_SUBS, prefix: rest, base: "/llmserver " };
-        }
-        const sub      = rest.slice(0, subSpace).toLowerCase();
-        const arg1Base = value.slice(0, firstSpace + 1 + subSpace + 1);
-        const arg1Text = value.slice(arg1Base.length);
-        return null;
-    }
-
     if (cmd === "/workspace") {
         return { pool: _WORKSPACE_SUBS, prefix: rest, base: "/workspace " };
-    }
-
-    if (cmd === "/llmserverconfig" || cmd === "/systemone") {
-        const nested = cmd === "/llmserverconfig" && rest.startsWith("systemone ");
-        const systemOne = cmd === "/systemone" || nested;
-        const base = nested ? "/llmserverconfig systemone " : `${cmd} `;
-        const args = value.slice(base.length);
-        const subSpace = args.indexOf(" ");
-        if (subSpace === -1) {
-            return { pool: systemOne ? _SYSTEMONE_SUBS : _LLMSERVERCFG_SUBS, prefix: args, base };
-        }
-        const sub      = args.slice(0, subSpace);
-        const arg1Base = `${base}${sub} `;
-        const arg1Text = value.slice(arg1Base.length);
-        if (sub === "model" && !arg1Text.includes(" ")) {
-            return { pool: ["list", ..._completions.models], prefix: arg1Text.trimEnd(), base: arg1Base };
-        }
-        if (!systemOne && sub === "cpugpu" && !arg1Text.includes(" ")) {
-            return { pool: _LLMSERVER_CONFIGS, prefix: arg1Text.trimEnd(), base: arg1Base };
-        }
-        return null;
-    }
-
-    if (cmd === "/model") {
-        if (!rest.includes(" ")) {
-            return { pool: _completions.models, prefix: rest.trimEnd(), base: "/model " };
-        }
-        return null;
     }
 
     if (cmd === "/workflow") {
@@ -1090,7 +1086,6 @@ function _renderSuggest() {
         const row = document.createElement("div");
         row.className  = "suggest-item" + (i === _suggestIdx ? " active" : "");
         row.textContent = item;
-        if (_SUGGEST_HINTS[item]) row.title = _SUGGEST_HINTS[item];
         row.addEventListener("mousedown", e => {
             e.preventDefault();   // prevent textarea from losing focus
             _selectSuggest(i);
@@ -1306,6 +1301,7 @@ function init() {
     $("webskills-btn")?.addEventListener("click", toggleWebSkills);
     $("wrap-btn-chat")?.addEventListener("click", () => { toggleWrap("chat-body", "wrap-btn-chat"); });
     $("btn-tasks")?.addEventListener("click", () => window.location.assign("/tasks"));
+    $("make-persistent")?.addEventListener("click", makePersistent);
     $("btn-skills-catalog")?.addEventListener("click", () => {
         window.location.href = "/skills-catalog";
     });

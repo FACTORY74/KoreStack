@@ -24,6 +24,11 @@ from input_layer import slash_commands
 
 
 class SlashCommandRegistryTests(unittest.TestCase):
+    def test_model_management_is_not_available_in_chat(self) -> None:
+        for command in ("/model", "/llmserver", "/llmserverconfig", "/systemone", "/stopmodel", "/timeout", "/defaults"):
+            self.assertNotIn(command, slash_commands._REGISTRY)
+            self.assertNotIn(command, slash_commands._DESCRIPTIONS)
+
     def test_retired_commands_are_not_registered(self) -> None:
         for command in {"/test", "/testtrend", "/newchat", "/task", "/tasks", "/ctx", "/kccompress", "/cronprompt", "/cronprompts", "/unittest", "/systemtest", "/systemtesttrend", "/planning", "/workflow", "/workflows"}:
             self.assertNotIn(command, slash_commands._REGISTRY)

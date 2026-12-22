@@ -91,7 +91,6 @@ from llm_client import get_ollama_offload_mode
 from llm_client import get_ollama_sampling_config
 from llm_client import get_ollama_ps_rows
 from llm_client import is_llm_running
-from llm_client import list_ollama_models
 from execution_queue import task_queue
 from persistent_tasks import TaskStore
 from api.routes_tasks import agent_step, register_task_routes
@@ -255,13 +254,8 @@ def get_completions():
     except HTTPException:
         pass
 
-    try:
-        models = list_ollama_models(start_if_needed=False)
-    except Exception:
-        models = []
     return {
         "sessions": sessions,
-        "models": models,
     }
 
 

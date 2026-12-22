@@ -1,7 +1,11 @@
 # KoreAgent Persistent Mode - Review and improvement plan
 
 **Review date:** 22 December 2026  
-**Status:** Recommendations, not implemented
+**Status:** New worker and task interface implemented. See the [operating guide](KoreAgent/README.md#persistent-tasks). The findings below describe the previous implementation.
+
+**Validation:** The offline replay used ten previously written AINews articles, a simulated interruption after four writes and a malformed worker checkpoint after the remaining six. The local digest assembled with ten distinct source URLs and no repeated writes. A separate synthetic digest exercised exactly 300 words per entry. These tests use scripted worker and reviewer responses, not a new live-model editorial run.
+
+**Scope:** Monitoring uses change detection on scheduled polls. Network integration imports saved run evidence, links to the editor and exports a reviewable procedure, not an automatically deployed network. Live editorial quality and comparative model costs still need benchmarking.
 
 KoreAgent has a sophisticated persistence mechanism, but the saved task history shows how much effort the agent can spend managing its own execution without delivering a verified result.
 

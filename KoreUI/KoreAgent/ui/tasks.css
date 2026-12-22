@@ -27,6 +27,7 @@ hr { margin: 24px 0; }
 .task-row .row { flex: 1; min-width: 0; border-top: 0; }
 .task-row button { flex: 0 0 auto; }
 .row strong { display: block; margin: 6px 0; }
+.row small { display: block; margin-top: 4px; }
 .entry time { display: block; }
 .plan-list { padding-left: 22px; }
 .plan-item { margin: 10px 0; }
@@ -39,7 +40,20 @@ hr { margin: 24px 0; }
 .sleeping, .pending { color: #639fea; }
 .paused, .blocked { color: #da982f; }
 .failed, #error { color: #e27474; }
-#controls { display: flex; gap: 8px; flex-wrap: wrap; }
+#workspace .kcui-btn { border-radius: 0; }
+.actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#workspace details { margin: 16px 0; }
+#workspace summary { cursor: pointer; color: var(--text-hi); margin-bottom: 10px; }
+#workspace h2:not(:first-child), #outputs, #progress:not(:empty), #network-result { margin-top: 22px; }
+#workspace .limits { align-items: end; }
+#create { margin-bottom: 24px; }
+#inspection h1, #remaining { white-space: pre-wrap; }
+#remaining { margin: 18px 0; font-size: .88rem; line-height: 1.65; }
+#error:not(:empty) { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 12px; }
+.output { justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--border); }
+#preview { margin-top: 14px; }
+#workspace pre { max-height: 48vh; padding: 12px; border: 1px solid var(--border); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#activity, #list { max-height: 70vh; overflow: auto; }
 progress { width: 100%; accent-color: #40be97; }
 @media (max-width: 780px) {
     .columns { grid-template-columns: minmax(0,1fr); }

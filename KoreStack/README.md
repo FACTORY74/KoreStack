@@ -20,9 +20,11 @@ UI assets are in `KoreUI/KoreStack/` and are served live, so there is no build s
 ## Landing page
 
 - **Paths**: suite root, data root, and the datacontrol and datauser folders in use
-- **Ollama State**: Ollama version, the configured and loaded chat model, the System One model and its statistics
-- **Model warmup**: starting Ollama from KoreStack asynchronously preloads the configured chat and System One models, retaining them to avoid a first-prompt runner startup delay.
+- **KoreLLM**: provider, selected models, queue and daily activity. Open **Activity & models** for the timeline and provider controls.
 - **Services**: one card per service with health, port, and a link to its UI
+
+KoreLLM is the inference service, separate from Ollama process management. The supervisor launches `KoreLLM/main.py` before KoreAgent and publishes the `korellm` UI address (default `http://127.0.0.1:29619/ui`) in `KORE_SUITE_URLS` and `/suite-urls`. The endpoint explorer reads its `/__endpoint_manifest`.
+
 The supervisor resolves its selected service registry at startup. Restart KoreStack
 after changing the service registry; refreshing the browser alone cannot add a new
 service card. Disabled or unselected services do not receive dashboard cards.
@@ -42,4 +44,4 @@ Ports, hosts, and enablement come from `config/korestack_config.json` (`services
 | Startup exits before launching children | Run with `--dry-run` to inspect the plan |
 | Health stays red | The service port is wrong or the child exited; check its log |
 | Dashboard unreachable | `services.korestack.port` (29600) is busy |
-| Ollama panel is empty | The Ollama host in `config/koreagent_config.json` is unreachable |
+| KoreLLM panel is unavailable | Check the KoreLLM service and its configured suite URL |

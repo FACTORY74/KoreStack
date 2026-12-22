@@ -221,9 +221,9 @@ def api_save_run_state(network_id: str, body: RunStateBody) -> dict:
 
 
 @app.post("/api/networks/{network_id}/run", response_model=NetworkRunResponse)
-def api_run_network(network_id: str) -> dict:
+def api_run_network(network_id: str, scheduled: bool = False) -> dict:
     try:
-        run = run_network(load_network(network_id))
+        run = run_network(load_network(network_id), scheduled=scheduled)
         save_run_state(network_id, run, {})
         return {"run": run}
     except NetworkBusy as exc:

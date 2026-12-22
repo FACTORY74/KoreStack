@@ -46,43 +46,28 @@
           </section>
         </div>
 
-        <div class="kcui-workspace__region stack-region">
-          <section class="panel kcui-panel ollama-panel" data-ollama-panel>
-            <div class="ollama-header kcui-panel-header">
-              <div>
-                <p class="eyebrow">Ollama State</p>
-                <p>Local model runtime, managed by KoreStack.</p>
-              </div>
-              <span class="ollama-state ollama-state--{{ 'up' if ollama.server_running else 'down' }}" data-ollama-state>
-                <span class="dot"></span>
-                <span data-ollama-field="state">{{ 'Running' if ollama.server_running else 'Stopped' }}</span>
-              </span>
+        {% set llm = service_rows | selectattr('slug', 'equalto', 'korellm') | first %}
+        <div class="kcui-workspace__region stack-region" id="llm-region" {% if not llm %}hidden{% endif %}>
+          <section class="panel kcui-panel llm-panel">
+            <div class="kcui-panel-header kcui-inline kcui-inline--wrap kcui-inline--between">
+              <p class="eyebrow">KoreLLM</p>
+              <span id="llm-status" role="status">Connecting…</span>
+              <a class="kcui-btn" id="llm-url" {% if llm %}href="{{ llm.url }}"{% endif %}>Activity &amp; models</a>
             </div>
-            <div class="kcui-panel-body ollama-body">
-              <dl class="ollama-details">
-                <div><dt>Configured model</dt><dd data-ollama-field="configured-model">{{ ollama.configured_model or 'Not available' }}</dd></div>
-                <div><dt>Loaded models</dt><dd data-ollama-field="loaded-models">{{ ollama.loaded_models | join(', ') or 'None' }}</dd></div>
-                <div><dt>System One model</dt><dd data-ollama-field="system-one-model">{{ ollama.system_one_model or 'Not available' }}</dd></div>
-                <div><dt>System One stats</dt><dd data-ollama-field="system-one-stats">{{ ollama.system_one_stats or 'Not available' }}</dd></div>
-                <div><dt>Backend</dt><dd data-ollama-field="backend">{{ ollama.backend or 'ollama' }}{{ ' v' ~ ollama.version if ollama.version else '' }}</dd></div>
-                <div><dt>Host</dt><dd data-ollama-field="host">{{ ollama.host }}</dd></div>
-                <div><dt>Context</dt><dd data-ollama-field="num-ctx">{{ ollama.num_ctx if ollama.num_ctx is not none else 'Not available' }}</dd></div>
-                <div><dt>Max output</dt><dd data-ollama-field="max-predict">{{ ollama.max_predict if ollama.max_predict is not none else 'Not available' }}</dd></div>
-                <div><dt>Offload</dt><dd data-ollama-field="offload">{{ ollama.offload_mode or 'Not available' }}</dd></div>
-                <div><dt>Sampling</dt><dd data-ollama-field="sampling">{{ ollama.sampling_summary or 'Not available' }}</dd></div>
-                <div><dt>Management</dt><dd data-ollama-field="management">{{ ollama.management }}</dd></div>
+            <div class="kcui-panel-body" id="llm-body" hidden>
+              <dl class="llm-details">
+                <div><dt>Provider</dt><dd id="llm-provider"></dd></div>
+                <div><dt>Chat model</dt><dd id="llm-chat"></dd></div>
+                <div><dt>Decision model</dt><dd id="llm-decision"></dd></div>
+                <div><dt>Active / slots</dt><dd id="llm-active"></dd></div>
+                <div><dt>Waiting</dt><dd id="llm-waiting"></dd></div>
+                <div><dt>Calls today</dt><dd id="llm-calls"></dd></div>
+                <div><dt>Tokens today</dt><dd id="llm-tokens"></dd></div>
+                <div><dt>1 slot utilisation today</dt><dd id="llm-utilisation"></dd></div>
               </dl>
-              <div class="ollama-controls">
-                <span class="ollama-notice" data-ollama-field="notice" aria-live="polite"></span>
-                <div class="ollama-actions" aria-label="Ollama controls">
-                  <button class="kcui-btn ollama-action ollama-action--start" type="button" data-ollama-action="start">Start Ollama</button>
-                  <button class="kcui-btn ollama-action ollama-action--stop" type="button" data-ollama-action="stop">Stop Ollama</button>
-                </div>
-              </div>
             </div>
           </section>
         </div>
-
         <div class="kcui-workspace__region stack-region">
           <section class="panel kcui-panel services-panel">
             <div class="services-header kcui-panel-header">

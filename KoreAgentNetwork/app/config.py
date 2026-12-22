@@ -1,4 +1,5 @@
 from __future__ import annotations
+from urllib.parse import urljoin
 
 from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir, get_suite_urls_map, load_suite_config
 
@@ -42,4 +43,6 @@ def suite_services() -> dict[str, str]:
             urls.setdefault(str(name), f"http://{service.get('host') or host}:{int(service['port'])}")
         except (KeyError, TypeError, ValueError):
             continue
+    if "korellm" in urls:
+        urls["korellm"] = urljoin(urls["korellm"], "/").rstrip("/")
     return urls

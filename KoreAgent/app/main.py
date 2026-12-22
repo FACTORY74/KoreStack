@@ -199,6 +199,7 @@ def _attach_child_to_kill_on_close_job(pid: int):
 _maybe_reexec_into_project_venv()
 
 import llm_client as llm_client
+import llm_hub
 from api.startup import run_api_mode
 from api.state import update_startup_state
 from KoreCommon.service_logging import configure_service_logging
@@ -362,7 +363,7 @@ def _run(args, logger, log_path) -> None:
     register_llm_call_logger(logger.log_file_only)
 
     # Set the active host once; all subsequent LLM calls use this value.
-    llm_client.configure_host(args.llmhost)
+    llm_hub.configure(args.llmhost)
     runtime_config = load_runtime_config()
     llm_client.configure_ollama_sampling_options(
         temperature         = runtime_config.get("temperature", 0.8),
@@ -375,8 +376,8 @@ def _run(args, logger, log_path) -> None:
     catalog_mtime  = SKILLS_CATALOG_PATH.stat().st_mtime if SKILLS_CATALOG_PATH.exists() else 0.0
 
     config = OrchestratorConfig(
-        resolved_model      = args.model,
-        system_one_model    = args.system_one_model,
+        resolved_model      = "" if llm_hub.enabled() else args.model,
+        system_one_model    = "" if llm_hub.enabled() else args.system_one_model,
         num_ctx             = args.ctx,
         max_predict         = args.max_predict,
         max_iterations      = MAX_ITERATIONS,
@@ -386,7 +387,8 @@ def _run(args, logger, log_path) -> None:
     )
 
     llm_client.register_session_config(config.resolved_model, args.ctx, args.max_predict)
-    llm_client.register_system_one_model(config.system_one_model)
+    if not llm_hub.enabled():
+        llm_client.register_system_one_model(config.system_one_model)
 
     _host_ok      = False
     _model_ok     = False
@@ -395,12 +397,13 @@ def _run(args, logger, log_path) -> None:
     _tick = chr(0x2713)
     _cross = chr(0x2717)
 
-    _backend_label = "Ollama host"
+    _backend_label = "KoreLLM" if llm_hub.enabled() else "Ollama host"
     logger.log_section("SYSTEM STATUS")
     logger.log(f"{_backend_label}:   {llm_client.get_active_host()} (pending)")
-    logger.log(f"Requested model: {args.model}")
-    logger.log(f"Resolved model:  {config.resolved_model} (pending)")
-    logger.log(f"System One:      {config.system_one_model} (pending)")
+    if not llm_hub.enabled():
+        logger.log(f"Requested model: {args.model}")
+        logger.log(f"Resolved model:  {config.resolved_model} (pending)")
+        logger.log(f"System One:      {config.system_one_model} (pending)")
     print(f"Control data:    {_cd} {_tick if _cd.exists() else _cross}", flush=True)
     print(f"User data:       {_ud} {_tick if _ud.exists() else _cross}", flush=True)
 
@@ -424,7 +427,7 @@ def _run(args, logger, log_path) -> None:
         service_status = "starting",
         message        = "Launching HTTP server",
         dependencies   = {
-            "llm":      {"status": "pending", "detail": f"{_backend_label} warmup pending"},
+            "llm":      {"status": "pending", "detail": f"{_backend_label} health check pending"},
             "korechat": {"status": "pending", "detail": "KoreChat reachability pending"},
         },
     )
@@ -433,20 +436,28 @@ def _run(args, logger, log_path) -> None:
         resolved_model   = config.resolved_model
         system_one_model = config.system_one_model
         try:
-            llm_client.ensure_ollama_running(verbose=True, start_if_needed=False)
-            _host_ok = llm_client.is_ollama_running()
-            _known   = llm_client.list_ollama_models(start_if_needed=False)
-            try:
-                resolved_model = resolve_execution_model(args.model)
-            except Exception:
-                resolved_model = args.model
-            config.resolved_model = resolved_model
-            llm_client.register_session_config(resolved_model, args.ctx)
+            # Hosted startup is read-only. KoreLLM owns shared model residency.
+            preload = not llm_hub.enabled()
+            if llm_hub.enabled():
+                llm_hub.sync_config(config)
+                resolved_model = config.resolved_model
+                system_one_model = config.system_one_model
+                _host_ok = True
+            else:
+                llm_client.ensure_ollama_running(verbose=True, start_if_needed=False)
+                _host_ok = llm_client.is_ollama_running()
+                try:
+                    resolved_model = resolve_execution_model(args.model)
+                except Exception:
+                    resolved_model = args.model
+                config.resolved_model = resolved_model
+                llm_client.register_session_config(resolved_model, args.ctx)
+            _known = llm_client.list_ollama_models(start_if_needed=False)
             _model_ok = resolved_model in _known
-            _system_one_ok = system_one_model in _known
-            if _model_ok:
+            _system_one_ok = not system_one_model or system_one_model in _known
+            if preload and _model_ok:
                 llm_client.preload_ollama_model(resolved_model, num_ctx=args.ctx)
-            if _system_one_ok:
+            if preload and system_one_model and _system_one_ok:
                 llm_client.preload_system_one_model(system_one_model)
                 llm_client.stop_unmanaged_models({resolved_model, system_one_model})
             update_startup_state(
@@ -459,10 +470,10 @@ def _run(args, logger, log_path) -> None:
             )
             logger.log(f"{_backend_label}:   {llm_client.get_active_host()} {_tick if _host_ok else _cross}")
             logger.log(f"Resolved model:  {resolved_model} {_tick if _model_ok else _cross}")
-            logger.log(f"System One:      {system_one_model} {_tick if _system_one_ok else _cross}")
-            if _model_ok:
+            logger.log(f"System One:      {system_one_model or 'disabled'} {_tick if _system_one_ok else _cross}")
+            if preload and _model_ok:
                 logger.log(f"Preloaded model:  {resolved_model} {_tick}")
-            if _system_one_ok:
+            if preload and system_one_model and _system_one_ok:
                 logger.log(f"Preloaded System One model: {system_one_model} {_tick}")
         except RuntimeError as exc:
             update_startup_state(

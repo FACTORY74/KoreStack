@@ -22,8 +22,8 @@ templates = Jinja2Templates(directory=str(UI / "templates"))
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with httpx.AsyncClient() as client:
-        app.state.processor = TextProcessor(client, get_suite_urls_map().get("koreagent", ""))
+    async with httpx.AsyncClient(trust_env=False) as client:
+        app.state.processor = TextProcessor(client, get_suite_urls_map().get("korellm", ""))
         yield
 
 

@@ -16,8 +16,12 @@ if KORESTACK_APP not in sys.path:
     sys.path.insert(0, KORESTACK_APP)
 
 from KoreCommon.service_app import register_endpoint_manifest
+from KoreCommon.suite_paths import get_suite_urls_map
 from KoreStack.dashboard import _service_state
-from KoreStack.main import SERVICE_META, build_services, probe_service_health
+from KoreStack.endpoint_explorer import service_targets
+from KoreStack.main import (
+    SERVICE_META, build_child_env, build_services, load_suite_config, probe_service_health, resolve_services,
+)
 
 
 class _Response:
@@ -36,6 +40,38 @@ class _Response:
 
 
 class ServiceReadinessTests(unittest.TestCase):
+    def test_llm_launch_and_discovery_use_configured_origin(self):
+        config = load_suite_config()
+        config["services"]["korellm"].update(host="192.0.2.3", port=39019, enabled=True)
+        config["services"]["koreagent"]["enabled"] = True
+        origin = "http://192.0.2.3:39019"
+        services = build_services(config)
+        for selection in ("all", "koreagent,korellm"):
+            order = [spec.slug for spec in resolve_services(selection, services)]
+            self.assertLess(order.index("korellm"), order.index("koreagent"))
+        self.assertEqual(services["korellm"].health_url, origin + "/health/ready")
+        self.assertEqual(services["korellm"].url, origin + "/ui")
+        targets = service_targets(config, "http://localhost")
+        self.assertEqual([t["base_url"] for t in targets if t["key"] == "korellm"], [origin])
+        urls = json.loads(build_child_env(config)["KORE_SUITE_URLS"])
+        self.assertEqual(urls["korellm"], origin + "/ui")
+        self.assertEqual(urls["koreagent"], services["koreagent"].url)
+        with patch.dict(os.environ, {"KORE_SUITE_URLS": ""}), patch(
+            "KoreCommon.suite_paths.load_suite_config", return_value=config
+        ):
+            self.assertEqual(get_suite_urls_map()["korellm"], urls["korellm"])
+
+    def test_disabled_llm_is_not_launched_or_advertised(self):
+        config = load_suite_config()
+        config["services"]["korellm"]["enabled"] = False
+        self.assertNotIn("korellm", build_services(config))
+        self.assertNotIn("korellm", json.loads(build_child_env(config)["KORE_SUITE_URLS"]))
+        self.assertNotIn("korellm", [t["key"] for t in service_targets(config, "http://localhost")])
+        with patch.dict(os.environ, {"KORE_SUITE_URLS": ""}), patch(
+            "KoreCommon.suite_paths.load_suite_config", return_value=config
+        ):
+            self.assertNotIn("korellm", get_suite_urls_map())
+
     def test_shared_health_routes_report_liveness_and_degraded_readiness(self):
         app = FastAPI()
         register_endpoint_manifest(

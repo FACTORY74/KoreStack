@@ -42,6 +42,7 @@ import sys
 
 from prompt_tokens import resolve_tokens
 from skill_manager import skill_manager
+from task_operations import invoke_operation
 from tool_result import ToolCallResult
 from utils.workspace_utils import get_workspace_root
 from utils.workspace_utils import normalize_module_path
@@ -275,7 +276,7 @@ def execute_tool_call(
             for k, v in arguments.items()
             if k != "" and v is not None and v != "None" and v != "null"
         }
-        result = skill_manager.invoke(tool_name, resolved_args)
+        result = invoke_operation(tool_name, resolved_args, lambda: skill_manager.invoke(tool_name, resolved_args), _is_skill_error)
         return ToolCallResult(
             tool      = tool_name,
             function  = tool_name,
@@ -305,7 +306,7 @@ def execute_tool_call(
 
     # Load (with caching) and invoke the skill function. The index lookup above is the security gate.
     fn     = _load_callable_from_module_path(module_path, function_name)
-    result = fn(**resolved_args)
+    result = invoke_operation(tool_name, resolved_args, lambda: fn(**resolved_args), _is_skill_error)
 
     return ToolCallResult(
         tool      = tool_name,

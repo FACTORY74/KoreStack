@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import llm_client_core as _core
+import llm_hub
 
 
 # ====================================================================================================
@@ -99,12 +100,23 @@ def call_system_one(
     model     = str(model_name or _core.get_active_system_one_model()).strip()
     target    = (host or _core.get_active_host()).rstrip("/")
     questions = _validate_questions(questions)
-    if not model:
+    if not model and not llm_hub.enabled():
         raise ValueError("No System One model is configured")
     if not isinstance(state, (str, dict, list)):
         raise ValueError("System One state must be a string, JSON object, or JSON array")
     if images is not None and (not isinstance(images, list) or not all(isinstance(image, str) and image.strip() for image in images)):
         raise ValueError("System One images must be a list of non-empty base64 strings")
+
+    if llm_hub.enabled():
+        body = llm_hub.infer("decision", state=state, questions=questions, images=images or [],
+                             timeout=timeout)
+        if not isinstance(body.get("answers"), dict):
+            raise RuntimeError("KoreLLM decision response missing answers")
+        return SystemOneCallResult(
+            model=body["model"], answers=body["answers"],
+            input_tokens=int(body.get("prompt_tokens") or 0),
+            output_tokens=int(body.get("completion_tokens") or 0),
+        )
 
     payload: dict[str, Any] = {
         "model":      model,
@@ -153,6 +165,9 @@ def preload_system_one_model(
     timeout: int | None = None,
 ) -> None:
     """Warm and retain a System One model without coupling it to the chat model."""
+    if llm_hub.enabled():
+        llm_hub.control("preload", model_name or _core.get_active_system_one_model(), timeout=timeout)
+        return
     call_system_one(
         model_name = model_name,
         host       = host,

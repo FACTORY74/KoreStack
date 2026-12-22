@@ -1298,6 +1298,11 @@ $('#run-network').addEventListener('click', async () => {
 });
 
 loadList().then((networks) => {
+  const requested = new URLSearchParams(window.location.search).get('network_id');
+  if (requested) {
+    if (!networks.some((network) => network.id === requested)) throw new Error('Requested network not found.');
+    return loadNetwork(requested);
+  }
   let last = null;
   try { last = localStorage.getItem('kan.lastNetwork'); } catch { /* storage unavailable */ }
   const pick = networks.find((n) => n.id === last) || networks[0];

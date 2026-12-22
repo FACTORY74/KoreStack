@@ -4,9 +4,9 @@
 # Shared prompt-execution queue for KoreAgent.
 #
 # Provides:
-#   task_queue   -- module-level TaskQueue that serialises all LLM calls sequentially.
+#   task_queue   -- module-level TaskQueue that serialises stateful agent turns.
 #                  Enqueue a callable with task_queue.enqueue(name, kind, fn); the worker
-#                  thread executes items one at a time, preventing concurrent LLM calls.
+#                  thread executes items one at a time. KoreLLM schedules inference.
 #                  Tasks with a name already queued or active are silently deduplicated.
 #
 # Queue state is persisted to datacontrol/koreagent/task_queue.json on every enqueue/dequeue so the
@@ -39,6 +39,7 @@ import os
 import threading
 import time
 from collections import deque
+from llm_hub import job_origin, origin
 from datetime import datetime
 from pathlib import Path
 
@@ -66,7 +67,7 @@ def _safe_metadata(metadata: dict | None) -> dict:
 # ====================================================================================================
 # MARK: TASK QUEUE
 # ====================================================================================================
-# task_queue is the module-level singleton that serialises all LLM calls.
+# task_queue serialises agent jobs. Stateless work packets bypass this queue.
 #
 # Enqueue a task with task_queue.enqueue(name, kind, fn) -- returns False if a task with the
 # same name is already queued or running (deduplication).  The queue worker executes items
@@ -376,7 +377,8 @@ class TaskQueue:
 
                         def _run_item() -> None:
                             try:
-                                item["fn"]()
+                                with origin(*job_origin(item)):
+                                    item["fn"]()
                             except Exception as exc:
                                 task_error["exc"] = exc
                             finally:

@@ -462,6 +462,10 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
     color:      var(--text-hi);
 }
 
+#panel-chat .panel-header { flex-wrap: wrap; }
+#chat-panel-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#make-persistent { border-radius: 0; }
+
 #send-btn {
     flex-shrink: 0;
     align-self: stretch;

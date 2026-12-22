@@ -73,7 +73,7 @@ def _default_llm_timeout_from_env() -> int:
     return max(value, 1)
 
 
-_DEFAULT_LLM_TIMEOUT: int = _default_llm_timeout_from_env()   # seconds; updated at runtime by /timeout slash command
+_DEFAULT_LLM_TIMEOUT: int = _default_llm_timeout_from_env()
 
 # Active Ollama host. Set once at startup via configure_host() and overridden by
 # --llmhost / LLMHOST.
@@ -152,7 +152,7 @@ def log_to_session(message: str) -> None:
 def register_session_config(model: str, num_ctx: int, max_predict: int | None = None) -> None:
     """Register the active session model and context window.
 
-    Called once at startup (and again whenever /llmserverconfig model or ctx changes them) so that
+    Called at startup so that
     thick skills can read the ambient values without needing them passed as parameters.
     """
     global _active_model, _active_num_ctx, _active_max_predict
@@ -167,6 +167,14 @@ def get_active_model() -> str:
     """Return the currently active session model name."""
     with _active_state_lock:
         return _active_model
+
+
+def register_hub_models(chat: str, decision: str) -> None:
+    """Mirror a hub snapshot atomically, including an unavailable decision model."""
+    global _active_model, _active_system_one_model
+    with _active_state_lock:
+        _active_model = chat
+        _active_system_one_model = decision
 
 
 def register_system_one_model(model: str) -> None:
@@ -308,6 +316,7 @@ class ChatCallResult:
     prompt_tokens:     int
     completion_tokens: int
     tokens_per_second: float
+    model:             str = ""
 
     @property
     def response(self) -> str:

@@ -168,6 +168,24 @@ def _is_llm_context_omitted(message: dict) -> bool:
     }
 
 
+def _event_source(event: dict) -> str:
+    conversation = event.get("conversation") or {}
+    working_data = conversation.get("working_data") or {}
+    values = working_data.get("values") if isinstance(working_data, dict) else None
+    payload = event.get("payload") or {}
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if (str(conversation.get("external_id") or "").lower().startswith(("korecode_", "webchat_korecode_"))
+            or (isinstance(values, dict) and "korecode_workspace_menu" in values)
+            or payload.get("outbound_sender_display") == _KORECODE_INTERNAL_SENDER
+            or ("prompt_override" in payload and "visible_text" in payload)
+            or any(message.get("sender_display") == _KORECODE_INTERNAL_SENDER
+                   and message.get("id") == payload.get("inbound_id")
+                   for message in conversation.get("messages") or [])):
+        return "KoreCode"
+    return "KoreChat"
+
+
 def _event_prompt_label(event: dict) -> str:
     """Return the newest inbound prompt for queue observability."""
     conversation = event.get("conversation") or {}
@@ -1025,7 +1043,7 @@ def start_koreconv_loop(
                         metadata = {
                             "conversation_id": conv_id,
                             "event_id":        event_id,
-                            "source":          "KoreChat",
+                            "source":          _event_source(event),
                         },
                     )
                     if queued:

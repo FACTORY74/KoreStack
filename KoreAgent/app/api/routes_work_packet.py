@@ -21,6 +21,7 @@ import json
 
 from fastapi import HTTPException
 from pydantic import BaseModel
+from llm_hub import origin
 
 
 # ====================================================================================================
@@ -60,6 +61,7 @@ def register_work_packet_routes(
     """
 
     @app.post("/api/work-packet", response_model=WorkPacketResponse)
+    @origin("Work packet", priority=2)
     def submit_work_packet(body: WorkPacketRequest) -> dict:
         packet_text = body.json_text.strip()
         if not packet_text:
@@ -128,7 +130,7 @@ def register_work_packet_routes(
 
         return {
             "response": result.response,
-            "model": model,
+            "model": getattr(result, "model", "") or model,
             "finish_reason": result.finish_reason,
             "prompt_tokens": result.prompt_tokens,
             "completion_tokens": result.completion_tokens,

@@ -1,11 +1,7 @@
 # ====================================================================================================
 # MARK: OVERVIEW
 # ====================================================================================================
-# Public Ollama client facade.
-#
-# KoreAgent uses Ollama's native API for model discovery, runtime management, and
-# chat with tools. This module provides the stable import surface used throughout
-# the application; implementation remains in the focused core and Ollama modules.
+# Stable client facade for hosted KoreLLM and standalone Ollama.
 # ====================================================================================================
 
 
@@ -13,6 +9,7 @@
 # MARK: IMPORTS
 # ====================================================================================================
 import llm_client_ollama as _ollama
+import llm_hub
 
 from llm_client_core import ChatCallResult
 from llm_client_core import configure_host
@@ -120,8 +117,22 @@ def call_llm_chat(
     timeout: int | None = None,
     on_token = None,
 ) -> ChatCallResult:
-    """Call Ollama's native ``/api/chat`` endpoint with optional tools."""
+    """Submit a chat turn, optionally forwarding tokens as they arrive."""
     runtime_config = get_llm_runtime_config()
+    if llm_hub.enabled():
+        context = num_ctx if num_ctx is not None else runtime_config.num_ctx
+        body = llm_hub.infer("chat", messages=messages, tools=tools or [],
+                             options=get_ollama_request_options(context),
+                             timeout=timeout or runtime_config.timeout, on_token=on_token)
+        if not isinstance(body.get("message"), dict):
+            raise RuntimeError("KoreLLM chat response missing message")
+        return ChatCallResult(
+            message=body["message"], model=body["model"],
+            finish_reason=body.get("finish_reason") or "stop",
+            prompt_tokens=int(body.get("prompt_tokens") or 0),
+            completion_tokens=int(body.get("completion_tokens") or 0),
+            tokens_per_second=float(body.get("tokens_per_second") or 0),
+        )
     return _ollama.call_ollama_chat(
         model_name = model_name,
         messages   = messages,

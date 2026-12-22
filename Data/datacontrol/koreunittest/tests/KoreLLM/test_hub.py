@@ -1,0 +1,141 @@
+import asyncio
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from KoreLLM.app.activity import Activity, summarise
+from KoreLLM.app.config import Settings
+from KoreLLM.app.scheduler import Rejected, Scheduler
+from KoreLLM.app.server import create_app
+
+
+def settings():
+    return Settings(base_url="http://localhost:11434", chat_model="local", decision_model="decision")
+
+
+class SchedulerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "requests.db"
+        self.calls = []
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+
+        def provider(config, request, callback):
+            self.calls.append(request["job"])
+            if not self.release.wait(4):
+                raise TimeoutError("Blocked provider")
+            if request["job"] == "failure":
+                raise RuntimeError("fixture failure")
+            return {"prompt_tokens": 5, "completion_tokens": 3, "response": "private-result"}
+
+        self.scheduler = Scheduler(Activity(self.path), settings(), provider)
+
+    def submit(self, name, priority, timeout=900):
+        return self.scheduler.submit(dict(job=name, priority=priority, kind="chat", source="test",
+                                          messages=[{"content": "private-input"}], queue_timeout=timeout))
+
+    async def test_priority_fifo_and_ageing_without_preemption(self):
+        first = self.submit("first", 4)
+        background = self.submit("low", 4)
+        aged = self.submit("old", 4)
+        aged.created -= 361
+        one = self.submit("chat1", 1)
+        two = self.submit("chat2", 1)
+        self.assertFalse(self.scheduler.cancel(first.key))
+        self.release.set()
+        await asyncio.gather(*(t.future for t in (first, background, aged, one, two)))
+        self.assertEqual(self.calls, ["first", "old", "chat1", "chat2", "low"])
+        self.assertEqual(self.scheduler.history.snapshot(900)["tokens"], 40)
+        self.assertNotIn(b"private-", self.path.read_bytes())
+
+    async def test_paused_queue_cancellation_and_expiration(self):
+        self.scheduler.paused = True
+        waiting = self.submit("cancelled", 3)
+        expiry = self.submit("expired", 4, 0.02)
+        chat = self.submit("interactive", 1)
+        self.assertTrue(self.scheduler.cancel(waiting.key))
+        self.release.set()
+        await chat.future
+        for ticket, code in ((waiting, 409), (expiry, 504)):
+            with self.assertRaises(Rejected) as error:
+                await ticket.future
+            self.assertEqual(error.exception.code, code)
+        self.assertEqual(self.calls, ["interactive"])
+        self.assertEqual(self.scheduler.history.snapshot(900)["queue"], [])
+
+    async def test_failed_call_releases_capacity(self):
+        self.scheduler.settings.concurrency = 2
+        tickets = [self.submit(job, 2) for job in ("failure", "second", "third")]
+        self.assertEqual(len(self.scheduler.active), 2)
+        self.assertEqual(len(self.scheduler.waiting), 1)
+        self.release.set()
+        with self.assertRaises(Rejected):
+            await tickets[0].future
+        await asyncio.gather(tickets[1].future, tickets[2].future)
+        self.assertCountEqual(self.calls, ["failure", "second", "third"])
+        self.assertEqual(self.scheduler.history.snapshot(900)["failed"], 1)
+
+    async def test_arrivals_wait_for_model_management(self):
+        self.scheduler.managing = True
+        ticket = self.submit("interactive", 1)
+        self.assertIn(ticket.key, self.scheduler.waiting)
+        self.assertFalse(self.scheduler.active)
+        self.scheduler.managing = False
+        self.release.set()
+        self.scheduler.dispatch()
+        await ticket.future
+        self.assertEqual(self.calls, ["interactive"])
+
+    async def test_restart_records_interruption_without_replaying_requests(self):
+        self.scheduler.paused = True
+        ticket = self.submit("interrupted", 4)
+        history = Activity(self.path).snapshot(900)
+        self.assertEqual(history["calls"][0]["status"], "interrupted")
+        self.assertFalse(history["active"] or history["queue"] or self.calls)
+        self.scheduler.detach(ticket)
+
+
+class HubTests(unittest.TestCase):
+    def test_interval_overlap_and_cancelled_wait(self):
+        row = dict(source="test", queued=80, started=95, ended=115, status="completed",
+                   input_tokens=8, output_tokens=2)
+        cancelled = dict(row, queued=100, started=None, ended=107.5, status="cancelled",
+                         input_tokens=None, output_tokens=None)
+        result = summarise([row, cancelled], 1000, 900, 90)
+        self.assertEqual(result["load"][:2], [1, 0])
+        self.assertEqual(result["waiting"][:2], [0.5, 0])
+        self.assertEqual(result["demand"][0], 1.5)
+        self.assertEqual(result["sources"][0]["seconds"], 15)
+        self.assertAlmostEqual(result["today"]["utilisation"], 20 / 910)
+
+    def test_stream_uses_persisted_local_configuration_and_reports_failure(self):
+        def infer(config, payload, on_token):
+            self.assertEqual(payload["model"], "local")
+            on_token("hello")
+            if payload["job"] == "fail":
+                raise ValueError("invalid request")
+            return {"response": "hello"}
+
+        with tempfile.TemporaryDirectory() as name, patch("KoreLLM.app.providers.infer", infer):
+            root = Path(name)
+            settings().save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                for bad in ("https://example.org", "http://user:pwd@localhost", "http://localhost:99999"):
+                    self.assertEqual(client.patch("/api/config", json={"base_url": bad}).status_code, 422)
+                client.patch("/api/config", json={"concurrency": 2}).raise_for_status()
+                for job in ("ok", "fail"):
+                    response = client.post("/api/inference", json={
+                        "job": job, "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+                    token, final = map(json.loads, response.iter_lines())
+                    self.assertEqual(token, {"token": "hello"})
+                    self.assertIn("result" if job == "ok" else "error", final)
+            with TestClient(create_app(root)) as client:
+                self.assertEqual(client.get("/api/config").json()["concurrency"], 2)
+                self.assertEqual(client.get("/api/activity").json()["failed"], 1)

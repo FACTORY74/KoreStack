@@ -1,0 +1,120 @@
+body { --accent: var(--kcui-service-korellm); }
+[hidden] { display: none !important; }
+.kcui-page { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.kcui-page :is(.kcui-panel, .kcui-panel-body, .kcui-field), .kcui-page > * { min-width: 0; }
+.kcui-page h1 { margin: 0 0 4px; }
+.kcui-page h2 { margin: 0; color: var(--accent); font-size: var(--kcui-text-body-sm); }
+.kcui-page .kcui-toolbar { flex-wrap: wrap; }
+.kcui-page select { width: auto; }
+.note, .legend, .metrics, .plot { color: var(--text-2); font-size: var(--kcui-text-label); }
+.running, .metrics #active { color: var(--accent); }
+.queued, .metrics #waiting { color: var(--warning); }
+.failed, .metrics strong.failed, #queue-message { color: var(--danger); }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  background: var(--border);
+  gap: 1px;
+}
+.metrics > div { padding: var(--kcui-gap-panel); background: var(--surface); }
+.metrics strong { display: block; margin-top: 4px; font-size: clamp(14px, 1.3vw, 20px); color: var(--text); }
+.legend span::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  background: currentColor;
+}
+.legend .demand::before { height: 1px; vertical-align: middle; }
+.plot {
+  position: relative;
+  margin: 10px 0 22px 36px;
+  height: clamp(160px, 25vh, 280px);
+  background: var(--bg);
+}
+#grid > div {
+  position: absolute;
+  width: 100%;
+  border-top: 1px solid var(--border);
+  line-height: 0;
+  text-indent: -32px;
+}
+#grid .threshold {
+  border-top: 1px dashed var(--text);
+  color: var(--text);
+  z-index: 1;
+  pointer-events: none;
+}
+#bars { position: absolute; inset: 0; display: flex; }
+#bars > div { flex: 1; display: flex; flex-direction: column-reverse; }
+#bars > .selected { background: var(--border-2); outline: 1px solid var(--text-2); z-index: 1; }
+#bars i, .track i { background: currentColor; }
+#bars i { min-height: 1px; }
+#bars i:last-child { box-shadow: inset 0 1px var(--text); }
+#axis { display: flex; justify-content: space-between; position: absolute; inset: 100% 0 auto; margin-top: 5px; }
+#tooltip {
+  position: absolute;
+  z-index: 2;
+  max-width: 100%;
+  background: var(--surface-2);
+  color: var(--text);
+  padding: var(--kcui-gap-md);
+  border: 1px solid var(--border-2);
+  white-space: pre-wrap;
+  line-height: 1.75;
+  pointer-events: none;
+}
+.live, .fields { display: grid; gap: var(--kcui-gap-panel); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.fields { grid-template-columns: 1fr 2fr 1fr 1fr 1fr; }
+.fields :is(input, select) { min-width: 0; width: 100%; }
+.rows { overflow: auto; max-height: 280px; container-type: inline-size; }
+#calls { max-height: 510px; }
+.rows .kcui-table { white-space: nowrap; }
+.rows .identity { min-width: 130px; max-width: 290px; white-space: normal; }
+.identity .note { margin-top: 3px; }
+#calls td:nth-child(3) { width: 100%; }
+.track { min-width: 220px; position: relative; background: var(--border); height: 8px; }
+.track i { position: absolute; height: 100%; min-width: 2px; }
+@media (max-width: 1080px) {
+  #topbar .ktopbar-trailing { display: none; }
+  .live { grid-template-columns: minmax(0, 1fr); }
+  .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  #axis span:nth-child(even):not(:last-child) { display: none; }
+}
+@media (max-width: 550px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fields { grid-template-columns: minmax(0, 1fr); }
+  #queue { max-height: 380px; }
+  #calls { max-height: 640px; }
+  #axis span:not(:nth-child(4n+1)):not(:last-child) { display: none; }
+}
+@container (max-width: 525px) {
+  .rows :is(table, tbody) { display: block; }
+  .rows thead { display: none; }
+  .rows tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: var(--kcui-gap-sm) 0;
+    gap: var(--kcui-gap-sm);
+    border-bottom: 1px solid var(--border);
+  }
+  .rows .kcui-table td {
+    padding: 0;
+    border: none;
+    white-space: normal;
+    align-self: center;
+  }
+  .rows td::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--text-2);
+    font-size: var(--kcui-text-label);
+  }
+  .rows .identity { min-width: 0; max-width: none; }
+  #queue td:first-child, #calls td:nth-child(3), #inventory td:first-child { grid-column: 1 / -1; }
+  .track { margin-top: 5px; min-width: 0; }
+}

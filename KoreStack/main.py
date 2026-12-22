@@ -117,6 +117,14 @@ class ServiceSpec:
 
 
 SERVICE_META: dict[str, dict[str, object]] = {
+    "korellm": {
+        "label": "KoreLLM",
+        "cwd": SUITE_ROOT / "KoreLLM",
+        "script": "main.py",
+        "url_suffix": "/ui",
+        "health_suffix": "/health/ready",
+        "description": "Shared model inference, provider configuration and request activity.",
+    },
     "koreagent": {
         "label": "KoreAgent",
         "cwd": SUITE_ROOT / "KoreAgent",
@@ -192,6 +200,7 @@ SERVICE_META: dict[str, dict[str, object]] = {
 }
 
 SERVICE_ICON_KEYS: dict[str, str] = {
+    "korellm":           "korellm",
     "koreagent":         "koreagent",
     "korechat":          "korechat",
     "koredatagateway":   "koredata",
@@ -415,7 +424,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--services",
         default="all",
-        help="Comma-separated service list. Valid values: all, korechat, koreagent, koredatagateway, koredocs, korecode, korecomms, koreliveweb, korecron, koretest2, koreunittest, koreagentnetwork.",
+        help="Comma-separated service list. Valid values: all, " + ", ".join(SERVICE_META) + ".",
     )
     parser.add_argument("--host", default=None, help="KoreStack landing page bind address.")
     parser.add_argument("--ui-port", type=int, default=None, help="KoreStack landing page port.")
@@ -429,6 +438,7 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
     if not selected or selected == ["all"]:
         preferred_order = (
             "korechat",
+            "korellm",
             "koreagent",
             "koredatagateway",
             "koredocs",
@@ -447,6 +457,9 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
         valid = ", ".join(sorted(services))
         raise SystemExit(f"Unknown service selection: {', '.join(unknown)}. Valid values: {valid}, all")
 
+    if "korellm" in selected and "koreagent" in selected and selected.index("korellm") > selected.index("koreagent"):
+        selected.remove("korellm")
+        selected.insert(selected.index("koreagent"), "korellm")
     return [services[name] for name in selected]
 
 
@@ -989,7 +1002,6 @@ def main() -> int:
         else "http://127.0.0.1:11434/api/status/ollama"
     )
     ollama_control   = OllamaControl(agent_status_url, log_dir)
-    ollama_control.start_refreshing()
     stop_event = threading.Event()
 
     def _signal_handler(signum: int, _frame) -> None:

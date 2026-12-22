@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 
 import llm_client as llm_client
+import llm_hub
 from api.app import app
 from api.app import persistent_tasks, run_task_step
 from api.app import push_log_line
@@ -76,6 +77,7 @@ def _monitor_llm_dependency(
     get_active_system_one_model,
     is_ollama_running,
     list_ollama_models,
+    config=None,
 ) -> None:
     """Keep the LLM dependency status current after the one-off startup check."""
     consecutive_failures = 0
@@ -84,12 +86,13 @@ def _monitor_llm_dependency(
     while not shutdown.is_set():
         checked_at = datetime.now().isoformat(timespec="seconds")
         host       = get_active_host()
-        model            = get_active_model()
-        system_one_model = get_active_system_one_model()
-
         try:
-            if not is_ollama_running(host):
+            if llm_hub.enabled():
+                llm_hub.sync_config(config)
+            elif not is_ollama_running(host):
                 raise RuntimeError(f"Ollama is not reachable at {host}. Start it from the KoreStack landing page.")
+            model            = get_active_model()
+            system_one_model = get_active_system_one_model()
             models = list_ollama_models(host, start_if_needed=False)
             if model and model not in models:
                 raise RuntimeError(f"Configured model '{model}' is not available at {host}")
@@ -208,6 +211,7 @@ def run_api_mode(
         target = _monitor_llm_dependency,
         kwargs = {
             "shutdown":           shutdown,
+            "config":             config,
             "get_active_host":    llm_client.get_active_host,
             "get_active_model":   llm_client.get_active_model,
             "get_active_system_one_model": llm_client.get_active_system_one_model,

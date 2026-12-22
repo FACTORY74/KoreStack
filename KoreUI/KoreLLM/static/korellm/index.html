@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KoreLLM · Inference activity</title>
+  <link rel="icon" href="/ui-elements/assets/icons/favicon.ico">
+  <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css">
+  <link rel="stylesheet" href="/static/korellm/activity.css">
+  <script src="/suite-config.js"></script>
+</head>
+<body class="kcui-shell-bg">
+  <div id="topbar"></div>
+  <div id="app-bar"></div>
+  <main class="kcui-main">
+    <div class="kcui-page kcui-stack">
+      <header class="kcui-inline kcui-inline--wrap kcui-inline--between">
+        <div>
+          <h1>Inference activity</h1>
+          <div class="note" id="provider">Connecting to KoreLLM…</div>
+        </div>
+        <div class="kcui-toolbar">
+          <span id="updated" class="note"></span>
+          <label for="range">Last</label>
+          <select id="range">
+            <option value="900">15 minutes</option>
+            <option value="3600" selected>1 hour</option>
+            <option value="21600">6 hours</option>
+            <option value="86400">24 hours</option>
+            <option value="604800">7 days</option>
+          </select>
+          <button class="kcui-btn" id="refresh">Refresh</button>
+          <a class="kcui-btn" href="#management">Manage models</a>
+        </div>
+      </header>
+      <div class="kcui-alert kcui-alert--danger" id="error" role="alert" hidden></div>
+      <div class="kcui-alert kcui-alert--warning" id="warning" role="status" hidden></div>
+      <section class="kcui-panel metrics" aria-label="Inference metrics">
+        <div>Active / slots<strong id="active">—</strong></div>
+        <div>Waiting<strong id="waiting">—</strong></div>
+        <div>Calls · range<strong id="count">—</strong></div>
+        <div>Failed · range<strong id="failed">—</strong></div>
+        <div>Tokens · range<strong id="tokens">—</strong></div>
+        <div>Calls · today<strong id="today-calls">—</strong></div>
+        <div>Tokens · today<strong id="today-tokens">—</strong></div>
+        <div title="Busy time as a fraction of one slot since midnight. Can exceed 100% with parallel calls.">1-slot use · today<strong id="utilisation">—</strong></div>
+      </section>
+      <section class="kcui-panel">
+        <div class="kcui-panel-header kcui-inline kcui-inline--wrap kcui-inline--between">
+          <h2>Inference load</h2>
+          <div class="kcui-inline kcui-inline--wrap legend">
+            <span class="running">Active</span><span class="queued">Waiting</span><span class="demand">Total demand</span>
+          </div>
+        </div>
+        <div class="kcui-panel-body kcui-stack">
+          <div class="plot" id="plot" tabindex="0" role="group" aria-label="Average concurrent requests. Use left and right arrows to inspect intervals.">
+            <div id="grid"></div>
+            <div id="bars"></div>
+            <div id="axis"></div>
+            <div id="tooltip" role="status" hidden></div>
+          </div>
+          <div class="note" id="description">Loading activity…</div>
+        </div>
+      </section>
+      <div class="live">
+        <section class="kcui-panel">
+          <div class="kcui-panel-header kcui-inline kcui-inline--wrap kcui-inline--between">
+            <h2>Live queue</h2>
+            <div class="kcui-toolbar">
+              <span id="state"></span>
+              <button class="kcui-btn" id="pause" disabled>Pause background</button>
+            </div>
+          </div>
+          <div class="kcui-panel-body kcui-stack">
+            <div id="queue-message" role="status" hidden></div>
+            <div id="queue" class="rows"></div>
+          </div>
+        </section>
+        <section class="kcui-panel">
+          <div class="kcui-panel-header kcui-inline kcui-inline--between kcui-inline--wrap">
+            <h2>By source</h2><span id="coverage" class="note"></span>
+          </div>
+          <div class="kcui-panel-body"><div class="rows" id="sources"></div></div>
+        </section>
+      </div>
+      <section class="kcui-panel">
+        <div class="kcui-panel-header kcui-inline kcui-inline--between kcui-inline--wrap">
+          <h2>Call timeline</h2>
+          <span class="note" id="period"></span>
+        </div>
+        <div class="kcui-panel-body kcui-stack">
+          <div class="note">Last 200 requests · newest first · local time · bars show <span class="queued">queue time</span> and <span class="running">inference time</span> within the selected range.</div>
+          <div class="rows" id="calls"></div>
+        </div>
+      </section>
+      <section class="kcui-panel" id="management">
+        <div class="kcui-panel-header kcui-inline kcui-inline--between kcui-inline--wrap">
+          <h2>Provider &amp; models</h2>
+          <button id="reload-config" class="kcui-btn">Reload settings</button>
+        </div>
+        <div class="kcui-panel-body kcui-stack">
+          <form id="config" class="kcui-stack" hidden>
+            <div class="fields">
+              <label class="kcui-field"><span class="kcui-field__label">Provider</span>
+                <select name="provider"><option value="ollama">Ollama</option><option value="openai">OpenAI compatible</option></select>
+              </label>
+              <label class="kcui-field"><span class="kcui-field__label">Local base URL</span><input name="base_url" type="url" required></label>
+              <label class="kcui-field"><span class="kcui-field__label">Chat model</span><input type="text" name="chat_model" list="models" required></label>
+              <label class="kcui-field"><span class="kcui-field__label">Decision model</span><input type="text" name="decision_model" list="models"></label>
+              <label class="kcui-field"><span class="kcui-field__label">Concurrency</span>
+                <select name="concurrency"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+              </label>
+            </div>
+            <div class="kcui-toolbar">
+              <button class="kcui-btn kcui-btn-primary" id="save">Save changes</button>
+              <span class="note">Suite-wide changes require an idle queue and provider.</span>
+            </div>
+          </form>
+          <div id="config-message" role="status" hidden></div>
+          <div class="kcui-toolbar">
+            <button class="kcui-btn" id="list">List models</button>
+            <span class="note">From the saved provider · not refreshed automatically</span>
+          </div>
+          <datalist id="models"></datalist>
+          <div id="models-message" role="status" hidden></div>
+          <div id="inventory" class="rows" hidden></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/static/korellm/activity.js"></script>
+</body>
+</html>

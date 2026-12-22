@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import logging
 from typing import Annotated
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
@@ -33,7 +32,6 @@ class Readiness(BaseModel):
     ready: bool = False
     model: str = ""
     reason: str
-    host: str = Field(default="", exclude=True)
 
 
 class ProcessingError(Exception):
@@ -170,74 +168,81 @@ def _excerpt_in_source(source_text: str, excerpt: str) -> bool:
     return " ".join(excerpt.split()) in " ".join(source_text.split())
 
 
-def _model_name(name: str) -> str:
+def _local_url(value: object, *, provider: bool = False) -> bool:
+    if not isinstance(value, str) or "\\" in value:
+        return False
+    try:
+        url = httpx.URL(value)
+    except httpx.InvalidURL:
+        return False
+    return (url.scheme in {"http", "https"} and url.host in {"localhost", "127.0.0.1", "::1"}
+            and url.port != 0 and not url.userinfo and not url.query and not url.fragment
+            and (url.path == "/" or (provider and url.path.rstrip("/") == "/v1")))
+
+
+def _tagged_name(name: str) -> str:
     return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
 
 
 class TextProcessor:
-    def __init__(self, client: httpx.AsyncClient, agent_url: str):
+    def __init__(self, client: httpx.AsyncClient, llm_url: str):
         self.client = client
-        self.agent_url = agent_url.rstrip("/")
+        self.llm_url = llm_url.rstrip("/").removesuffix("/ui")
 
     async def readiness(self) -> Readiness:
-        if not self.agent_url:
-            return Readiness(reason="KoreAgent URL is not configured.")
+        if not _local_url(self.llm_url):
+            return Readiness(reason="KoreTex requires a local KoreLLM URL.")
         try:
-            response = await self.client.get(f"{self.agent_url}/api/status", timeout=5.0)
+            response = await self.client.get(f"{self.llm_url}/api/config", timeout=5.0)
             response.raise_for_status()
-            agent = response.json()
+            config = response.json()
         except (httpx.HTTPError, ValueError):
-            return Readiness(reason="Cannot read KoreAgent's configured chat model.")
-        if not isinstance(agent, dict):
-            return Readiness(reason="KoreAgent returned invalid model configuration.")
-        model = agent.get("model")
-        host = agent.get("host")
+            return Readiness(reason="Cannot read KoreLLM's configured chat model.")
+        if not isinstance(config, dict) or config.get("provider") not in ("ollama", "openai"):
+            return Readiness(reason="KoreLLM returned invalid model configuration.")
+        model = config.get("chat_model")
         if not isinstance(model, str) or not model.strip():
-            return Readiness(reason="No chat model is configured in KoreAgent.")
+            return Readiness(reason="No chat model is configured in KoreLLM.")
         model = model.strip()
-        if not isinstance(host, str):
-            return Readiness(model=model, reason="KoreAgent's Ollama host is not configured.")
-        host = host.strip().rstrip("/")
+        if not _local_url(config.get("base_url"), provider=True):
+            return Readiness(model=model, reason="KoreTex requires a local provider in KoreLLM.")
         try:
-            url = urlsplit(host)
-            local = (url.scheme in {"http", "https"} and
-                     url.hostname in {"localhost", "127.0.0.1", "::1"} and
-                     not url.username and not url.password and
-                     not url.query and not url.fragment and url.path in {"", "/"})
-            _ = url.port
-        except ValueError:
-            local = False
-        if not local:
-            return Readiness(model=model, reason="KoreTex requires a local Ollama host in KoreAgent.")
-        try:
-            response = await self.client.get(f"{host}/api/ps", timeout=5.0)
+            response = await self.client.get(f"{self.llm_url}/api/models", timeout=5.0)
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError):
-            return Readiness(model=model, reason="Ollama is not running or cannot be reached.")
-        rows = payload.get("models") if isinstance(payload, dict) else None
-        if not isinstance(rows, list) or any(
-            not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows
+            return Readiness(model=model, reason="Cannot read models from KoreLLM.")
+        if not isinstance(payload, dict) or any(
+            not isinstance(payload.get(key), list) or
+            any(not isinstance(name, str) or not name.strip() for name in payload[key])
+            for key in ("models", "resident")
         ):
-            return Readiness(model=model, reason="Ollama returned an invalid loaded-model list.")
-        if not any(_model_name(row["name"]) == _model_name(model) for row in rows):
-            return Readiness(model=model, reason=f"Chat model {model} is not loaded in Ollama.")
-        return Readiness(ready=True, model=model, host=host, reason="Ready to process.")
+            return Readiness(model=model, reason="KoreLLM returned an invalid model list.")
+        if config["provider"] == "ollama":
+            if not any(_tagged_name(name) == _tagged_name(model) for name in payload["resident"]):
+                return Readiness(model=model, reason=f"Chat model {model} is not loaded.")
+        elif model not in payload["models"]:
+            return Readiness(model=model, reason=f"Chat model {model} is not available.")
+        return Readiness(ready=True, model=model, reason="Ready to process.")
 
     async def _chat(
         self,
         user_content: str,
         system_prompt: str,
         *,
-        response_format: str | dict = "json",
+        job: str,
+        response_format: dict,
     ) -> tuple[str, str]:
         state = await self.readiness()
         if not state.ready:
             raise ProcessingError(state.reason, 503)
         payload = {
-            "model": state.model,
-            "stream": False,
-            "think": False,
+            "kind": "chat",
+            "source": "KoreTex",
+            "job": job,
+            "priority": 3,
+            "timeout": 300,
+            "queue_timeout": 600,
             "format": response_format,
             "messages": [
                 {"role": "system", "content": system_prompt},
@@ -246,24 +251,29 @@ class TextProcessor:
             "options": {"temperature": 0},
         }
         try:
-            response = await self.client.post(f"{state.host}/api/chat", json=payload, timeout=300.0)
+            response = await self.client.post(f"{self.llm_url}/api/inference", json=payload, timeout=930.0)
             response.raise_for_status()
-        except httpx.TimeoutException as exc:
-            LOG.warning("Ollama extraction timed out for model %s", state.model)
-            raise ProcessingError("Ollama processing timed out. Your text has not been saved.", 504) from exc
         except httpx.HTTPError as exc:
-            LOG.warning("Ollama extraction request failed: %s", type(exc).__name__)
-            raise ProcessingError("Ollama processing failed. Check Ollama and the loaded chat model.") from exc
+            LOG.warning("KoreLLM request failed: %s", type(exc).__name__)
+            if isinstance(exc, httpx.TimeoutException) or (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 504
+            ):
+                raise ProcessingError("KoreLLM processing timed out. Your text has not been saved.", 504) from exc
+            raise ProcessingError("KoreLLM processing failed. Check KoreLLM and the chat model.") from exc
         try:
             reply = response.json()
-            if not isinstance(reply, dict) or reply.get("error") or reply.get("done") is not True:
-                raise ValueError("Incomplete Ollama response")
+            if not isinstance(reply, dict) or reply.get("error") or reply.get("finish_reason") != "stop":
+                raise ValueError("Incomplete KoreLLM response")
+            model = reply.get("model")
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError("Missing model")
             message = reply.get("message")
-            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+            if (not isinstance(message, dict) or message.get("role") != "assistant"
+                    or not isinstance(message.get("content"), str)):
                 raise ValueError("Missing message content")
-            return state.model, message["content"]
+            return model, message["content"]
         except ValueError as exc:
-            LOG.warning("Ollama returned an incomplete response for model %s", state.model)
+            LOG.warning("KoreLLM returned an incomplete response for model %s", state.model)
             raise InvalidModelOutput("The model returned an incomplete response.", state.model) from exc
 
     async def _generate(
@@ -272,10 +282,12 @@ class TextProcessor:
         user_content: str,
         system_prompt: str,
         *,
-        response_format: str | dict = "json",
         keep_sourced_items: bool = False,
     ) -> tuple[str, dict[str, list[dict[str, str]]], int]:
-        model, content = await self._chat(user_content, system_prompt, response_format=response_format)
+        model, content = await self._chat(
+            user_content, system_prompt, job="expand" if keep_sourced_items else "extract",
+            response_format=EXPANSION_FORMAT,
+        )
         try:
             result = STATEMENT_RESULT.validate_json(content)
             sourced_items = [
@@ -287,7 +299,7 @@ class TextProcessor:
                 raise ValueError("A source excerpt was not found in the input text")
             result_payload = {"statements": [item.model_dump() for item in sourced_items]}
         except (ValueError, ValidationError) as exc:
-            LOG.warning("Ollama extraction returned invalid sourced statements for model %s", model)
+            LOG.warning("KoreLLM extraction returned invalid sourced statements for model %s", model)
             raise InvalidModelOutput("The model did not return a valid list of sourced statements.", model) from exc
         return model, result_payload, skipped
 
@@ -312,7 +324,6 @@ class TextProcessor:
                 text,
                 content,
                 expansion_prompt,
-                response_format=EXPANSION_FORMAT,
                 keep_sourced_items=True,
             )
         except InvalidModelOutput as exc:
@@ -343,7 +354,9 @@ class TextProcessor:
         numbered = [{"index": index, **item.model_dump()} for index, item in enumerate(statements, 1)]
         content = json.dumps({"statements": numbered}, ensure_ascii=False)
         try:
-            model, reply = await self._chat(content, DEDUPLICATION_PROMPT, response_format=DEDUPLICATION_FORMAT)
+            model, reply = await self._chat(
+                content, DEDUPLICATION_PROMPT, job="collate", response_format=DEDUPLICATION_FORMAT,
+            )
             result = DEDUPLICATION_RESULT.validate_json(reply)
             seen = {index for item in result.statements for index in item.source_indices}
             expected = set(range(1, len(statements) + 1))

@@ -47,6 +47,7 @@ import urllib.request
 from dataclasses import dataclass
 
 import llm_client_core as _core
+import llm_hub
 from utils.workspace_utils import trunc
 
 
@@ -127,7 +128,7 @@ def configure_ollama_sampling_options(
 
 
 def get_ollama_sampling_config() -> dict:
-    """Return the Ollama sampling values persisted by ``/defaults set``."""
+    """Return the active Ollama sampling values."""
     with _ollama_settings_lock:
         return {
             "temperature":         _ollama_temperature,
@@ -199,6 +200,9 @@ def _per_request_context_enabled() -> bool:
 def is_ollama_running(host: str | None = None) -> bool:
     host = host or _core.get_active_host()
     try:
+        if llm_hub.enabled():
+            llm_hub.request("config", timeout=3)
+            return True
         _core._request_json(url=f"{host.rstrip('/')}/api/tags", timeout=3.0)
         return True
     except Exception:
@@ -218,6 +222,10 @@ def ensure_ollama_running(
     restarts a daemon, regardless of the legacy ``start_if_needed`` value.
     """
     host = host or _core.get_active_host()
+
+    if llm_hub.enabled():
+        llm_hub.request("config")
+        return
 
     # Skip the health-check HTTP round-trip if this host was confirmed healthy recently.
     if _core.is_host_health_cached(host):
@@ -293,6 +301,8 @@ def _retry_after_runtime_failure(
 # ====================================================================================================
 def list_ollama_models(host: str | None = None, *, start_if_needed: bool = False) -> list[str]:
     """List installed model IDs without starting a local Ollama daemon by default."""
+    if llm_hub.enabled():
+        return llm_hub.models()
     host = host or _core.get_active_host()
     del start_if_needed
     if not is_ollama_running(host=host):
@@ -316,6 +326,9 @@ def preload_ollama_model(
     """
     model_name = model_name.strip()
     if not model_name:
+        return
+    if llm_hub.enabled():
+        llm_hub.control("preload", model_name, get_ollama_request_options(num_ctx), timeout)
         return
 
     host = host or _core.get_active_host()
@@ -360,6 +373,8 @@ def get_ollama_ps_rows() -> list[dict[str, str]]:
     For both local and remote Ollama hosts, prefer the HTTP /api/ps endpoint so
     passive UI status polling does not shell out to the local CLI.
     """
+    if llm_hub.enabled():
+        return [{"name": name} for name in llm_hub.models("resident")]
     return _get_ollama_ps_rows_remote(_core.get_active_host())
 
 
@@ -410,6 +425,8 @@ def get_running_model_row(model_name: str) -> dict[str, str] | None:
 # ----------------------------------------------------------------------------------------------------
 def format_running_model_report(model_name: str) -> str:
     row = get_running_model_row(model_name)
+    if llm_hub.enabled():
+        return f"KoreLLM: {model_name} {'resident' if row else 'not resident'}"
     if row is None:
         return f"Model runtime status: {model_name} not currently loaded (ollama ps)."
 
@@ -437,6 +454,9 @@ def stop_model(
     Ollama interprets a generate request with keep_alive=0 as an instruction to evict the
     model from memory as soon as the (empty) call completes.  Raises RuntimeError on failure.
     """
+    if llm_hub.enabled():
+        llm_hub.control("unload", model_name)
+        return
     host    = host or _core.get_active_host()
     payload = {
         "model":      model_name,
@@ -460,6 +480,8 @@ def stop_model(
 
 def stop_unmanaged_models(allowed_models: set[str] | list[str] | tuple[str, ...]) -> list[str]:
     """Unload resident models not included in the configured chat/System One pair."""
+    if llm_hub.enabled():
+        return []  # Shared models may be in use by other suite clients.
     allowed = {str(model).strip().casefold() for model in allowed_models if str(model).strip()}
     if not allowed:
         raise ValueError("At least one allowed Ollama model is required")
@@ -558,7 +580,7 @@ def call_ollama_chat(
         "model":      model_name,
         "messages":   _native_chat_messages(messages),
         "stream":     on_token is not None,
-        # Avoid idle eviction; /stopmodel or Ollama memory pressure can still unload it.
+        # Avoid idle eviction; explicit unloading or memory pressure can still evict it.
         "keep_alive": _KEEP_ALIVE_FOREVER,
         # Nemotron exposes a separate reasoning channel.  Leaving its native
         # default enabled makes ordinary chat and tool selection spend hundreds
@@ -708,6 +730,17 @@ def call_ollama_extended(
 
     timeout defaults to the module-level _DEFAULT_LLM_TIMEOUT (set via set_llm_timeout()).
     """
+    if llm_hub.enabled():
+        body = llm_hub.infer("generate", prompt=prompt, options=get_ollama_request_options(num_ctx),
+                             timeout=timeout)
+        prompt_tokens = int(body.get("prompt_tokens") or 0)
+        completion_tokens = int(body.get("completion_tokens") or 0)
+        return OllamaCallResult(
+            response=body["response"], prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens, total_tokens=prompt_tokens + completion_tokens,
+            eval_duration_ns=int(body.get("eval_duration_ns") or 0),
+            prompt_eval_duration_ns=int(body.get("prompt_eval_duration_ns") or 0),
+        )
     host = host or _core.get_active_host()
     ensure_ollama_running(host=host, start_if_needed=False)
 

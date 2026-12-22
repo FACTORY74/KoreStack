@@ -5,12 +5,16 @@ from pydantic import BaseModel, Field
 
 from persistent_tasks import TaskRequest
 from task_execution import agent_step as agent_step
+from task_sources import network_choices
 
 
 class Control(BaseModel):
     note: str = Field(default="", max_length=2000)
     objective: str | None = Field(default=None, min_length=1, max_length=5000)
     criteria: str | None = Field(default=None, min_length=1, max_length=2000)
+    minutes: int = Field(default=0, ge=0, le=10080)
+    max_cycles: int = Field(default=0, ge=0, le=500)
+    max_total_tokens: int = Field(default=0, ge=0, le=100_000_000)
 
 
 def register_task_routes(app, store, web_dir, queue=None):
@@ -25,7 +29,32 @@ def register_task_routes(app, store, web_dir, queue=None):
 
     @app.post("/api/tasks", status_code=201)
     def create_task(request: TaskRequest):
-        return store.create(request)
+        try:
+            return store.create(request)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/task-networks")
+    def networks():
+        try:
+            return network_choices()
+        except (OSError, ValueError, KeyError) as exc:
+            raise HTTPException(503, f"Cannot load KoreAgentNetwork: {exc}") from exc
+
+    @app.get("/api/tasks/{key}/output")
+    def task_output(key: str, path: str):
+        try:
+            return Response(store.preview(key, path), media_type="text/plain", headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "no-store",
+            })
+        except KeyError as exc:
+            raise HTTPException(404, "Task output not found") from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/tasks/{key}")
     def task_detail(key: str, after: int = 0):
@@ -54,6 +83,7 @@ def register_task_routes(app, store, web_dir, queue=None):
                 control.note.strip(),
                 control.objective.strip() if control.objective is not None else None,
                 control.criteria.strip() if control.criteria is not None else None,
+                extension=control.model_dump(include={"minutes", "max_cycles", "max_total_tokens"}, exclude_defaults=True),
             )
         except KeyError:
             raise HTTPException(404, "Task not found")

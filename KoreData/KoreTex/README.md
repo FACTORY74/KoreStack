@@ -1,7 +1,7 @@
 # KoreTex
 
-KoreData's text extraction preview. It calls the chat model already configured and
-loaded in KoreAgent's local Ollama and returns a flat list of evidence-based,
+KoreData's text extraction preview. It uses KoreLLM's configured local chat
+model and returns a flat list of evidence-based,
 atomic factual statements. Source text and results are not persisted.
 
 ## Running
@@ -51,15 +51,17 @@ retained with a warning. Each item includes `expanded_from`, `expanded_from_exce
 source evidence remains clear. Deduplicated items also have `source_excerpts`
 for all supporting passages. A change to the
 source text requires a fresh extraction before expansion.
-Ollama's JSON schema format constrains expansion output. Unsupported excerpts
+JSON schemas constrain model output. Unsupported excerpts
 are omitted without discarding other sourced statements. If none remain, the
 original sourced statement is retained and a warning appears with the collated
 JSON, so the preview can continue through the remaining input statements.
 
-KoreTex checks KoreAgent's `/api/status` for its chat model and local Ollama host,
-then checks Ollama's `/api/ps` for that loaded model. It calls Ollama's native
-`/api/chat` with JSON or a JSON schema response format and temperature zero. The page checks readiness
-every three seconds and before a request. Requests time out after five minutes.
+KoreTex checks KoreLLM's `/api/config` and `/api/models` every three seconds
+and before each request. Both the service and its provider must be local.
+Ollama must already have the chat model loaded; OpenAI-compatible providers
+must list the configured model but need not report residency. KoreTex sends
+only KoreLLM `/api/inference` requests for generation, with a JSON schema,
+temperature zero, a ten-minute queue timeout and a five-minute inference timeout.
 
 ## API
 

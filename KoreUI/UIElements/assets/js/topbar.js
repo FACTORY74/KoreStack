@@ -22,6 +22,7 @@ function cachedSuiteUrls() {
 const DEFAULT_SERVICES = [
 	{ key: 'korestack',        label: 'Stack',   path: '/',   icon: 'korestack'        },
 	{ key: 'koreagent',        label: 'Agent',   path: '/',   icon: 'koreagent'        },
+    { key: 'korellm',          label: 'LLM',     path: '/ui', icon: 'korellm'          },
 	{ key: 'koreagentnetwork', label: 'Network', path: '/ui', icon: 'koreagentnetwork' },
 	{ key: 'korechat',         label: 'Chat',    path: '/ui', icon: 'korechat'         },
 	{ key: 'koredata',         label: 'Data',    path: '/',   icon: 'koredata'         },

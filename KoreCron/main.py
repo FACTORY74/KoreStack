@@ -157,7 +157,7 @@ def _fire(trigger: dict) -> str:
         return "Session started."
     if target == "network":
         network_id = urllib.parse.quote(str(trigger.get("network_id") or ""), safe="")
-        run = _http("POST", f"{_service_url('koreagentnetwork')}/api/networks/{network_id}/run", timeout=3600)
+        run = _http("POST", f"{_service_url('koreagentnetwork')}/api/networks/{network_id}/run?scheduled=true", timeout=3600)
         nodes = ((run or {}).get("run") or {}).get("nodes", {})
         if not isinstance(nodes, dict) or not nodes or run.get("ok") is False:
             raise RuntimeError("Network returned no valid block results.")

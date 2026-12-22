@@ -4,24 +4,39 @@ KoreAgent is the agent runtime of the suite. It runs the LLM tool-calling loop, 
 
 ## Persistent tasks
 
-Planning selects a strategy. Direct work proceeds straight to execution; monitoring checks
-once per interval. Batch tasks save a stable ID queue and checkpoint up to ten successful
-Working Data references per cycle. Unfinished IDs remain queued across restarts.
-Only research and investigation use the multi-branch exploration process described below.
+Open **Persistent tasks** (`/tasks`) or use **Make persistent** in chat. Review the outcome, constraints, acceptance checks and deliverable before starting. Examples include a local news digest, a referenced report, a feed investigation, monitoring and a reversible optimisation. Effort presets set the budgets under Advanced settings. Browser notifications require permission and an open tasks page.
+
+New tasks start useful work immediately. Automatic mode can select a batch; direct, research, investigation, monitor and optimisation modes guide the worker without requiring a separate planning turn. Older saved runs keep their original checkpoint protocol on resume. **Re-try from start** archives the run, restores the saved setup and uses the new worker in a fresh conversation. It does not delete output files.
+
+The local worker submits one due step when the shared queue is idle. Each worker turn receives a short brief, recent operation evidence, relevant Working Data names and the last result rather than the full conversation. A routine response can be `{"status":"continue","completed":"Saved the draft","next":"Check citations"}`. Blocked responses ask a specific question. Completion requires evidence, no unfinished work and a separate no-tools review using the configured model. The reviewer is not a second independent model.
+
+### Checkpoints and recovery
+
+KoreAgent stores task state, events, tool intents, results and Working Data snapshots in `datacontrol/koreagent/persistent_tasks.sqlite3`. Confirmed file writes are checked against the actual bytes. A malformed worker summary does not erase those writes. The inspector shows recorded operations and can preview verified UTF-8 text files up to 1 MiB as plain text. Delete removes task records, not generated files.
+
+Batch work uses stable source IDs, up to ten pending IDs per turn. Save each finished result in the assigned Working Data slot (`item_000001`, etc.) or in `datauser/PersistentTasks/{task_id}/run-{run_number}/item_000001.ext`. Slots are for finished items, not drafts. The controller can reconstruct these references after an interruption or malformed checkpoint. Other explicit batch references must identify nonempty Working Data or a recorded output. The assembled result still needs verification.
+
+For a final file, return `output` with its datauser-relative path. The verifier checks recognised English requirements against actual files, including document and per-article or per-section word counts, links, distinct sources and dates. Use semantic HTML articles, sections or headings. Headings and recognised metadata are excluded from summary counts. Subjective quality, source grounding and unrecognised constraints still require review.
+
+Use **Add instructions** to redirect work between steps. Pause and cancel also take effect between steps. New tasks default to a five-second interval, 500 cycles, 24 active hours and two million reported model tokens. Active time excludes scheduled waits, pauses and waiting for decisions. An optional absolute deadline includes those waits. Limits are enforced between turns, so a final turn can exceed its allowance. Extend budgets without discarding progress; extending does not move an absolute deadline. Pre-existing runs without a mode retain their elapsed-time accounting.
+
+Invalid checkpoints receive a bounded repair attempt and up to three recovery turns. Dependency retries back off for 30, 60 and 120 seconds. Three non-monitor working turns without new successful operations or batch progress require review. Check interrupted or uncertain actions before resuming. Recognised delivery, publication and scheduling tools require a standalone `approve: tool_name` line in the task instructions. Review the exact action first. A missing receipt is not permission to resend.
+
+### Monitoring and networks
+
+In monitor mode, choose an incoming KoreFeed watch or a datauser file. The feed watch saves the initial baseline without calling the model and supplies up to the latest 20 entries on change. A file watch checks initially and then compares the modification time and size. Unchanged polls use neither model tokens nor worker cycles. Without a watch source, the worker checks once per interval. **Run now** forces a check.
+
+Load a KoreAgentNetwork to attach a read-only snapshot of its last saved run (node status, errors and timing, not raw outputs). The editor link selects that network without running it. A completed task can be exported as an editable procedure proposal for review, not an executable network or a schedule.
 
 Within a tool session, repeated requests can be skipped for three rounds. The agent
 still receives a result for each request, and a state-changing tool clears prior
 reads. Full-text collection reads use up to four workers and retain input order.
 
-Open **Persistent tasks** in the agent application bar (`/tasks`). Enter an objective and completion criteria, or select **Start ten-file test** for a deterministic demonstration without an LLM. Select a task to open its live inspector at `/tasks/{id}`.
+### Restart diagnostic
+
+Select **Start ten-file test** for a deterministic demonstration without an LLM. Select a task to open its live inspector at `/tasks/{id}`.
 
 For a recovery check, wait for **Verified 03.txt**, restart KoreStack, then open the task page again. Look for **Recovered** followed by **Verified 04.txt**. The first file is created when the queue is available. Later steps wait 30 seconds by default. The inspector shows the output directory under `datauser/PersistenceTest/{id}`. Expect ten numbered files and `summary.txt` at completion.
-
-KoreAgent saves checkpoints and activity in `datacontrol/koreagent/persistent_tasks.sqlite3`. A local worker submits one due step when the execution queue is idle. Agent tasks without a saved organization require a planning-only checkpoint that states the deliverable, acceptance checks, relevant tools, tool strategy and Working Data strategy. The organization also creates two or three materially distinct exploration approaches with hypotheses, methods and success measures. The worker tests them sequentially in branch-specific conversations and Working Data scopes, with an eight-tool-round cap per branch, then records evidence and compares all results before ordinary execution. The persisted plan records dependencies, required tools and intermediate work products; execution proceeds one ready step at a time. Each task also persists plan revisions, exploration outcomes, the selected approach, distinct alternatives with a selection rationale, bounded evidence references, attempt outcomes and lessons, and reviewer feedback. Normal agent work sessions can use up to 25 tool rounds; new tasks default to a five-second gap between sessions, a 24-hour/500-cycle overall budget, and a cumulative two-million model-token budget. Token use is based on model-reported prompt and completion tokens and can exceed the limit during the final work session. Existing tasks retain their stored limits; legacy tasks without a token budget remain uncapped, including after reopening. The next session receives this state and is instructed to use new evidence to replan and continue until the criteria are verified or the user must decide. Exploration sessions isolate conversation and Working Data context; they still use the configured chat model and do not run in parallel. This is a persistent orchestration built around the configured chat model, not OpenAI's GPT-6.3 persistent-mode API. Final-file instructions require drafting and validation before replacing an existing deliverable. Failed or malformed agent responses preserve the last checkpoint and receive up to three automatic recovery cycles; repeated failures then require review because tool side effects may already have occurred. Empty final model responses fall back to completed tool results, which are kept in the task conversation for recovery. Agent completion requires explicit criteria evidence, no unmet criteria, a plan with no unfinished steps, and acceptance by a separate no-tools review call using the configured chat model. That review is a distinct pass, not an independent model or objective verifier; inspect results where objective verification matters. Timed-out work is persisted as blocked, cancellation is requested, and resuming requires instructions confirming the log and side-effect review because non-cooperative work may continue in the background. Task creation snapshots the original objective, criteria, task kind, interval, cycle/time limits and token budget in `initial_state`. The **Re-try from start** action archives the current run, restores that snapshot, resets run progress and starts a fresh conversation; optional instructions can be added for the new run. Generated output files are preserved, and archived run summaries, setup and exploration evidence remain available for comparison. Older tasks without a snapshot use their current setup as the baseline on the first retry.
-
-Pause and cancel apply between steps. Elapsed time includes downtime and is checked before starting a step. Preflight dependency failures retry after 30, 60 and 120 seconds within the cycle budget. Interrupted agent turns and repeated checkpoints still require review before resuming. Check the conversation and any side effects, then add instructions and choose **Resume**. The demonstration can reconcile an existing numbered file automatically.
-
-Automatic recovery checkpoints retain the last valid summary instead of recursively wrapping prior failures. Schema errors now include field paths and received-value types, and recovery cycles use a 12-round cap (normal cycles remain capped at 25). The agent prompt lists the exact plan-status enum and evidence-reference object shape, requires string completion evidence, and forbids inventing dataset contents from metadata alone. Tasks can be deleted from the inspector or task list; deletion removes the task and activity history but leaves generated output files intact, and is refused while the task is queued or executing.
 
 ## Role in the suite
 
@@ -38,7 +53,7 @@ Automatic recovery checkpoints retain the last valid summary instead of recursiv
 | Input layer | `input_layer/` | HTTP routes: sessions, prompts, history, queue, logs, status, KoreChat proxy, slash commands |
 | Orchestration | `agent/orchestration/` | Engine, sessions, context window, history, stop state |
 | Tool runtime | `agent/tool_runtime/` | Tool loop, guards, recovery, formatting, tool selection and catalog |
-| LLM clients | `llm_client*.py` | Ollama, OpenAI-compatible and LM Studio chat; `llm_client_system_one.py` for System One |
+| LLM clients | `llm_hub.py`, `llm_client*.py` | KoreLLM inference, model discovery and control; standalone Ollama compatibility |
 | Skills | `system_skills/`, `skill_manager.py` | Built-in skills (`skill.md` plus a Python module), service skill manifests, the skills catalog |
 | Context | `context_compactor.py`, `context_manager.py` | Compaction for long conversations |
 | Scheduler | `scheduler/` | Background and scheduled prompt execution |
@@ -49,7 +64,9 @@ Automatic recovery checkpoints retain the last valid summary instead of recursiv
 - **Chat model**: the normal tool-calling model.
 - **System One model**: a decision model, not a chat model. It scores named, typed questions (`choice`, `noul`, `score`) over text, JSON, or images through Ollama's `/v1/systemone` endpoint, returning probabilities. The `SystemOne` skill makes it available to the chat model.
 
-Switch models at runtime with slash commands such as `/systemone model <name>`. Defaults come from `config/koreagent_config.json`.
+KoreAgent reads active models from KoreLLM at startup and on health checks. Hosted startup, reload and shutdown never preload or unload models. Use **KoreLLM → Provider & models** to configure the provider, select chat and decision models, or manage residency. Agent slash commands cannot change these settings.
+
+Interactive jobs use priority 1, stateless work packets priority 2 and persistent jobs priority 4. These priorities apply at KoreLLM. Stateful agent turns still run serially; a work packet can run while a turn is waiting.
 
 ## Key API
 
@@ -75,9 +92,9 @@ Local Python skills, system skills, and remote MCP tools share one internal cont
 
 ## Configuration
 
-- `config/koreagent_config.json`: LLM host, chat model, System One model, context window
+- `config/koreagent_config.json`: context window and sampling settings. Host and model defaults apply only in standalone mode.
 - `config/korestack_config.json`: MCP connections and service URLs
-- Local Ollama auto-start is off; set `KORE_OLLAMA_AUTOSTART=1` to let KoreAgent launch it
+- Hosted mode uses the `korellm` suite URL and never falls back to Ollama on errors. Set `KOREAGENT_STANDALONE=1` before launch to use a running Ollama server directly.
 
 ## Skill authoring
 

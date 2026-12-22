@@ -5,7 +5,7 @@ KoreAgentNetwork is the visual automation layer. A network is a persisted JSON d
 ## Role in the suite
 
 - Blocks reach any configured KoreStack service over HTTP (`api_get`, `api_post`).
-- LLM and Decision blocks call KoreAgent's `POST /api/work-packet`, using KoreAgent's configured resident chat model and System One decision model.
+- LLM and Decision blocks and Python model helpers use KoreLLM `POST /api/inference`. Each request identifies the network and block. Manual runs use priority 2 and scheduled KoreCron runs use priority 3. Queue waiting (up to 900 seconds) is separate from inference but still counts towards the network and block deadlines.
 - Networks live in the user's data space, so they are portable and editable.
 
 ## Block types
@@ -105,7 +105,7 @@ Networks are JSON files in `datauser/KoreNetworks/`. Block templates (the UI Tem
 | Problem | What to check |
 |---|---|
 | Unknown service error | The name matches a service in `config/korestack_config.json` |
-| LLM or Decision block fails | KoreAgent is running and its models are configured |
+| LLM or Decision block fails | KoreLLM is running and its models are configured; check its queue and activity timeline |
 | File helper cannot find a file | Paths are relative to the `datauser` root |
 | Downstream block did not run | An upstream port was `NoValue` |
 

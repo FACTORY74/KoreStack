@@ -143,6 +143,17 @@ class KoreAgentNetworkTests(unittest.TestCase):
         self.assertEqual(result["outputs"]["model"], "chat-x")
         self.assertEqual(llm.call_args.args[:2], ("Summarise the outage", ""))
 
+    def test_scheduled_inference_keeps_network_and_block_attribution(self) -> None:
+        node = {"id": "ask", "kind": "llm", "label": "Editor", "config": {"prompt_template": "Summarise"},
+                "inputs": [], "outputs": [{"name": "response"}], "code": ""}
+        network = {"id": "daily", "title": "Daily News", "nodes": [node], "edges": [], "triggers": []}
+        with patch.object(runtime, "_post_service_json", return_value={"response": "Done"}) as post:
+            runtime.run_network(network, scheduled=True)
+        service, path, body, timeout = post.call_args.args
+        self.assertEqual((service, path), ("korellm", "/api/inference"))
+        self.assertEqual((body["priority"], body["job"]), (3, "Daily News / Editor"))
+        self.assertGreater(timeout, body["queue_timeout"] + body["timeout"])
+
     def test_judge_block_converts_probability_to_verdict(self) -> None:
         node = {
             "id": "judge",
@@ -167,10 +178,10 @@ class KoreAgentNetworkTests(unittest.TestCase):
             def do_POST(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
-                packet = json.loads(body["json_text"])
+                packet = body
                 requests.append(packet)
-                if packet.get("route") == "system_one":
-                    payload = {"response": json.dumps({"verdict": {"noul": 0.85}}), "model": "clef", "prompt_tokens": 1, "completion_tokens": 1, "tokens_per_second": 0}
+                if packet.get("kind") == "decision":
+                    payload = {"answers": {"verdict": {"noul": 0.85}}, "model": "clef", "prompt_tokens": 1, "completion_tokens": 1, "tokens_per_second": 0}
                 else:
                     payload = {"response": "stubbed response", "model": "chat", "prompt_tokens": 2, "completion_tokens": 3, "tokens_per_second": 4}
                 encoded = json.dumps(payload).encode("utf-8")
@@ -198,7 +209,7 @@ class KoreAgentNetworkTests(unittest.TestCase):
             ),
         }
         try:
-            with patch.object(runtime, "suite_services", return_value={"koreagent": f"http://127.0.0.1:{server.server_port}"}):
+            with patch.object(runtime, "suite_services", return_value={"korellm": f"http://127.0.0.1:{server.server_port}"}):
                 result = runtime.run_node(node, {"prompt": "Say hello", "response": "Hello"})
         finally:
             server.shutdown()
@@ -210,10 +221,12 @@ class KoreAgentNetworkTests(unittest.TestCase):
         self.assertEqual(result["outputs"]["default_score"], 0.85)
         default_judge_packet = next(
             packet for packet in requests
-            if packet.get("route") == "system_one"
+            if packet.get("kind") == "decision"
             and packet["questions"]["verdict"]["instructions"] == "Is the answer useful?"
         )
         self.assertEqual(default_judge_packet["state"], {})
+        self.assertEqual(requests[0]["messages"][0]["content"], "Say hello")
+        self.assertTrue(all(p["source"] == "KoreAgentNetwork" and p["priority"] == 2 for p in requests))
 
     def test_python_block_file_helpers_use_datauser_root(self) -> None:
         with TemporaryDirectory() as root:

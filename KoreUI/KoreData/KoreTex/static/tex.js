@@ -76,7 +76,7 @@ form.addEventListener('submit', async (event) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: originalText, system_prompt: systemPrompt.value }),
-      signal: AbortSignal.timeout(320000),
+      signal: AbortSignal.timeout(950000),
     });
     const data = await response.json();
     if (!response.ok) {
@@ -131,7 +131,7 @@ expansionForm.addEventListener('submit', async (event) => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: originalText, statement: original, expansion_prompt: prompt }),
-        signal: AbortSignal.timeout(320000),
+        signal: AbortSignal.timeout(950000),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -171,7 +171,7 @@ expansionForm.addEventListener('submit', async (event) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: originalText, statements: collated }),
-          signal: AbortSignal.timeout(320000),
+          signal: AbortSignal.timeout(950000),
         });
         const data = await response.json();
         if (!response.ok) {

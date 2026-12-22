@@ -41,14 +41,17 @@ This is the only place the suite's command line is documented. The root `main.py
 | `python .\main.py --host H --ui-port P` | Override the bind host and landing-page port |
 | `python .\main.py --open-browser` | Open the landing page once started |
 
-Valid service names: `korechat`, `koreagent`, `koredatagateway`, `koredocs`, `korecode`, `korecomms`, `koreliveweb`, `korecron`, `koretest2`, `koreunittest`, `koreagentnetwork`.
+Valid service names: `korechat`, `korellm`, `koreagent`, `koredatagateway`, `koredocs`, `korecode`, `korecomms`, `koreliveweb`, `korecron`, `koretest2`, `koreunittest`, `koreagentnetwork`.
+
+For a partial stack with agent inference, select `--services korechat,korellm,koreagent`. KoreStack launches KoreLLM before KoreAgent when both are selected.
 
 ## The subsystems
 
 | Subsystem | Port | What it does | How it contributes |
 |---|---|---|---|
 | [KoreStack](KoreStack/README.md) | 29600 | Supervisor and landing page | Starts, probes, and links every other service; shows Ollama state |
-| [KoreAgent](KoreAgent/README.md) | 29601 | Agent runtime: sessions, tool loop, skills, slash commands, System One | The brain; every other service that needs an LLM calls its API |
+| [KoreAgent](KoreAgent/README.md) | 29601 | Agent runtime: sessions, tool loop, skills, slash commands, System One | Coordinates agent work and tools |
+| [KoreLLM](KoreLLM/) | 29619 | Shared model inference and activity | Routes inference requests to model providers |
 | [KoreChat](KoreChat/README.md) | 29602 | Canonical conversation, message, and event store | Shared thread record for the agent and the comms layer |
 | [KoreData](KoreData/README.md) | 29603 + children | Gateway over feed, library, RAG, reference, graph, and scrape services | One search and retrieval surface for agents and browsers |
 | [KoreDocs](KoreDocs/README.md) | 29610 | Documents, spreadsheets, and diagrams on the user filesystem | Agent-editable user content, via UI and MCP |
@@ -72,10 +75,10 @@ Shared support:
 
 ```text
                      KoreStack (29600) supervisor + landing page
-                                   | starts / probes /status
+                                   | starts / probes /health/ready
    +-----------+-----------+-------+-------+-----------+------------+
  KoreChat   KoreAgent    KoreData     KoreDocs/Code   KoreComms   KoreLiveWeb
- threads    LLM + tools  gateway      user content    channels    web tools
+ threads    orchestration gateway     user content    channels    web tools
      ^         ^   ^         ^
      |         |   +---------+---- MCP tools, skills
      |         |
@@ -84,17 +87,17 @@ Shared support:
                                     KoreUnitTest     -> runs repo test files
 ```
 
-- **Control plane**: KoreStack resolves config, launches services, and polls each `/status`.
+- **Control plane**: KoreStack resolves config, launches services, and polls each `/health/ready`.
 - **Agent runtime**: KoreAgent owns orchestration and tools. KoreChat owns durable conversation state. KoreComms owns external channels.
 - **Data services**: KoreData and KoreDocs stay domain services that the agent reaches through MCP and HTTP, never internal libraries.
-- **LLM models**: a chat model plus an Ollama System One decision model (typed questions scored with probabilities). KoreAgent's `/api/work-packet` exposes both to the rest of the suite.
+- **LLM models**: KoreLLM serves `POST /api/inference` and exposes activity and configuration at `/api/activity` and `/api/config`. KoreAgent provides higher-level workflows via `/api/work-packet`.
 - **Automation and testing**: KoreCron triggers time-based work; KoreAgentNetwork builds visual pipelines; KoreTest2 and KoreUnitTest verify each new build.
 
 ### Shared service contract
 
 - `/` or `/ui`: browser shell
 - `/api/...`: JSON API
-- `/status`: health probe used by KoreStack
+- `/status`: service status; `/health/ready`: readiness probe used by KoreStack
 - `/mcp`: MCP tools, where a service exposes them
 
 Browser pages share the `KoreUI/UIElements` shell and top bar, which links all suite UIs.

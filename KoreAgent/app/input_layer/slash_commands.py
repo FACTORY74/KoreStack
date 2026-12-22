@@ -4,7 +4,6 @@
 # Slash-command processor shared across all input modes.
 #
 # The command registry lives here, but domain handlers are split into clearly named modules:
-#   - slash_command_handlers_models.py
 #   - slash_command_handlers_scripts.py
 #   - slash_command_handlers_tasks.py
 #   - slash_command_handlers_sessions.py
@@ -13,14 +12,12 @@
 # - handle: Handles this module's primary operation.
 # - _cmd_help: Implements the  cmd help operation for this module.
 # - _cmd_rounds: Implements the  cmd rounds operation for this module.
-# - _cmd_timeout: Implements the  cmd timeout operation for this module.
 # - _cmd_reskills: Implements the  cmd reskills operation for this module.
 # - _cmd_stoprun: Implements the  cmd stoprun operation for this module.
 # - _cmd_version: Implements the  cmd version operation for this module.
 # - _cmd_sandbox: Implements the  cmd sandbox operation for this module.
 # - _cmd_deletelogs: Implements the  cmd deletelogs operation for this module.
 # - _cmd_tools: Implements the  cmd tools operation for this module.
-# - _cmd_defaults: Implements the  cmd defaults operation for this module.
 # - _load: Implements the  load operation for this module.
 # - _cmd_comms: Implements the  cmd comms operation for this module.
 # - _cmd_workspace: Implements the  cmd workspace operation for this module.
@@ -34,10 +31,6 @@ from datetime import date
 from datetime import timedelta
 from typing import Callable
 
-from llm_client import get_active_host
-from llm_client import get_llm_timeout
-from llm_client import get_ollama_sampling_config
-from llm_client import set_llm_timeout
 from agent.orchestration.engine import _filter_web_skills
 from agent.orchestration.engine import get_skill_guidance_enabled
 from agent.orchestration.engine import get_web_skills_enabled
@@ -46,13 +39,11 @@ from agent.orchestration.engine import get_sandbox_enabled
 from agent.orchestration.engine import set_sandbox_enabled
 from agent.orchestration.engine import set_skill_guidance_enabled
 from input_layer.slash_command_context import SlashCommandContext
-from input_layer.slash_command_handlers_models import register_model_slash_commands
 from input_layer.slash_command_handlers_scripts import register_script_slash_commands
 from input_layer.slash_command_handlers_sessions import register_session_slash_commands
 from sessions.tool_selection import ALWAYS_ON_TOOL_NAMES
 from sessions.tool_selection import build_all_tool_catalog
 from sessions.tool_selection import derive_active_tool_runtime
-from utils.workspace_utils import get_agent_config_file
 from utils.workspace_utils import get_logs_dir
 from utils.workspace_utils import get_suite_root
 from utils.suite_version import SUITE_VERSION
@@ -99,23 +90,6 @@ def _cmd_rounds(arg: str, ctx: SlashCommandContext) -> None:
     old = ctx.config.max_iterations
     ctx.config.max_iterations = value
     ctx.output(f"Max tool rounds changed: {old} -> {value}", "success")
-
-
-def _cmd_timeout(arg: str, ctx: SlashCommandContext) -> None:
-    if not arg:
-        ctx.output(f"Usage: /timeout <seconds>  |  current: {get_llm_timeout()}s", "dim")
-        return
-    try:
-        value = int(arg.strip().replace(",", "").replace("_", ""))
-    except ValueError:
-        ctx.output(f"Invalid value '{arg}' - must be an integer number of seconds (e.g. /timeout 1800).", "error")
-        return
-    if value < 10:
-        ctx.output("Timeout must be at least 10 seconds.", "error")
-        return
-    old = get_llm_timeout()
-    set_llm_timeout(value)
-    ctx.output(f"LLM timeout changed: {old}s -> {value}s", "success")
 
 
 def _cmd_reskills(arg: str, ctx: SlashCommandContext) -> None:
@@ -323,53 +297,6 @@ def _cmd_tools(arg: str, ctx: SlashCommandContext) -> None:
     ctx.output("Usage: /tools all  |  /tools active", "dim")
 
 
-def _cmd_defaults(arg: str, ctx: SlashCommandContext) -> None:
-    defaults_path = get_agent_config_file()
-
-    def _load() -> dict:
-        try:
-            return json.loads(defaults_path.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-
-    sub = arg.strip().lower()
-    if sub == "set":
-        existing = _load()
-        new_cfg = {
-            "model":            ctx.config.resolved_model,
-            "system_one_model": getattr(ctx.config, "system_one_model", "clef:27b"),
-            "ctx":              ctx.config.num_ctx,
-            "max_predict":      getattr(ctx.config, "max_predict", 1024),
-            "llmhost":          get_active_host(),
-            **get_ollama_sampling_config(),
-        }
-        for key in ("agentport", "DataRootFolder", "ControlDataFolder", "UserDataFolder"):
-            if key in existing:
-                new_cfg[key] = existing[key]
-        try:
-            defaults_path.parent.mkdir(parents=True, exist_ok=True)
-            defaults_path.write_text(json.dumps(new_cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        except Exception as exc:
-            ctx.output(f"Error saving defaults file: {exc}", "error")
-            return
-        ctx.output(f"Defaults saved to: {defaults_path}", "success")
-        for key, value in new_cfg.items():
-            ctx.output(f"  {key:<14} {value}", "item")
-        return
-
-    if not sub:
-        ctx.output(f"Defaults file: {defaults_path}", "info")
-        cfg = _load()
-        if cfg:
-            for key, value in cfg.items():
-                ctx.output(f"  {key:<14} {value}", "item")
-        else:
-            ctx.output("  (file not found or empty)", "dim")
-        return
-
-    ctx.output("Usage: /defaults | /defaults set", "dim")
-
-
 def _cmd_comms(arg: str, ctx: SlashCommandContext) -> None:
     try:
         parts = shlex.split(arg)
@@ -494,7 +421,6 @@ def _cmd_workspace(arg: str, ctx: SlashCommandContext) -> None:
 _REGISTRY: dict[str, Callable] = {
     "/help": _cmd_help,
     "/rounds": _cmd_rounds,
-    "/timeout": _cmd_timeout,
     "/stoprun": _cmd_stoprun,
     "/compact": _cmd_compact,
     "/reskill": _cmd_reskills,
@@ -502,7 +428,6 @@ _REGISTRY: dict[str, Callable] = {
     "/sandbox": _cmd_sandbox,
     "/tools": _cmd_tools,
     "/deletelogs": _cmd_deletelogs,
-    "/defaults": _cmd_defaults,
     "/comms":    _cmd_comms,
     "/workspace": _cmd_workspace,
 }
@@ -510,7 +435,6 @@ _REGISTRY: dict[str, Callable] = {
 _DESCRIPTIONS: dict[str, str] = {
     "/help": "List available slash commands",
     "/rounds": "<n>  Set max tool-call rounds per prompt (e.g. /rounds 6)",
-    "/timeout": "<seconds>  Set LLM generation timeout (e.g. /timeout 1800 for heavy analysis)",
     "/stoprun": "Cancel the active LLM run (after its current round) and clear all pending queued prompts",
     "/compact": "Run immediate semantic compaction of this conversation's older context",
     "/reskill": "[min|max]  Rebuild skills catalog and set system prompt guidance mode (default: min)",
@@ -518,11 +442,9 @@ _DESCRIPTIONS: dict[str, str] = {
     "/sandbox": "<on|off>  Enable/disable Python code execution sandbox (import whitelist + blocked builtins)",
     "/tools": "[all | active]  Inspect the full local catalog or active tool set",
     "/deletelogs": "<days>  Delete log date-folders older than N days (e.g. /deletelogs 10)",
-    "/defaults": "Show current Agent configuration and file path; /defaults set saves chat model, System One model, ctx, and host",
     "/comms":    "delivery bind [--chat <name>] --connection <name> [--to <email>|--to-list <name>] --subject <text> [--startpaused]; connection pause|resume|publishprevious [--chat <name>]",
     "/workspace": "clear  Reset this chat's history, Working Data, and active tool selection",
 }
 
-register_model_slash_commands(_REGISTRY, _DESCRIPTIONS)
 register_script_slash_commands(_REGISTRY, _DESCRIPTIONS)
 register_session_slash_commands(_REGISTRY, _DESCRIPTIONS)

@@ -35,6 +35,10 @@ For the API, set `"feed_type": "web"` in the add or update request.
 
 KoreFeed ranks headline links on the same site, drops tracking parameters and
 skips navigation, adverts, labelled promotions, video pages and author profiles.
+An about section within an editorial path can lead to individual stories.
+On pages marked as articles, short linked recommendation cards are separated
+from the main text. A labelled publication date near the headline can supply
+the date when structured publication metadata is absent.
 If the page has few headlines it can check up to three sections. When there
 are no story links, it can use an advertised RSS or Atom feed or a JSON listing.
 It does not execute JavaScript or unlock restricted articles.

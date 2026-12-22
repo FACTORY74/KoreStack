@@ -12,13 +12,15 @@ from KoreCommon.article_text import ARTICLE_BODY_SELECTOR
 
 
 _EXCLUDED_PATH = re.compile(
-    r"/(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-use)?|cookies?|"
+    r"/(?:contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-use)?|cookies?(?:[-_](?:notice|policy))?|"
     r"account|log-?in|sign-?(?:up|in)|register|subscribe|subscriptions?|newsletters?|"
     r"authors?|contributors?|staff|tags?|category|categories|topics?|search|page|archives?|"
     r"advertise|ads?|advertorials?|sponsored(?:-content)?|native|partner-content|branded-content|"
     r"white-?papers?|webinars?|events?|jobs?|shop|videos?|podcasts?|galleries|feed|rss)(?:/|$)"
     r"|\.(?:jpg|jpeg|png|gif|svg|webp|mp[34]|pdf|zip|xml|json|css|js|docx?)$", re.I,
 )
+_ABOUT = re.compile(r"/about(?:-us)?(?:/|$)", re.I)
+_EDITORIAL = re.compile(r"/(?:articles?|stories|story|posts?|news)/", re.I)
 _TRACKING = re.compile(r"^(?:utm_.*|fbclid|gclid|msclkid|mc_cid|mc_eid|ref_src)$", re.I)
 _PROMOTION = re.compile(
     r"^(?:sponsored(?: content| post| by)?|paid (?:post|content|partnership)|advertorial|"
@@ -58,7 +60,14 @@ def site_url(base: str, href: str) -> str:
 
 def story_url(base: str, href: str) -> str:
     url = site_url(base, href)
-    return url if url and not _EXCLUDED_PATH.search(urlsplit(url).path) else ""
+    path = urlsplit(url).path
+    if _EXCLUDED_PATH.search(path):
+        return ""
+    # An editorial hierarchy can include an about section above the story slug.
+    about = _ABOUT.search(path)
+    if about and (not _EDITORIAL.search(path[:about.start() + 1]) or not path[about.end():].strip("/")):
+        return ""
+    return url
 
 
 def _prune(soup: BeautifulSoup) -> None:
@@ -128,6 +137,21 @@ def _prose_words(container) -> int:
     return sum(len(p.get_text(" ", strip=True).split()) for p in container.find_all("p") if not p.find_parent("a"))
 
 
+def _header_date(main) -> str:
+    """Read a standalone date beside a publication label, not dates quoted in prose."""
+    labels = list(islice(main.stripped_strings, 16))
+    for i, label in enumerate(labels):
+        if label.casefold().rstrip(":") not in {"published", "publication date", "published on"}:
+            continue
+        for value in labels[max(0, i - 1):i] + labels[i + 1:i + 2]:
+            for fmt in ("%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%Y-%m-%d"):
+                try:
+                    return datetime.strptime(value.replace(".", ""), fmt).date().isoformat()
+                except ValueError:
+                    continue
+    return ""
+
+
 def article_info(soup: BeautifulSoup, url: str) -> dict | None:
     """Remove page furniture and reject promotions and repeated story grids."""
     if soup.select_one('body.sponsored, main.sponsored, article.sponsored h1, article.advertorial h1'):
@@ -136,6 +160,11 @@ def article_info(soup: BeautifulSoup, url: str) -> dict | None:
     for related in soup.select(".related, .related-stories, .recommended-articles"):
         related.decompose()
     main    = soup.select_one('main, [role="main"]') or soup
+    for panel in main.select(":scope > div, :scope > section"):
+        if (panel.find("a") and panel.find("p") and _prose_words(panel) < 80
+                and re.match(r"^(subscribe|sign up|join)\b.{0,35}\bnewsletter\b",
+                             panel.p.get_text(" ", strip=True), re.I)):
+            panel.decompose()
     heading = main.find("h1")
     primary = heading.find_parent("article") if heading and not heading.find_parent("a") else None
     # News publishers often mark every recommendation as another article.
@@ -145,6 +174,12 @@ def article_info(soup: BeautifulSoup, url: str) -> dict | None:
             if other is not primary and other.parent and primary not in other.descendants:
                 other.decompose()
         main = primary
+    marked_article = soup.select_one('meta[property="og:type"][content="article"]')
+    if marked_article and heading and not primary and not heading.find_parent("a"):
+        # Some publishers use <article> only for recommendations below the main prose.
+        for card in main.select(_CARD):
+            if card.parent and not card.find("h1") and card.find("a", href=True) and _prose_words(card) < 80:
+                card.decompose()
     single_body = len(main.select(ARTICLE_BODY_SELECTOR)) == 1
     if not single_body and (len(main.select(_CARD)) >= 3 or len(main.select("h2 a, h3 a, a h2, a h3")) >= 5):
         return None
@@ -165,10 +200,10 @@ def article_info(soup: BeautifulSoup, url: str) -> dict | None:
     published = soup.select_one('meta[property="article:published_time"], meta[itemprop="datePublished"]')
     timestamp = main.select_one('time[datetime]')
     date      = ((published and published.get("content")) or structured.get("datePublished")
-                 or (timestamp and timestamp.get("datetime")) or "")
+                 or (timestamp and timestamp.get("datetime")) or _header_date(main))
     title     = (heading.get_text(" ", strip=True) if heading else "") or structured.get("headline")
     marked    = bool(structured or single_body or (heading and heading.find_parent("article"))
-                     or soup.select_one('meta[property="og:type"][content="article"]'))
+                     or marked_article)
     if main is primary:
         entries = main.select("div.entry")
         if len(entries) == 1 and len(entries[0].select("p")) >= 2:

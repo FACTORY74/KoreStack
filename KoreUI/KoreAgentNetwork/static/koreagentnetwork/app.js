@@ -326,7 +326,10 @@ function laneConflict(a, b, wire, used) {
     // Sharing a lane with a sibling wire from the same output is rewarded, so branches merge into one line.
     if (gap < 0.01 && run.kind === wire.kind && run.key === wire.key) { cost -= 0.9 * Math.max(0, Math.min(hi, run.hi) - Math.max(lo, run.lo)); return; }
     if ( gap >= WIRE_PITCH * 1.5 || run.hi + WIRE_PITCH <= lo || run.lo - WIRE_PITCH >= hi || (run.kind === wire.kind && run.key === wire.key)) return;
-    cost += gap < WIRE_PITCH / 2 ? 5000 : 60;
+    // A short overlap must be cheaper than a long one so refinement can move bends apart one lane at a time.
+    const overlap = Math.min(hi, run.hi) - Math.max(lo, run.lo);
+    if (gap >= WIRE_PITCH / 2) cost += 60;
+    else cost += overlap > 0 ? 5000 + overlap : 600;
   });
   return cost;
 }

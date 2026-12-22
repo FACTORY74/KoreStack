@@ -101,6 +101,25 @@ class WebsitePollTests(unittest.TestCase):
         for page in (index, article("Sponsored content: The guide"), article("Brief", "Only a teaser.")):
             self.assertFalse(ingest._assess_html(page, BASE)[0])
 
+    def test_editorial_section_and_standalone_story_with_recommendations(self):
+        path = "/articles/about-us/research/new-survey-findings"
+        listing = f"""<main><article><h3>Survey findings</h3><a href="{path}">Read article</a></article>
+            <a href="/about-us/our-research-team">Meet our research team</a>
+            <a href="/services/Cookies_notice">Read the cookies notice</a>
+            <a href="/articles/about-us/cookie-policy">Our site cookie policy</a></main>"""
+        cards = '<article><h3>More findings</h3><p>Other coverage</p><a href="/other">Read article</a></article>' * 4
+        page = f"""<meta property="og:type" content="article"><main><h1>Survey findings</h1>
+            <span>19 DEC. 2026</span><span>Publication date</span><p>{BODY}</p>{cards}
+            <section><p>Subscribe to our newsletter for more.</p><a href="/join">Join</a></section></main>"""
+        rows, calls, _ = self.poll({"/": listing, path: page})
+        self.assertEqual(calls, ["/", path])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["published"], "2026-12-19 00:00:00")
+        self.assertIn("finding number 35", rows[0]["page_text"])
+        self.assertNotIn("Other coverage", rows[0]["page_text"])
+        self.assertNotIn("newsletter", rows[0]["page_text"])
+        self.assertFalse(ingest._assess_html(page.replace(BODY, ""), BASE)[0])
+
     def test_primary_article_survives_related_story_grid(self):
         cards = '<article><h2><a href="/more">Other coverage</a></h2></article>' * 4
         html = f"""

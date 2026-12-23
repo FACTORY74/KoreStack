@@ -15,6 +15,8 @@ class Settings(BaseModel):
     chat_model: str = Field(max_length=512)
     decision_model: str = Field(default="", max_length=512)
     concurrency: int = Field(default=1, ge=1, le=4)
+    max_output_tokens: int = Field(default=131072, ge=1, le=131072, strict=True)
+    generation_timeout: int = Field(default=900, ge=1, le=900, strict=True)
 
     @field_validator("base_url")
     @classmethod
@@ -43,7 +45,7 @@ def load_settings(root: Path):
         settings = Settings(base_url=defaults.get("llmhost", "http://localhost:11434"),
                             chat_model=defaults.get("model", ""), decision_model=defaults.get("system_one_model", ""))
         settings.save(path)
-    options = {"num_ctx": defaults.get("ctx", 8192), "num_predict": defaults.get("max_predict", 4096)}
+    options = {"num_ctx": defaults.get("ctx", 8192)}
     for name in ("seed", "temperature"):
         if defaults.get(name + "_enabled"):
             options[name] = defaults[name]

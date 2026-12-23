@@ -156,7 +156,7 @@ def set_ollama_offload_mode(mode: str) -> None:
 
 def get_ollama_request_options(num_ctx: int | None = None) -> dict:
     """Build native Ollama request options for sampling and offload."""
-    options = {"num_predict": _core.get_active_max_predict()}
+    options = {} if llm_hub.enabled() else {"num_predict": _core.get_active_max_predict()}
     if num_ctx is not None:
         options["num_ctx"] = num_ctx
     with _ollama_settings_lock:

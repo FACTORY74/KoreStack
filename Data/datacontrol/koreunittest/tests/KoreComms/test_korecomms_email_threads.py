@@ -79,6 +79,85 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         database._SCHEMA_READY = False
         self._directory.cleanup()
 
+    def test_chat_delete_is_link_specific_and_blocks_reimport(self):
+        iface = database.interface_create("classic_email", "Test", {})
+        conv = database.conversation_create(iface, kc_chat_id=8, chat_name="mail")
+        database.external_message_create(conv, "original", "inbound", email={"subject": "old"})
+        database.external_message_create(conv, "kc:9", "outbound")
+        event = {"event_type": "conversation_deleted", "id": 4, "conversation_id": None,
+                 "payload": json.dumps({"external_id": "mail", "conversation_id": 8})}
+        with patch.object(poller.kc_client, "complete_event", side_effect=[RuntimeError("offline"), None]):
+            with self.assertRaises(RuntimeError):
+                poller._route_outbound_event(event)
+            self.assertIsNone(database.conversation_get(conv))
+            replacement = database.conversation_create(iface, kc_chat_id=10, chat_name="mail")
+            poller._route_outbound_event(event)
+        self.assertEqual(database.conversation_get(replacement)["kc_chat_id"], 10)
+        self.assertTrue(database.external_message_exists("original"))
+        self.assertTrue(database.external_message_exists("kc:9"))
+        database.queue_email(iface, [{"message": {"external_message_id": "original"}}])
+        self.assertEqual(database.pending_email(iface), [])
+        self.assertFalse(database.external_message_create(replacement, "original", "inbound"))
+        self.assertIsNone(database.next_mailbox_cleanup())
+        with database.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM external_messages").fetchone()[0], 0)
+
+    def test_mailbox_cleanup_retries_only_verified_inbound_and_preserves_binding(self):
+        iface = database.interface_create("classic_email", "Test", {"mailbox_deletion_policy": "trash"})
+        conv = database.conversation_create(iface, kc_chat_id=9, chat_name="report")
+        recipients = database.distribution_list_create(iface, "News")
+        database.conversation_set_delivery(conv, "", recipients, "Report", True)
+        ref = {"uid": "33"}
+        database.external_message_create(conv, "original", "inbound", email={"mailbox_ref": ref})
+        database.external_message_create(conv, "legacy", "inbound")
+        database.external_message_create(conv, "sent", "outbound", email={"mailbox_ref": ref})
+        database.conversation_delete(conv, expected_chat_id=9, expected_name="report")
+        self.assertEqual(database.conversation_list(), [])
+        binding = database.conversation_get_by_name("report")
+        self.assertEqual(binding["delivery_list_id"], recipients)
+        self.assertIsNone(binding["kc_chat_id"])
+        with patch.object(ClassicEmailInterface, "delete_original", side_effect=[OSError("offline"), None]) as delete:
+            poller._process_mailbox_cleanup()
+            delete.assert_called_once_with(ref, "trash")
+            self.assertIsNone(database.next_mailbox_cleanup())
+            with database.get_db() as conn:
+                conn.execute("UPDATE mailbox_cleanup SET retry_at=''")
+            self.assertEqual(database.next_mailbox_cleanup()["attempts"], 1)
+            poller._process_mailbox_cleanup()
+            self.assertEqual(delete.call_count, 2)
+            self.assertIsNone(database.next_mailbox_cleanup())
+
+    def test_remote_failure_keeps_link_and_missing_link_is_not_recreated(self):
+        iface = database.interface_create("classic_email", "Test", {})
+        conv = database.conversation_create(iface, kc_chat_id=9, chat_name="mail")
+        with (patch.object(server.kc_client, "find_conversation_by_external_id", return_value={"id": 9}) as find,
+              patch.object(server.kc_client, "delete_conversation", side_effect=RuntimeError("offline")),
+              patch.object(server.kc_client, "create_conversation") as create):
+            with self.assertRaises(server.HTTPException) as error:
+                server.ui_conversation_delete(MagicMock(), conv)
+            self.assertEqual(error.exception.status_code, 502)
+            find.return_value = None
+            self.assertIsNone(poller._resolve_kc_conversation(database.conversation_get(conv)))
+            self.assertEqual(database.conversation_get(conv)["kc_chat_id"], 9)
+            create.assert_not_called()
+            server.ui_conversation_delete(MagicMock(), conv)
+            self.assertIsNone(database.conversation_get(conv))
+
+    def test_gmail_cleanup_targets_one_original_in_same_account_only(self):
+        service = MagicMock()
+        service.users().getProfile().execute.return_value = {"emailAddress": "first@example.test"}
+        ref = {"gmail_id": "a", "account": GmailInterface._account_key(service)}
+        for policy in ("permanent", "trash"):
+            cfg = {"mailbox_deletion_policy": policy, "gmail_authorized_policy": policy}
+            adapter = GmailInterface(8, "Test", {"config_json": json.dumps(cfg)})
+            with patch.object(adapter, "_build_service", return_value=service):
+                with self.assertRaises(ValueError):
+                    adapter.delete_original({**ref, "account": "other"}, policy)
+                adapter.delete_original(ref, policy)
+        service.users().messages().trash.assert_called_once_with(userId="me", id="a")
+        service.users().messages().delete.assert_called_once_with(userId="me", id="a")
+        service.users().threads.assert_not_called()
+
     def test_html_only_email_body_is_used(self) -> None:
         message = EmailMessage()
         message.set_content("<p>Please send details about Acme.</p>", subtype="html")
@@ -122,6 +201,7 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
     def test_gmail_orders_html_replies_and_preserves_parent(self):
         adapter = GmailInterface(8, "Gmail", {})
         service = MagicMock()
+        service.users().getProfile().execute.return_value = {"emailAddress": "test@example.test"}
         api = service.users.return_value.messages.return_value
         api.list.return_value.execute.return_value = {"messages": [{"id": "b"}, {"id": "a"}]}
         def mail(n):
@@ -192,8 +272,10 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         adapter = ClassicEmailInterface(interface_id, "Mail", {})
         client = MagicMock()
         client.search.return_value = ("OK", [b"1"])
-        client.fetch.return_value = ("OK", [(b"1 (FLAGS () UID 123 BODY[]",
-                                             b"From: author@example.test\r\nSubject: Hello\r\n\r\nHello")])
+        client.fetch.side_effect = lambda seq, fields: (
+            "OK", [(b"1 (FLAGS () UID 123 BODY[]", b"From: author@example.test\r\nSubject: Hello\r\n\r\nHello")]
+            if "BODY" in fields else [b"1 (FLAGS () UID 123)"]
+        )
         client.uid.return_value = ("OK", [])
         config = {"incoming_host": "example.test", "incoming_port": 993,
                   "incoming_username": "test", "incoming_password": "test"}
@@ -205,6 +287,11 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
             database.external_message_create(conv, event["message"]["external_message_id"], "inbound")
             self.assertEqual(adapter._imap_messages(config), [])
             client.uid.assert_called_once_with("STORE", "123", "+FLAGS.SILENT", "(\\Seen)")
+            database.conversation_delete(conv, expected_chat_id=None, expected_name=f"kccomms:{conv}")
+            client.reset_mock()
+            self.assertEqual(adapter._imap_messages(config), [])
+            client.fetch.assert_called_once_with(b"1", "(UID FLAGS INTERNALDATE)")
+            client.uid.assert_not_called()
 
     def test_smtp_uses_parent_not_thread_root(self):
         adapter = ClassicEmailInterface(1, "Mail", {})
@@ -309,6 +396,7 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
     def test_gmail_poll_emits_the_shared_email_received_event(self) -> None:
         adapter = GmailInterface(8, "Gmail", {})
         service = MagicMock()
+        service.users().getProfile().execute.return_value = {"emailAddress": "test@example.test"}
         messages = service.users.return_value.messages.return_value
         messages.list.return_value.execute.return_value = {"messages": [{"id": "gmail-1"}]}
         messages.get.return_value.execute.return_value = {
@@ -335,6 +423,7 @@ class KoreCommsEmailThreadTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["event_type"], "email.received")
         self.assertEqual(events[0]["source"]["connection_type"], "gmail")
+        self.assertEqual(events[0]["message"]["mailbox_ref"]["gmail_id"], "gmail-1")
         self.assertEqual(events[0]["message"]["sender"], "reply@example.com")
         self.assertEqual(events[0]["message"]["to"], ["receiver@example.com"])
         self.assertEqual(events[0]["message"]["content"], "Hello")

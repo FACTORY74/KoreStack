@@ -16,7 +16,9 @@ from .conversations import conversation_append_input_history
 from .conversations import conversation_clear_history
 from .conversations import conversation_counts
 from .conversations import conversation_create
-from .conversations import conversation_cull_default_inactive
+from .conversations import retention_cleanup
+from .conversations import retention_preview
+from .conversations import retention_update
 from .conversations import conversation_delete
 from .conversations import conversation_get
 from .conversations import conversation_get_by_external_id
@@ -62,7 +64,9 @@ __all__ = [
     "conversation_append_input_history",
     "conversation_clear_history",
     "conversation_delete",
-    "conversation_cull_default_inactive",
+    "retention_cleanup",
+    "retention_preview",
+    "retention_update",
     "conversation_counts",
     "message_append",
     "conversation_append_turn",

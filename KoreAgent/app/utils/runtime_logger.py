@@ -27,6 +27,7 @@
 # ====================================================================================================
 # MARK: IMPORTS
 # ====================================================================================================
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -36,6 +37,7 @@ import sys
 # MARK: CONSTANTS
 # ====================================================================================================
 SECTION_SEPARATOR = "=" * 100
+_active_logger = ContextVar("agent_session_logger", default=None)
 
 
 # ====================================================================================================
@@ -52,10 +54,16 @@ class SessionLogger:
         self._handle.close()
 
     def __enter__(self) -> "SessionLogger":
+        self._token = _active_logger.set(self)
         return self
 
     def __exit__(self, *_) -> None:
+        _active_logger.reset(self._token)
         self.close()
+
+    def log_to_current_session(self, message: str) -> None:
+        """Use the current run's file, falling back to the service file outside a run."""
+        (_active_logger.get() or self).log_file_only(message)
 
     # ----------------------------------------------------------------------------------------------------
     def log(self, message: str = "") -> None:

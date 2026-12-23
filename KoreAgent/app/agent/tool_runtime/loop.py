@@ -318,7 +318,7 @@ def run_tool_loop(
             _log(f"Round {round_num} TPS: {final_tps:.1f} tok/s  ({result.completion_tokens} completion | {result.prompt_tokens:,} prompt tokens)")
             _log_file_only(f"[context] actual prompt tokens used: {result.prompt_tokens:,} | remaining: ~{config.num_ctx - result.prompt_tokens:,}")
             thinking = (result.message.get("thinking") or result.message.get("reasoning") or "").strip()
-            if thinking:
+            if thinking and getattr(result, "call_id", None) is None:
                 _log_file_only(f"[thinking]\n{thinking}\n[/thinking]")
 
             tool_calls = list(result.tool_calls or [])
@@ -402,7 +402,8 @@ def run_tool_loop(
                             "[warn] Final model response was empty; returning a fallback from completed tool results."
                         )
                     run_success = bool(final_response)
-                    _log(final_response)
+                    if not quiet or not candidate or getattr(result, "call_id", None) is None:
+                        _log(final_response)
                     _log_file_only(f"[progress] Round {round_num}: model gave final answer.")
                     messages.append({"role": "assistant", "content": final_response})
                     context_map.append({"round": round_num, "role": "asst", "label": "final answer", "chars": len(final_response), "auto_key": None, "msg_idx": len(messages) - 1})
@@ -602,11 +603,14 @@ def run_tool_loop(
                 prompt_tokens += result.prompt_tokens
                 completion_tokens += result.completion_tokens
                 final_tps = result.tokens_per_second
-                _log_section("FINAL RESPONSE")
-                thinking = (result.message.get("thinking") or result.message.get("reasoning") or "").strip()
-                if thinking:
-                    _log_file_only(f"[thinking]\n{thinking}\n[/thinking]")
-                _log(final_response)
+                if getattr(result, "call_id", None) is None:
+                    _log_section("FINAL RESPONSE")
+                    thinking = (result.message.get("thinking") or result.message.get("reasoning") or "").strip()
+                    if thinking:
+                        _log_file_only(f"[thinking]\n{thinking}\n[/thinking]")
+                    _log(final_response)
+                elif not quiet:
+                    _log(final_response)
                 if not final_response and tool_outputs:
                     _log_file_only("[warn] Synthesis returned empty - falling back to tool-output summary.")
                     final_response = build_fallback_answer(user_prompt, tool_outputs)

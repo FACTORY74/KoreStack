@@ -95,6 +95,11 @@ def message_append(
             """,
             (conversation_id, content, json.dumps(message_metadata)),
         )
+        # Retention must see the new activity as soon as the message commits.
+        connection.execute(
+            "UPDATE conversations SET last_activity_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, conversation_id),
+        )
         if response_payload is not None and direction == "inbound":
             payload = {**response_payload, "inbound_id": cur.lastrowid}
             connection.execute(

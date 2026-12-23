@@ -46,6 +46,10 @@
         "headers"
       ],
       "properties": {
+        "mailbox_ref": {
+          "type": "object",
+          "description": "Provider-specific identity captured on receipt for exact original-message cleanup. Never include credentials."
+        },
         "external_message_id": {
           "type": "string",
           "minLength": 1

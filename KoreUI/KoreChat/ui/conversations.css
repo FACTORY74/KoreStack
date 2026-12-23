@@ -29,6 +29,13 @@ html, body {
 }
 
 #app-bar { grid-row: 2; }
+#layout button, .kcui-dialog button.kcui-btn { border-radius: 0; }
+#kcui-confirm-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 55vh;
+    overflow-y: auto;
+}
 #main-grid { height: 100%; overflow: hidden; }
 .flex-gap { flex: 1; }
 
@@ -106,6 +113,7 @@ html, body {
 
 .conv-item-mid {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-top: 2px;
 }

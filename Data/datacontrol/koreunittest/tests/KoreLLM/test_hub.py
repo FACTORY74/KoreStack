@@ -1,8 +1,10 @@
 import asyncio
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,6 +43,31 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         return self.scheduler.submit(dict(job=name, priority=priority, kind="chat", source="test",
                                           messages=[{"content": "private-input"}], queue_timeout=timeout))
 
+    async def test_switch_waits_for_all_slots_even_after_failure(self):
+        scheduler = self.scheduler
+        scheduler.settings.concurrency = 2
+
+        def provider(config, request, callback):
+            if request["job"] == "failure":
+                raise RuntimeError("fixture failure")
+            if not self.release.wait(4):
+                raise TimeoutError("Blocked provider")
+            return {"model": config["chat_model"]}
+
+        scheduler.infer = provider
+        failed = self.submit("failure", 1)
+        running = self.submit("running", 1)
+        scheduler.saved = scheduler.settings.model_copy(update={"chat_model": "small"})
+        next_call = self.submit("next", 1)
+        try:
+            with self.assertRaises(Rejected):
+                await failed.future
+            self.assertIn(next_call.key, scheduler.waiting)
+        finally:
+            self.release.set()
+        self.assertEqual((await running.future)["model"], "local")
+        self.assertEqual((await next_call.future)["model"], "small")
+
     async def test_priority_fifo_and_ageing_without_preemption(self):
         first = self.submit("first", 4)
         background = self.submit("low", 4)
@@ -53,7 +80,11 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*(t.future for t in (first, background, aged, one, two)))
         self.assertEqual(self.calls, ["first", "old", "chat1", "chat2", "low"])
         self.assertEqual(self.scheduler.history.snapshot(900)["tokens"], 40)
-        self.assertNotIn(b"private-", self.path.read_bytes())
+        self.assertNotIn("private-", json.dumps(self.scheduler.history.snapshot(900)))
+        log = self.scheduler.history.detail(first.key)["log"]
+        self.assertIn("private-input", log)
+        self.assertIn("private-result", log)
+        self.assertNotIn("chat2", log)
 
     async def test_paused_queue_cancellation_and_expiration(self):
         self.scheduler.paused = True
@@ -67,6 +98,7 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Rejected) as error:
                 await ticket.future
             self.assertEqual(error.exception.code, code)
+            self.assertIn("private-input", self.scheduler.history.detail(ticket.key)["log"])
         self.assertEqual(self.calls, ["interactive"])
         self.assertEqual(self.scheduler.history.snapshot(900)["queue"], [])
 
@@ -99,10 +131,66 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         history = Activity(self.path).snapshot(900)
         self.assertEqual(history["calls"][0]["status"], "interrupted")
         self.assertFalse(history["active"] or history["queue"] or self.calls)
+        self.assertIn("interrupted", self.scheduler.history.detail(ticket.key)["log"])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE calls SET ended=1")
+        self.assertIsNone(Activity(self.path).detail(ticket.key))
         self.scheduler.detach(ticket)
 
 
 class HubTests(unittest.TestCase):
+    def test_model_switch_saves_immediately_and_retargets_waiting_not_running(self):
+        entered, release = threading.Event(), threading.Event()
+        used = []
+
+        def infer(config, payload, on_token):
+            used.append((config["chat_model"], payload["model"]))
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("fixture stalled")
+            return {"response": "ok"}
+
+        with tempfile.TemporaryDirectory() as name, patch("KoreLLM.app.providers.infer", infer):
+            root = Path(name)
+            path = root / "settings.json"
+            settings().save(path)
+            with TestClient(create_app(root)) as client:
+                scheduler = client.app.state.scheduler
+
+                def submit(kind):
+                    return scheduler.submit(dict(kind=kind, source="test", job=kind, priority=2,
+                                                 queue_timeout=60, prompt="example"))
+
+                try:
+                    active = client.portal.call(submit, "chat")
+                    self.assertTrue(entered.wait(2))
+                    waiting = client.portal.call(submit, "generate")
+                    self.assertEqual(client.patch("/api/config", json={"concurrency": 2}).status_code, 409)
+                    for model in ("medium", "small"):
+                        client.patch("/api/config", json={"chat_model": model}).raise_for_status()
+                        self.assertEqual(json.loads(path.read_text())["chat_model"], model)
+                        self.assertEqual(client.get("/api/config").json()["chat_model"], model)
+                    models = client.get("/api/activity").json()["models"]
+                    self.assertEqual((models["chat"], models["pending_chat"]), ("local", "small"))
+                    later = client.portal.call(submit, "chat")
+                    decision = client.portal.call(submit, "decision")
+                finally:
+                    release.set()
+
+                async def finish():
+                    await asyncio.wait_for(asyncio.gather(active.future, waiting.future, later.future, decision.future), 5)
+
+                client.portal.call(finish)
+                self.assertEqual(used, [("local", "local"), ("small", "small"), ("small", "small"), ("small", "decision")])
+                self.assertEqual(client.get("/api/activity").json()["models"]["chat"], "small")
+                log = client.get(f"/api/calls/{waiting.key}").json()["log"]
+                self.assertIn('"model": "small"', log)
+                self.assertIn('"chat_model": "small"', log)
+                client.patch("/api/config", json={"chat_model": "instant"}).raise_for_status()
+                self.assertEqual(client.get("/api/activity").json()["models"]["chat"], "instant")
+            with TestClient(create_app(root)) as client:
+                self.assertEqual(client.get("/api/config").json()["chat_model"], "instant")
+
     def test_interval_overlap_and_cancelled_wait(self):
         row = dict(source="test", queued=85, started=100, ended=120, status="completed",
                    input_tokens=8, output_tokens=2)
@@ -147,10 +235,15 @@ class HubTests(unittest.TestCase):
                 client.patch("/api/config", json={"concurrency": 2}).raise_for_status()
                 for job in ("ok", "fail"):
                     response = client.post("/api/inference", json={
-                        "job": job, "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+                        "job": job, "stream": True, "include_log": True,
+                        "messages": [{"role": "user", "content": "hi"}]})
                     token, final = map(json.loads, response.iter_lines())
                     self.assertEqual(token, {"token": "hello"})
                     self.assertIn("result" if job == "ok" else "error", final)
+                    outcome = final.get("result", final)
+                    log = client.get(f"/api/calls/{outcome['call_id']}").json()["log"]
+                    self.assertEqual(outcome["call_log"], log)
+                    self.assertIn("invalid request" if job == "fail" else "hello", log)
             with TestClient(create_app(root)) as client:
                 self.assertEqual(client.get("/api/config").json()["concurrency"], 2)
                 self.assertEqual(client.get("/api/activity").json()["failed"], 1)

@@ -66,7 +66,11 @@ For a recovery check, wait for **Verified 03.txt**, restart KoreStack, then open
 
 KoreAgent reads active models from KoreLLM at startup and on health checks. Hosted startup, reload and shutdown never preload or unload models. Use **KoreLLM → Provider & models** to configure the provider, select chat and decision models, or manage residency. Agent slash commands cannot change these settings.
 
+Hosted chat and generation inherit KoreLLM's output-token and generation-time limits. An explicit shorter call timeout still applies. `--max-predict` controls standalone inference only.
+
 Interactive jobs use priority 1, stateless work packets priority 2 and persistent jobs priority 4. These priorities apply at KoreLLM. Stateful agent turns still run serially; a work packet can run while a turn is waiting.
+
+Hosted chat, generation and decision requests set `include_log: true`. KoreAgent appends KoreLLM's formatted `call_log` once to the current run log (the service session outside a run), including streamed and failed calls. The adapter retains `call_id` but removes the report before returning results or raising errors. Round and tool notes remain local. Standalone Ollama keeps its own logging.
 
 ## Key API
 

@@ -162,12 +162,22 @@ def _duplicate_connection_config(iface: dict) -> dict:
         "client_id",
         "client_secret",
         "refresh_token",
+        "mailbox_deletion_policy",
+        "gmail_authorized_policy",
         "incoming_password",
         "outgoing_password",
         "password",
     ):
         config.pop(key, None)
     return config
+
+
+def _mailbox_policy(policy: str, protocol: str) -> str:
+    if policy not in {"keep", "trash", "permanent"}:
+        raise HTTPException(400, "Invalid mailbox deletion policy")
+    if policy == "trash" and protocol not in {"imap", "gmail"}:
+        raise HTTPException(400, "POP3 cannot move messages to Trash")
+    return policy
 
 
 def _store_classic_email_config(config: dict, form: dict, *, preserve_passwords: bool = False) -> None:
@@ -715,6 +725,9 @@ def delivery_publish_html(chat_name: str, html_body: str) -> dict:
             "reason":     "This exact HTML body was already published.",
         }
 
+    if conversation.get("binding_only"):
+        _resolve_kc_conversation(conversation, if_missing="recreate")
+
     try:
         deliveries = build_adapter(interface).route_reply(conversation["id"], body)
     except Exception as exc:
@@ -950,6 +963,7 @@ def ui_connections_create(
     client_id:     str = Form(default=""),
     client_secret: str = Form(default=""),
     poll_interval: int = Form(default=60),
+    mailbox_deletion_policy: str = Form(default="keep"),
     incoming_protocol: str = Form(default="imap"),
     incoming_host: str = Form(default=""),
     incoming_port: int = Form(default=993),
@@ -976,6 +990,10 @@ def ui_connections_create(
     if iface_type not in REGISTRY or iface_type == "manual":
         raise HTTPException(400, "Unsupported interface type")
     config: dict = {"poll_interval": poll_interval}
+    if iface_type in {"classic_email", "gmail"}:
+        config["mailbox_deletion_policy"] = _mailbox_policy(
+            mailbox_deletion_policy, "gmail" if iface_type == "gmail" else incoming_protocol,
+        )
     if iface_type == "gmail":
         config["client_id"]     = crypto.encrypt(client_id)     if client_id     else ""
         config["client_secret"] = crypto.encrypt(client_secret) if client_secret else ""
@@ -1048,6 +1066,7 @@ def ui_connections_update(
     client_id:     str = Form(default=""),
     client_secret: str = Form(default=""),
     poll_interval: int = Form(default=60),
+    mailbox_deletion_policy: str = Form(default="keep"),
     incoming_protocol: str = Form(default="imap"),
     incoming_host: str = Form(default=""),
     incoming_port: int = Form(default=993),
@@ -1077,6 +1096,10 @@ def ui_connections_update(
         raise HTTPException(404, "Interface not found")
     existing = json.loads(iface.get("config_json", "{}"))
     existing["poll_interval"] = poll_interval
+    if iface["type"] in {"classic_email", "gmail"}:
+        existing["mailbox_deletion_policy"] = _mailbox_policy(
+            mailbox_deletion_policy, "gmail" if iface["type"] == "gmail" else incoming_protocol,
+        )
     if iface["type"] == "gmail":
         if client_id:
             existing["client_id"]     = crypto.encrypt(client_id)
@@ -1128,7 +1151,8 @@ def ui_gmail_authorize(request: Request, iface_id: int):
     if not client_id or not client_secret:
         raise HTTPException(400, "Add client_id and client_secret first")
     redirect_uri = _gmail_redirect_uri(request)
-    auth_url = build_auth_url(client_id, client_secret, redirect_uri, str(iface_id))
+    auth_url = build_auth_url(client_id, client_secret, redirect_uri, str(iface_id),
+                              config.get("mailbox_deletion_policy", "keep"))
     return RedirectResponse(auth_url)
 
 
@@ -1154,7 +1178,11 @@ def ui_gmail_callback(request: Request, code: str = "", state: str = "", error: 
     client_id     = crypto.decrypt(config["client_id"])     if config.get("client_id")     else ""
     client_secret = crypto.decrypt(config["client_secret"]) if config.get("client_secret") else ""
     redirect_uri  = _gmail_redirect_uri(request)
-    refresh_token = exchange_code(client_id, client_secret, redirect_uri, code)
+    policy = config.get("mailbox_deletion_policy", "keep")
+    refresh_token = exchange_code(client_id, client_secret, redirect_uri, code, policy)
+    if not refresh_token:
+        raise HTTPException(502, "Gmail did not return a refresh token")
+    config["gmail_authorized_policy"] = policy
     config["refresh_token"] = crypto.encrypt(refresh_token)
     db.interface_update(iface_id, iface["name"], config, bool(iface["enabled"]))
     return RedirectResponse(f"/connections/{iface_id}", status_code=303)
@@ -1231,9 +1259,9 @@ def _resolve_kc_conversation(conv: dict, *, if_missing: str | None = None) -> di
     korechat_id = conv.get("korechat_id") or ""
 
     kc_conv = kc_client.find_conversation_by_external_id(conversation_name)
+    if conv.get("kc_chat_id") is not None and (kc_conv or {}).get("id") != conv["kc_chat_id"]:
+        raise MissingKoreChatError("The linked KoreChat conversation was removed or replaced")
     if kc_conv is None:
-        db.conversation_set_kc_id(conv["id"], None)
-        conv["kc_chat_id"] = None
         policy = _missing_kc_policy(if_missing)
         if policy == "abort":
             raise MissingKoreChatError(
@@ -1267,11 +1295,10 @@ def _get_conversation_detail_payload(conv: dict) -> dict:
     }
 
     kc_conv = kc_client.find_conversation_by_external_id(conversation_name)
-    if kc_conv is None:
-        db.conversation_set_kc_id(conv["id"], None)
-        conv["kc_chat_id"] = None
+    if kc_conv is None or conv.get("kc_chat_id") not in (None, kc_conv["id"]):
         return {
             **payload,
+            "missing_kc_policy": "abort" if conv.get("kc_chat_id") else _missing_kc_policy(),
             "kc_conversation": None,
             "kc_status": "missing",
             "thread": [],
@@ -1322,7 +1349,7 @@ def api_conversation(conv_id: int):
 @app.get("/api/conversation/{conv_id}/detail")
 def api_conversation_detail(conv_id: int):
     conv = db.conversation_get(conv_id)
-    if conv is None:
+    if conv is None or conv["binding_only"]:
         raise HTTPException(404, "Conversation not found")
     try:
         return _get_conversation_detail_payload(conv)
@@ -1465,21 +1492,16 @@ def ui_conversation_delete(request: Request, conv_id: int):
     conv = db.conversation_get(conv_id)
     if conv is None:
         raise HTTPException(404, "Conversation not found")
-    kc_conv_id = None
     conversation_name = _conversation_name_for(conv)
-    kc_conv = None
     try:
         kc_conv = kc_client.find_conversation_by_external_id(conversation_name)
+        if kc_conv is not None:
+            if kc_conv["id"] != conv["kc_chat_id"]:
+                raise HTTPException(409, "KoreChat link changed; reload before deleting")
+            kc_client.delete_conversation(kc_conv["id"])
     except RuntimeError as exc:
-        logger.warning("KC lookup failed during delete for conv %d: %s", conv_id, exc)
-    if kc_conv is not None:
-        kc_conv_id = kc_conv.get("id")
-        try:
-            kc_client.delete_conversation(kc_conv_id)
-        except RuntimeError as exc:
-            logger.warning("KC delete failed for conv %d: %s", conv_id, exc)
-    db.conversation_delete(conv_id)
-    db.log_activity("deleted", f"conv={conv_id} name={conversation_name} kc_conv={kc_conv_id}")
+        raise HTTPException(502, "KoreChat deletion not confirmed; local data retained") from exc
+    db.conversation_delete(conv_id, expected_chat_id=conv["kc_chat_id"], expected_name=conversation_name)
     return RedirectResponse("/", status_code=303)
 
 

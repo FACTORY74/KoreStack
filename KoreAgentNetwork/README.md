@@ -82,6 +82,8 @@ Triggers are the flow control of a diagram; connections only share values. A tri
 
 **Run network** schedules each block in dependency order. A loop can call a named exit repeatedly; the writer it triggers is not run again in the normal pass. Each Python block runs in a fresh subprocess with a 30-minute limit. The default server-side run limit is one hour. For long batches, set `run_timeout_seconds` in the network JSON (1–21600 seconds). The same limit applies to a manually started block and all its triggered children together. Caller timeouts are independent. This is bounded, trusted-local execution, not a security boundary.
 
+Native LLM blocks and Python `llm()` / `llm_result()` calls use KoreLLM's generation limits (up to 15 minutes per call, separate from queue time). Omit `timeout` to inherit the hub limit; supply a shorter timeout in seconds only when required. The enclosing block and network deadlines still apply.
+
 ## API
 
 | Endpoint | Purpose |

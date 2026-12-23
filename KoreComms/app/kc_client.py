@@ -291,11 +291,8 @@ def claim_next_event() -> dict | None:
     (populated by KC) ``conversation`` with its unsummarised messages.
     Returns None when the queue is empty (HTTP 204).
 
-    NOTE: KC's /events/next does not filter by event_type. KoreComms
-    should inspect the returned event_type and complete with status='failed'
-    if it receives an event it cannot handle (e.g. 'response_needed' which
-    belongs to KoreAgent). This is a known gap to address in KC when an
-    event_type filter parameter is added to /events/next.
+    Deletion events have no live conversation; their JSON payload preserves
+    the former numeric conversation_id and external_id for exact matching.
     """
     status_code, body = _get(f"/events/next?claimed_by={_CLAIMED_BY}")
     if status_code == 204 or not body:

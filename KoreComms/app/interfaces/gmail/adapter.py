@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -48,7 +49,7 @@ from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
 from app.email_processing import email_content_type, html_email_text, outgoing_message, reply_headers
 from app.interfaces.common.base import BaseInterface
-from app.interfaces.gmail.oauth import SCOPES
+from app.interfaces.gmail.oauth import scopes_for
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ class GmailInterface(BaseInterface):
             token_uri="https://oauth2.googleapis.com/token",
             client_id=cfg.get("client_id"),
             client_secret=cfg.get("client_secret"),
-            scopes=SCOPES,
+            scopes=scopes_for(cfg.get("gmail_authorized_policy", "keep")),
         )
         request = google.auth.transport.requests.Request()
         creds.refresh(request)
@@ -110,6 +111,30 @@ class GmailInterface(BaseInterface):
                 return h.get("value", "")
         return ""
 
+    @staticmethod
+    def _account_key(service) -> str:
+        profile = service.users().getProfile(userId="me").execute()
+        address = profile.get("emailAddress")
+        if not isinstance(address, str) or not address.strip():
+            raise RuntimeError("Cannot verify Gmail account")
+        return hashlib.sha256(address.strip().casefold().encode()).hexdigest()
+
+    def delete_original(self, mailbox_ref: dict, policy: str) -> None:
+        config = self._decrypt_config()
+        if (policy not in {"trash", "permanent"} or config.get("mailbox_deletion_policy") != policy
+                or config.get("gmail_authorized_policy") != policy):
+            raise RuntimeError("Re-authorise Gmail for the selected mailbox policy")
+        service = self._build_service()
+        if self._account_key(service) != mailbox_ref.get("account") or not mailbox_ref.get("gmail_id"):
+            raise ValueError("Gmail message or account identity mismatch")
+        messages = service.users().messages()
+        action = messages.trash if policy == "trash" else messages.delete
+        try:
+            action(userId="me", id=mailbox_ref["gmail_id"]).execute()
+        except HttpError as exc:
+            if exc.resp.status != 404:
+                raise
+
     def poll(self) -> list[dict]:
         self._poll_epoch = None
         started = int(time.time())
@@ -138,10 +163,13 @@ class GmailInterface(BaseInterface):
         messages: list[dict] = []
         received = {}
         complete = True
+        account = None
         for ref in reversed(refs):
             gm_id = ref["id"]
             if db.external_message_exists(gm_id):
                 continue
+            if account is None:
+                account = self._account_key(service)
             try:
                 gm_msg = service.users().messages().get(
                     userId="me", id=gm_id, format="full"
@@ -176,6 +204,7 @@ class GmailInterface(BaseInterface):
                 connection_type="gmail",
                 message={
                     "external_message_id": gm_id,
+                    "mailbox_ref": {"gmail_id": gm_id, "account": account},
                     "external_thread_id": thread_id,
                     "reply_references": references,
                     "sender": sender,
@@ -202,14 +231,13 @@ class GmailInterface(BaseInterface):
     def acknowledge_poll(self) -> None:
         if self._poll_epoch is None:
             return
-        raw_cfg = json.loads(self.config.get("config_json", "{}"))
-        raw_cfg["last_poll_epoch"] = self._poll_epoch
-        db.interface_update(
-            self.interface_id,
-            self.config.get("name", self.name),
-            raw_cfg,
-            bool(self.config.get("enabled", True)),
-        )
+        # A poll started before a policy edit must not restore the previous settings.
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE interfaces SET config_json=json_set(config_json,'$.last_poll_epoch',?) "
+                "WHERE id=? AND config_json=?",
+                (self._poll_epoch, self.interface_id, self.config.get("config_json", "{}")),
+            )
 
     def route_reply(self, conversation_id: int, content: str) -> None:
         conv = db.conversation_get(conversation_id)

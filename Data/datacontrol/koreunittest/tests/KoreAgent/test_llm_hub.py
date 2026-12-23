@@ -4,9 +4,12 @@ import json
 import os
 import sys
 import unittest
+import urllib.error
+from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,8 +21,10 @@ if str(APP_ROOT) not in sys.path:
 
 import llm_client as client
 import llm_hub as hub
+from agent.tool_runtime.loop import run_tool_loop
 from api.routes_work_packet import register_work_packet_routes
 from input_layer.routes_status import register_status_routes
+from utils.runtime_logger import SessionLogger
 
 
 def response(*events):
@@ -33,7 +38,7 @@ class HubTests(unittest.TestCase):
         for name in ("_active_host", "_active_model", "_active_system_one_model", "_active_num_ctx"):
             self.enterContext(patch.object(hub.core, name, getattr(hub.core, name)))
         self.http = self.enterContext(patch("urllib.request.urlopen"))
-        self.enterContext(patch.object(hub.core, "log_to_session"))
+        self.log = self.enterContext(patch.object(hub.core, "_llm_call_log_fn", Mock()))
         with patch.object(hub, "get_suite_urls_map", return_value={"korellm": "http://hub:29619/ui"}):
             hub.configure("http://unused:11434")
 
@@ -42,6 +47,7 @@ class HubTests(unittest.TestCase):
         tools = [{"type": "function", "function": {"name": "count"}}]
         message = {"role": "assistant", "tool_calls": [{"function": {"name": "count", "arguments": "{}"}}]}
         self.http.return_value = response({"token": "hi"}, {"result": {
+            "call_id": 12, "call_log": "stream\nreport",
             "model": "actual", "message": message, "finish_reason": "tool_calls", "prompt_tokens": 12}})
         with hub.origin(*hub.job_origin({"kind": "persistent", "name": "persistent_task-1"})):
             result = client.call_llm_chat("ignored", [message], tools, num_ctx=512, timeout=20, on_token=tokens.append)
@@ -49,11 +55,64 @@ class HubTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://hub:29619/api/inference")
         self.assertGreater(self.http.call_args.kwargs["timeout"], 920)
         data = json.loads(request.data)
+        self.assertIs(data["include_log"], True)
+        self.assertEqual(result.call_id, 12)
+        self.log.assert_called_once_with("stream\nreport")
         self.assertNotIn("model", data)
+        self.assertNotIn("num_predict", data["options"])
         self.assertEqual((data["source"], data["job"], data["priority"]), ("Persistent", "task-1", 4))
         self.assertEqual((data["timeout"], data["queue_timeout"], data["stream"]), (20, 900, True))
         self.assertEqual((data["tools"], data["messages"], data["options"]["num_ctx"]), (tools, [message], 512))
         self.assertEqual((tokens, result.tool_calls, result.prompt_tokens), (["hi"], message["tool_calls"], 12))
+
+    def test_reports_go_to_current_run_only_and_leave_round_notes(self):
+        root = Path(f"agent-log-test-{uuid4().hex}")
+        service, run = root / "service.txt", root / "run.txt"
+        self.addCleanup(root.rmdir)
+        for path in (service, run):
+            self.addCleanup(path.unlink, missing_ok=True)
+        report = "hosted thinking\nhosted answer"
+        self.http.side_effect = [
+            response(dict(call_id=1, call_log="outside run", response="ok")),
+            response(dict(call_id=2, call_log=report, model="chat",
+                          message=dict(thinking="hosted thinking", content="hosted answer"))),
+        ]
+        with SessionLogger(service) as default:
+            client.register_llm_call_logger(default.log_to_current_session)
+            with SessionLogger(run) as logger:
+                result = Context().run(hub.infer, "generate", prompt="test")
+                self.assertEqual(result, {"call_id": 1, "response": "ok"})
+                answer, *_ = run_tool_loop(
+                    config=SimpleNamespace(resolved_model="chat", max_iterations=2, num_ctx=8192, skills_payload={}),
+                    messages=[{"role": "user", "content": "hi"}], context_map=[], user_prompt="hi",
+                    tool_defs=[], catalog_gates={}, active_tool_names=set(), logger=logger, quiet=True,
+                    call_llm_chat=client.call_llm_chat, stop_requested=lambda: False, clear_stop=lambda: None,
+                )
+            client.log_to_session("after run")
+        self.assertEqual(answer, "hosted answer")
+        self.assertNotIn("timeout", json.loads(self.http.call_args.args[0].data))
+        self.assertEqual(service.read_text(encoding="utf-8"), "outside run\nafter run\n")
+        text = run.read_text(encoding="utf-8")
+        self.assertIn("TOOL ROUND 1", text)
+        self.assertIn(report, text)
+        self.assertEqual((text.count("hosted thinking"), text.count("hosted answer")), (1, 1))
+
+    def test_failures_log_once_without_exposing_report_in_exception(self):
+        failure = dict(call_id=7, call_log="private\nreport", error="failed", detail="failed")
+        self.http.side_effect = [
+            response(failure), response({"token": "partial"}, failure),
+            urllib.error.HTTPError("http://hub", 502, "upstream", {}, response(failure)),
+            urllib.error.HTTPError("http://hub", 503, "offline", {}, io.BytesIO(b"offline")),
+        ]
+        for callback, message in [(None, "failed"), (str, "failed"), (None, "502.*failed")]:
+            with self.assertRaisesRegex(RuntimeError, message) as caught:
+                hub.infer("chat", on_token=callback)
+            self.assertNotIn("private", str(caught.exception))
+            self.log.assert_called_once_with(failure["call_log"])
+            self.log.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "503.*offline"):
+            hub.infer("chat")
+        self.log.assert_not_called()
 
     def test_generate_and_transport_errors_never_retry_directly(self):
         self.http.side_effect = [
@@ -63,6 +122,7 @@ class HubTests(unittest.TestCase):
         result = client.call_ollama_extended("ignored", "generate")
         self.assertEqual((result.response, result.total_tokens, result.tokens_per_second), ("ok", 7, 8))
         data = json.loads(self.http.call_args.args[0].data)
+        self.assertIs(data["include_log"], True)
         self.assertEqual((data["kind"], data["source"], data["priority"]), ("generate", "KoreAgent", 1))
         for message, callback in (("offline", None), ("failed", str), ("without a result", str)):
             with self.assertRaisesRegex(RuntimeError, message):

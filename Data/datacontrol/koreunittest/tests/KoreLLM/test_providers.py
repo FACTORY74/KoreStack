@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import threading
+import tempfile
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -14,6 +16,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from KoreLLM.app import providers
+from KoreLLM.app.config import Settings
+from KoreLLM.app.server import create_app
+from fastapi.testclient import TestClient
 
 
 class ProviderTests(unittest.TestCase):
@@ -39,6 +44,9 @@ class ProviderTests(unittest.TestCase):
                 else:
                     self.send_response(200)
                 self.end_headers()
+                if callable(reply):
+                    reply(self.wfile)
+                    return
                 self.wfile.write(reply if isinstance(reply, bytes) else json.dumps(reply).encode())
 
             do_POST = do_GET
@@ -54,6 +62,94 @@ class ProviderTests(unittest.TestCase):
         self.chat = {"kind": "chat", "model": "chat", "messages": [{"role": "user", "content": "Hi"}]}
         self.decision = {"kind": "decision", "model": "decision", "state": {"a": 2},
                          "questions": {"ready": {"type": "noul", "instructions": "Ready?"}}, "images": ["YQ=="]}
+
+    def test_generation_limits_and_thinking_progress(self):
+        chunks = [{"message": {"thinking": "working " * 5000}},
+                  {"message": {"content": "ready"}, "done": True, "eval_count": 5001, "done_reason": "stop"}]
+        self.replies.extend([b"\n".join(json.dumps(c).encode() for c in chunks),
+                             {"done": True, "response": "ready"}, {"done": True, "response": "short"}])
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            Settings(**self.config).save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                result = client.post("/api/inference", json=self.chat).json()
+                self.assertEqual(result["response"], "ready")
+                self.assertEqual(result["completion_tokens"], 5001)
+                self.assertEqual(self.requests[-1][1]["options"]["num_predict"], 131072)
+                log = client.get(f"/api/calls/{result['call_id']}").json()["log"]
+                self.assertIn('"timeout": 900', log)
+                client.patch("/api/config", json={"max_output_tokens": 32768, "generation_timeout": 480}).raise_for_status()
+                for invalid in ({"max_output_tokens": 131073}, {"generation_timeout": 901}):
+                    self.assertEqual(client.patch("/api/config", json=invalid).status_code, 422)
+            with TestClient(create_app(root)) as client:
+                for limit, deadline, actual, duration in [(64000, 900, 32768, 480), (64, 25, 64, 25)]:
+                    result = client.post("/api/inference", json={
+                        "kind": "generate", "prompt": "generate", "timeout": deadline,
+                        "options": {"max_tokens": limit}}).json()
+                    self.assertEqual(self.requests[-1][1]["options"]["num_predict"], actual)
+                    log = client.get(f"/api/calls/{result['call_id']}").json()["log"]
+                    self.assertIn(f'"timeout": {duration}', log)
+
+    def test_busy_stream_cannot_reset_hard_deadline(self):
+        def busy(output):
+            try:
+                for _ in range(100):
+                    output.write(b'{"message":{"thinking":"working"}}\n')
+                    time.sleep(0.02)
+            except OSError:
+                return
+
+        self.replies.append(busy)
+        start = time.monotonic()
+        with self.assertRaisesRegex(TimeoutError, "time limit"):
+            providers.infer(self.config, dict(self.chat, timeout=0.25))
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_hub_preserves_empty_completion_evidence_before_validation(self):
+        self.replies.append({"message": {"content": "", "thinking": "unfinished"},
+                             "done": True, "done_reason": "length", "prompt_eval_count": 54,
+                             "eval_count": 4096, "eval_duration": 128_000_000_000})
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            Settings(**self.config).save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                response = client.post("/api/inference", json=dict(
+                    self.chat, include_log=True, job="Story writer", options={"num_predict": 4096}))
+                self.assertEqual(response.status_code, 502)
+                failure = response.json()
+                self.assertIn("Missing provider response content", failure["call_log"])
+                snapshot = client.get("/api/activity").json()
+                self.assertEqual(snapshot["tokens"], 4150)
+                self.assertNotIn("unfinished", str(snapshot))
+            with TestClient(create_app(root)) as client:
+                detail = client.get(f"/api/calls/{failure['call_id']}")
+                self.assertEqual(detail.headers["cache-control"], "no-store")
+                log = detail.json()["log"]
+                self.assertEqual(log, failure["call_log"])
+                for expected in ("Story writer", "ollama", "/api/chat", "Hi", "num_predict", "4096",
+                                 "unfinished", "length", "Tokens/s: 32.00"):
+                    self.assertIn(expected, log)
+                self.assertEqual(client.get("/api/calls/999").status_code, 404)
+
+    def test_log_separates_callers_and_preserves_partial_stream_and_decision(self):
+        self.replies.extend([b'{"message":{"content":"partial"}}\nnot-json\n',
+                             {"answers": {"ready": {"noul": 0.9}}, "usage": {"input_tokens": 2, "output_tokens": 1}}])
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            Settings(**self.config).save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                stream = client.post("/api/inference", json=dict(self.chat, stream=True))
+                final = json.loads(list(stream.iter_lines())[-1])
+                self.assertNotIn("call_log", final)
+                log = client.get(f"/api/calls/{final['call_id']}").json()["log"]
+                for expected in ("partial", "not-json", "Invalid provider JSON"):
+                    self.assertIn(expected, log)
+                decision = client.post("/api/inference", json=self.decision).json()
+                self.assertNotIn("call_log", decision)
+                log = client.get(f"/api/calls/{decision['call_id']}").json()["log"]
+                for expected in ("Ready?", "/v1/systemone", "YQ==", "0.9"):
+                    self.assertIn(expected, log)
+                self.assertNotIn("partial", log)
 
     def test_ollama_stream_tool_history_images_and_usage(self):
         call = {"id": "old", "type": "function", "function": {"name": "foo", "arguments": '{"x":1}'}}

@@ -117,7 +117,7 @@ _llm_call_log_fn = None   # optional (str) -> None; set via register_llm_call_lo
 
 
 def register_llm_call_logger(fn) -> None:
-    """Register a callback invoked before every LLM call.
+    """Register a callback for session diagnostics and completed inference reports.
 
     The callback receives a single formatted string describing the call so it can
     be written to whatever log sink the caller controls.
@@ -317,6 +317,7 @@ class ChatCallResult:
     completion_tokens: int
     tokens_per_second: float
     model:             str = ""
+    call_id:           int | None = None
 
     @property
     def response(self) -> str:

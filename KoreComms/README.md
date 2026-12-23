@@ -36,6 +36,35 @@ KoreComms owns transport adapters and delivery state, while KoreChat remains the
 - outbound delivery happens only after the agent writes a draft and marks it ready
 - browser pages exist for operators to inspect conversations, configure interfaces, and inject manual messages
 
+### Conversation and mailbox retention
+
+KoreChat owns the shared inactivity limit (1, 3, 7 or 30 days, default 7).
+Its hourly cleanup skips protected chats and pending work. Manual deletion and
+expiry both queue a durable `conversation_deleted` event. KoreComms matches the
+original chat ID **and** external name before removing local messages. Deleting
+from KoreComms first confirms deletion or absence in KoreChat. Clearing history
+alone is not a conversation deletion.
+
+Connections, distribution lists and configured delivery bindings survive.
+External message IDs remain to prevent repeat imports and sends. An old local
+conversation with no matching chat can be removed manually in KoreComms.
+
+In **Connections**, edit an email connection and choose **Mailbox cleanup**:
+
+- **Keep original** (default, including existing connections): remove local copies only.
+- **Move to Trash**: Gmail or IMAP with MOVE and a unique designated Trash folder.
+  The provider controls how long items stay in Trash.
+- **Permanently delete**: Gmail, IMAP with UIDPLUS, or POP3 with stable UIDL.
+  This bypasses Trash. POP3 cannot move mail to Trash.
+
+Re-authorise Gmail after changing policy. Trash requires Gmail modify access;
+permanent deletion requires full mail access. Only verified inbound originals
+are targeted, never entire threads or sent copies. Older messages without
+mailbox references are kept remotely. The Activity log reports skipped items,
+successful operations and retries. Failed operations retain only their routing
+references and retry with backoff. Disabled connections pause mailbox work;
+changing policy cancels pending actions for the previous policy.
+
 ### Email message contracts
 
 Classic Email and Gmail use JSON Schema contracts shared by their adapters and the KoreComms poller:

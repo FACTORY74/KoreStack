@@ -33,6 +33,7 @@ import re
 import smtplib
 import ssl
 import time
+from collections import Counter
 from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import getaddresses, make_msgid, parseaddr
@@ -41,6 +42,7 @@ from app import crypto, database as db
 from app.email_contract import build_email_received_event, build_email_send_command
 from app.email_processing import email_content_type, html_email_text, outgoing_message, reply_headers
 from app.interfaces.common.base import BaseInterface
+from app.interfaces.classic_email import mailbox
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +164,9 @@ class ClassicEmailInterface(BaseInterface):
         client = imaplib.IMAP4_SSL(cfg["incoming_host"], int(cfg["incoming_port"]))
         try:
             client.login(cfg["incoming_username"], cfg["incoming_password"])
-            client.select(cfg.get("incoming_mailbox") or "INBOX")
+            folder = cfg.get("incoming_mailbox") or "INBOX"
+            client.select(mailbox.quoted(folder))
+            validity = mailbox.uidvalidity(client)
             search = (
                 "OR UNSEEN SINCE " + time.strftime("%d-%b-%Y", time.localtime(time.time() - 86400))
                 if cfg.get("import_recent_read")
@@ -174,32 +178,36 @@ class ClassicEmailInterface(BaseInterface):
             messages: list[dict] = []
             cutoff = time.time() - 86400
             for sequence_id in message_ids[0].split():
-                status, parts = client.fetch(sequence_id, "(UID FLAGS INTERNALDATE BODY.PEEK[])")
-                if status != "OK" or not parts or not isinstance(parts[0], tuple):
+                status, parts = client.fetch(sequence_id, "(UID FLAGS INTERNALDATE)")
+                if status != "OK" or not parts or not isinstance(parts[0], bytes):
                     continue
-                metadata = parts[0][0]
-                if isinstance(metadata, str):
-                    metadata = metadata.encode()
+                metadata = parts[0]
                 if cfg.get("import_recent_read") and b"\\Seen" in metadata:
                     internal_date = imaplib.Internaldate2tuple(metadata)
                     if internal_date is None or time.mktime(internal_date) < cutoff:
                         continue
-                uid_match = re.search(rb"\bUID (\d+)", metadata)
-                if not uid_match:
+                uid = mailbox.fetch_uid(parts)
+                if not uid:
                     raise RuntimeError("IMAP response missing message UID")
-                uid = uid_match[1].decode()
                 message_id = f"imap:{self.interface_id}:{uid}"
                 if db.external_message_exists(message_id):
-                    if b"\\Seen" not in metadata:
+                    if b"\\Seen" not in metadata and not db.external_message_removed(message_id):
                         result, _ = client.uid("STORE", uid, "+FLAGS.SILENT", "(\\Seen)")
                         if result != "OK":
                             logger.warning("Could not mark imported IMAP message %s read", message_id)
+                    continue
+                status, parts = client.fetch(sequence_id, "(UID BODY.PEEK[])")
+                if status != "OK" or not parts or not isinstance(parts[0], tuple) or mailbox.fetch_uid(parts) != uid:
+                    logger.warning("IMAP message changed before import; retrying next poll")
                     continue
                 message = email.message_from_bytes(parts[0][1])
                 if self._is_self_sent(message, cfg):
                     logger.info("Ignoring self-sent IMAP message %s", message_id)
                     continue
-                messages.append(self._message_data(message_id, parts[0][1]))
+                event = self._message_data(message_id, parts[0][1])
+                if validity:
+                    mailbox.attach_ref(event, cfg, message, folder=folder, uid=uid, uidvalidity=validity)
+                messages.append(event)
             return messages
         finally:
             try:
@@ -213,22 +221,31 @@ class ClassicEmailInterface(BaseInterface):
             client.user(cfg["incoming_username"])
             client.pass_(cfg["incoming_password"])
             messages: list[dict] = []
-            for item in client.uidl()[1]:
-                number, uid = item.split()
+            entries = [item.split() for item in client.uidl()[1]]
+            counts = Counter(uid for _, uid in entries)
+            for number, uid in entries:
                 message_id = f"pop3:{self.interface_id}:{uid.decode()}"
                 if db.external_message_exists(message_id):
                     continue
                 raw = b"\n".join(client.retr(int(number))[1]) + b"\n"
-                if self._is_self_sent(email.message_from_bytes(raw), cfg):
+                message = email.message_from_bytes(raw)
+                if self._is_self_sent(message, cfg):
                     logger.info("Ignoring self-sent POP3 message %s", message_id)
                     continue
-                messages.append(self._message_data(message_id, raw))
+                event = self._message_data(message_id, raw)
+                if counts[uid] == 1:
+                    mailbox.attach_ref(event, cfg, message, uidl=uid.decode())
+                messages.append(event)
             return messages
         finally:
             try:
                 client.quit()
             except Exception:
                 pass
+
+    def delete_original(self, mailbox_ref: dict, policy: str) -> None:
+        """Apply the queued action only if it still matches this connection."""
+        mailbox.delete_original(self.interface_id, self._config(), mailbox_ref, policy)
 
     def poll(self) -> list[dict]:
         cfg = self._config()

@@ -146,18 +146,19 @@
                 items: [
                     {
                         kind: 'select',
-                        label: 'Max Default Chat Age',
-                        id: 'max-default-chat-age',
-                        action: 'max-default-chat-age',
+                        label: 'Shared retention',
+                        id: 'retention-days',
+                        action: 'retention-days',
                         options: [
                             { value: '1', label: '1 Day' },
                             { value: '3', label: '3 Days' },
-                            { value: '7', label: '7 Days', selected: true },
+                            { value: '7', label: '7 Days' },
                             { value: '30', label: '30 Days' },
                         ],
                     },
                 ],
             },
+            { kind: 'tag', id: 'btn-cleanup', action: 'cleanup', label: 'Clean up now', title: 'Review inactive, unprotected conversations before deleting', className: 'kcui-tag kcui-tag--danger' },
             { kind: 'button', id: 'btn-refresh', action: 'refresh-all', label: 'Refresh', className: 'kcui-tag kcui-tag--dim', tag: true },
             { kind: 'toggle', id: 'chk-auto', action: 'toggle-auto', label: 'Auto', checked: true },
         ],

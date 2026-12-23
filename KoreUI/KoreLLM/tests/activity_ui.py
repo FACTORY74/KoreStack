@@ -33,10 +33,13 @@ def activity(seconds, paused, cancelled):
 
 def run(page):
     writes, lists, errors = [], [], []
+    details, delayed = [], []
+    full_log = "Prompt:\n<img src=x onerror=alert(1)>\n" + "x" * 500 + "\nline" * 200 + "\nResponse:\nDone"
+    finished = log_error = False
     page.on("pageerror", lambda error: errors.append(str(error)))
     config = dict(provider="ollama", base_url="http://localhost", chat_model="local",
-                  decision_model="tiny", concurrency=2)
-    paused = cancelled = offline = False
+                  decision_model="tiny", concurrency=2, max_output_tokens=131072, generation_timeout=900)
+    paused = cancelled = offline = switching = reject_model = False
     discovery = "row"
     resident = []
 
@@ -68,11 +71,31 @@ def run(page):
             if offline:
                 return route.fulfill(status=503, json={"detail": "Offline fixture"})
             seconds = int(parse_qs(url.query)["seconds"][0])
-            return route.fulfill(json=activity(seconds, paused, cancelled),
+            data = activity(seconds, paused, cancelled)
+            if switching:
+                data["models"]["pending_chat"] = config["chat_model"]
+            else:
+                data["models"]["chat"] = config["chat_model"]
+            return route.fulfill(json=data,
                                  headers={"Access-Control-Allow-Origin": "*"})
+        if path.startswith("/api/calls/"):
+            assert req.method == "GET"
+            details.append(path)
+            if path == "/api/calls/11":
+                return route.fulfill(status=404)
+            if path == "/api/calls/13":
+                delayed.append(route)
+                return
+            assert path == "/api/calls/12"
+            if log_error:
+                return route.fulfill(status=503)
+            return route.fulfill(json=dict(id=12, status="completed" if finished else "running",
+                                           log=full_log if finished else "Partial"))
         if req.method != "GET":
             writes.append((req.method, path, req.post_data_json))
             if path == "/api/config":
+                if reject_model:
+                    return route.fulfill(status=409, json={"detail": "Provider busy"})
                 config.update(req.post_data_json)
             if path == "/api/queue/pause":
                 paused = req.post_data_json["paused"]
@@ -85,7 +108,7 @@ def run(page):
             return route.fulfill(json=config)
         if path == "/api/models":
             lists.append(path)
-            return route.fulfill(json=dict(models=["local"], resident=resident))
+            return route.fulfill(json=dict(models=["local", "small"], resident=resident))
         return route.abort()
 
     page.route("**/*", fixture)
@@ -100,7 +123,49 @@ def run(page):
         expect(page.locator("#bars > div")).to_have_count(bins)
     page.hover("#plot")
     expect(page.locator("#tooltip")).to_contain_text("Total demand  1.25")
-    assert not lists
+    assert not details
+    expect(page.locator("#calls button")).to_have_count(3)
+    dialog = page.get_by_role("dialog", name="Call #12")
+    log = page.locator("#call-log")
+    with page.expect_request("**/api/calls/13"):
+        page.click("#call-13")
+    expect(page.locator("#call-message")).to_contain_text("Loading")
+    page.keyboard.press("Escape")
+    expect(page.locator("#call-13")).to_be_focused()
+    page.click("#call-12")
+    expect(log).to_have_text("Partial")
+    delayed.pop().fulfill(json=dict(id=13, status="waiting", log="Wrong call"))
+    finished = True
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(dialog.locator("pre")).to_contain_text("Done")
+    assert log.text_content() == full_log
+    expect(log.locator("img")).to_have_count(0)
+    page.set_viewport_size({"width": 375, "height": 810})
+    assert log.evaluate("el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth")
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth && el.offsetWidth <= innerWidth")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    count = len(details)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    log_error = True
+    dialog.get_by_text("Refresh", exact=True).click()
+    expect(dialog).to_contain_text("Refresh failed")
+    assert len(details) == count + 1 and log.text_content() == full_log
+    dialog.get_by_text("Close").click()
+    expect(log).to_be_empty()
+    page.click("#call-11")
+    expect(page.locator("#call-message")).to_contain_text("No log available")
+    expect(log).to_be_hidden()
+    page.keyboard.press("Escape")
+    page.click("#call-12")
+    expect(dialog).to_contain_text("Could not load")
+    log_error = False
+    dialog.get_by_role("button", name="Refresh").click()
+    expect(log).to_contain_text("Done")
+    page.keyboard.press("Escape")
+    chat = page.locator("select[name=chat_model]")
+    expect(chat).to_have_value("local")
+    expect(chat.locator("option")).to_have_count(2)
+    assert lists == ["/api/models"]
     page.click("#pause")
     page.click("#kcui-confirm-cancel")
     assert not writes
@@ -119,11 +184,28 @@ def run(page):
     assert len(writes) == 1
     accept("#queue button", "DELETE", "/api/queue/13", None)
     expect(page.locator("#queue button")).to_have_count(0)
+    switching = True
+    page.fill("[name=max_output_tokens]", "16384")
+    chat.select_option("small")
+    expect(page.locator("#pending-model")).to_contain_text("small")
+    assert writes[-1] == ("PATCH", "/api/config", {"chat_model": "small"})
+    expect(page.locator("[name=max_output_tokens]")).to_have_value("16384")
+    switching = False
+    page.click("#refresh")
+    expect(page.locator("#pending-model")).to_be_hidden()
+    expect(page.locator("#provider")).to_contain_text("Chat: small")
+    reject_model = True
+    chat.select_option("local")
+    expect(page.locator("#config-message")).to_contain_text("Provider busy")
+    expect(chat).to_have_value("small")
+    reject_model = False
     page.select_option("[name=concurrency]", "3")
-    accept("#save", "PATCH", "/api/config", {"concurrency": 3})
+    page.fill("[name=max_output_tokens]", "16384")
+    page.fill("[name=generation_timeout]", "600")
+    accept("#save", "PATCH", "/api/config", {"concurrency": 3, "max_output_tokens": 16384, "generation_timeout": 600})
     page.click("#list")
     for action in ["preload", "unload"]:
-        accept("#inventory button", "POST", "/api/models/" + action, {"model": "local"})
+        accept("#inventory tbody tr:first-child button", "POST", "/api/models/" + action, {"model": "local"})
     offline = True
     page.click("#refresh")
     expect(page.locator("#error")).to_contain_text("Offline fixture")

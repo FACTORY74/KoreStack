@@ -1,17 +1,12 @@
 import { initPanels } from "/ui-elements/assets/js/panels.js";
 import {
     AUTO_REFRESH_MS,
-    DEFAULT_CHAT_AGE_CULL_MS,
-    DEFAULT_CHAT_AGE_STORAGE_KEY,
     PANEL_COLLAPSE_STORAGE_KEY,
     SIDEBAR_WIDTH_STORAGE_KEY,
-    cacheGet,
-    cacheSet,
     defaultKoreAgentBase,
     escHtml,
     formatDateTime,
     getDisplayStatus,
-    normalizeChatAgeDays,
     pill,
 } from "/ui/modules/helpers.js";
 
@@ -33,31 +28,29 @@ import {
 // ====================================================================================================
 
 let _selectedId         = null;
-let _selectedExternalId = null;
 let _selectedConv       = null;
 let _autoInterval       = null;
 let _sse                = null;   // EventSource for /stream push notifications
 let _allConversations   = [];
-let _defaultCullInterval = null;
+let _listRequest        = 0;
+let _detailRequest      = 0;
+let _retentionDays      = null;
+let _retentionBusy      = false;
+
+const DELETION_NOTICE = "Deletion permanently removes conversations from KoreChat and linked local records from KoreComms. Depending on each connection's settings, original emails may stay in the mailbox, move to Trash or be permanently deleted.";
 
 // ====================================================================================================
 // INIT
 // ====================================================================================================
 
 document.addEventListener("DOMContentLoaded", () => {
-    // Render from localStorage cache immediately - before any network request.
-    const cachedList = cacheGet("kc_conv_list");
-    if (cachedList) { _allConversations = cachedList; renderConversationListState(); }
-
-    const saved = parseInt(localStorage.getItem("kc_selected_id"), 10);
-    if (saved && !isNaN(saved)) {
-        const cachedDetail = cacheGet("kc_detail_" + saved);
-        if (cachedDetail) { _renderDetail(cachedDetail); }
+    // Server cleanup may have run while the tab was closed. Never restore cached content.
+    for (const key of Object.keys(localStorage)) {
+        if (key === "kc_conv_list" || key.startsWith("kc_detail_")) localStorage.removeItem(key);
     }
-
-    // Fetch fresh data in parallel - updates the display when it arrives.
-    const loadDetail = (saved && !isNaN(saved)) ? selectConversation(saved) : Promise.resolve();
-    Promise.all([loadStatus(), loadConversations(), loadDetail]);
+    const saved = Number(localStorage.getItem("kc_selected_id"));
+    if (Number.isSafeInteger(saved) && saved > 0) _selectedId = saved;
+    void refreshAll();
     initPanels({
         panelsEl:   document.getElementById("main-grid"),
         leftEl:     document.getElementById("sidebar"),
@@ -69,7 +62,6 @@ document.addEventListener("DOMContentLoaded", () => {
     initPanelToggles();
 
     bindUiEvents();
-    initDefaultChatAgeCulling();
 
     // Connect to the SSE push stream - this replaces the 5-second poll interval.
     // A 30-second fallback interval handles SSE gaps (reconnect window, etc.).
@@ -86,7 +78,8 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 function bindUiEvents() {
-    document.getElementById("max-default-chat-age")?.addEventListener("change", onMaxDefaultChatAgeChanged);
+    document.getElementById("retention-days").addEventListener("change", saveRetention);
+    document.getElementById("btn-cleanup").addEventListener("click", cleanupNow);
 
     document.getElementById("btn-create-conv").addEventListener("click", toggleNewConvForm);
     document.getElementById("btn-refresh")?.addEventListener("click", refreshAll);
@@ -140,16 +133,40 @@ async function loadStatus() {
 // ====================================================================================================
 
 async function loadConversations() {
+    const request = ++_listRequest;
     try {
         const r = await fetch("/api/conversations?limit=500");
         if (!r.ok) { throw new Error(`HTTP ${r.status}`); }
-        _allConversations = await r.json();
-        cacheSet("kc_conv_list", _allConversations);
+        const rows = await r.json();
+        if (request !== _listRequest) return;
+        _allConversations = rows;
+        if (_selectedId !== null && rows.length < 500 && !rows.some(c => c.id === _selectedId)) {
+            clearSelection();
+        }
         renderConversationListState();
     } catch (e) {
         console.error("loadConversations:", e);
     }
-    return _allConversations;
+}
+
+function clearSelection() {
+    ++_detailRequest;
+    if (Number(localStorage.getItem("kc_selected_id")) === _selectedId) {
+        localStorage.removeItem("kc_selected_id");
+    }
+    _selectedId = null;
+    _selectedConv = null;
+    document.getElementById("compose-text").value = "";
+    document.getElementById("detail").hidden = true;
+    document.getElementById("detail-empty").hidden = false;
+}
+
+function removeConversations(ids) {
+    ++_listRequest;
+    const deleted = new Set(ids.map(Number));
+    _allConversations = _allConversations.filter(c => !deleted.has(c.id));
+    if (deleted.has(_selectedId)) clearSelection();
+    renderConversationListState();
 }
 
 function renderConversationListState() {
@@ -184,6 +201,7 @@ function renderConvList(conversations) {
     <div class="conv-item-mid">
         ${pill(displayStatus.label)}
         ${pill(c.profile)}
+        ${pill(Number(c.protected) === 1 ? "Protected" : "Unprotected")}
     </div>
     <div class="conv-item-bot">${ts}</div>
 </div>`;
@@ -195,18 +213,28 @@ function renderConvList(conversations) {
 // ====================================================================================================
 
 async function selectConversation(id) {
-    _selectedId = id;
-    localStorage.setItem("kc_selected_id", id);
-
-    document.getElementById("detail-empty").hidden = true;
-    document.getElementById("detail").hidden        = false;
+    if (_selectedId !== id) {
+        clearSelection();
+        _selectedId = id;
+        localStorage.setItem("kc_selected_id", id);
+        renderConversationListState();
+    }
+    const request = ++_detailRequest;
 
     try {
         const r = await fetch(`/api/conversations/${id}/detail`);
-        if (!r.ok) return;
+        if (request !== _detailRequest) return;
+        if (r.status === 404) {
+            removeConversations([id]);
+            await loadConversations();
+            return;
+        }
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const data = await r.json();
-        cacheSet("kc_detail_" + id, data);
+        if (request !== _detailRequest || data.conversation?.id !== id) return;
         _renderDetail(data);
+        document.getElementById("detail-empty").hidden = true;
+        document.getElementById("detail").hidden = false;
     } catch (e) {
         console.error("selectConversation:", e);
     }
@@ -219,7 +247,6 @@ function _renderDetail(data) {
     const evts = data.events;
 
     if (conv) {
-        _selectedExternalId = conv.external_id || null;
         _selectedConv = conv;
         renderMeta(conv);
         renderToolsActive(conv.tools_active || []);
@@ -297,10 +324,10 @@ function _protectUntilLabel(conv) {
     if (isProtected) return "Protected";
     const lastActivity = conv.last_activity_at;
     if (!lastActivity) return "(unknown)";
-    const ageDays = normalizeChatAgeDays(localStorage.getItem(DEFAULT_CHAT_AGE_STORAGE_KEY));
-    const expiryMs = new Date(lastActivity).getTime() + ageDays * 86_400_000;
+    if (_retentionDays === null) return "(retention unavailable)";
+    const expiryMs = new Date(lastActivity).getTime() + _retentionDays * 86_400_000;
     if (isNaN(expiryMs)) return "(unknown)";
-    return formatDateTime(new Date(expiryMs).toISOString());
+    return "Eligible after " + formatDateTime(new Date(expiryMs).toISOString());
 }
 
 function renderMeta(conv) {
@@ -691,30 +718,35 @@ async function agentResume() {
     }
 }
 
+function confirmDeletion(title, message, confirmLabel) {
+    // Escape does not reset the return value of a reused native dialog.
+    const dialog = document.getElementById("kcui-confirm-dialog");
+    if (dialog?.open) return false;
+    if (dialog) dialog.returnValue = "";
+    return window.kcuiConfirm(title, `${DELETION_NOTICE}\n\n${message}`, { confirmLabel });
+}
+
 async function deleteConversation() {
     if (_selectedId === null) return;
 
     const id  = _selectedId;
     const btn = document.getElementById("delete-conv-btn");
-    const ok  = await window.kcuiConfirm(
+    const ok  = await confirmDeletion(
         "Delete Conversation",
-        `Delete conversation #${id}?\n\nThis permanently removes it from KoreChat.`,
-        { confirmLabel: "Delete" },
+        `Delete conversation #${id}?`,
+        "Delete",
     );
     if (!ok) return;
 
     btn.disabled = true;
     try {
         const resp = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
-        if (!resp.ok) {
+        if (!resp.ok && resp.status !== 404) {
             const err = await resp.text();
             throw new Error(`HTTP ${resp.status}: ${err}`);
         }
 
-        _selectedId = null;
-        localStorage.removeItem("kc_selected_id");
-        document.getElementById("detail").hidden = true;
-        document.getElementById("detail-empty").hidden = false;
+        removeConversations([id]);
         await loadConversations();
     } catch (e) {
         console.error("deleteConversation:", e);
@@ -800,17 +832,6 @@ async function renameConversation() {
 }
 
 // ====================================================================================================
-
-async function reloadMessages() {
-    if (_selectedId === null) return;
-    try {
-        const r    = await fetch(`/api/conversations/${_selectedId}/messages?latest=true&limit=1000`);
-        const msgs = r.ok ? await r.json() : [];
-        renderMessages(msgs);
-    } catch (e) {
-        console.error("reloadMessages:", e);
-    }
-}
 
 function renderMessages(msgs) {
     document.getElementById("msg-count").textContent = msgs.length;
@@ -909,6 +930,7 @@ async function refreshAll() {
     await Promise.all([
         loadStatus(),
         loadConversations(),
+        loadRetention(),
         _selectedId !== null ? selectConversation(_selectedId) : Promise.resolve(),
     ]);
 }
@@ -920,6 +942,7 @@ async function refreshAll() {
 // On each push the client makes targeted refresh calls rather than a full blind poll.
 
 let _sseReconnectTimer = null;
+let _deleteRefreshTimer = null;
 
 function _connectSSE() {
     if (_sse) { try { _sse.close(); } catch (_) {} }
@@ -928,28 +951,19 @@ function _connectSSE() {
     _sse.onmessage = async e => {
         try {
             const ev = JSON.parse(e.data);
-            const cid = ev.conversation_id ?? null;
+            const cid = Number(ev.conversation_id);
 
             if (ev.type === "conv_deleted") {
-                // Remove from list; clear detail if it was selected.
-                _allConversations = _allConversations.filter(c => c.id !== cid);
-                cacheSet("kc_conv_list", _allConversations);
-                renderConversationListState();
-                if (_selectedId === cid) {
-                    _selectedId         = null;
-                    _selectedExternalId = null;
-                    document.getElementById("detail-empty").hidden = false;
-                    document.getElementById("detail").hidden        = true;
-                }
+                removeConversations([cid]);
+                clearTimeout(_deleteRefreshTimer);
+                _deleteRefreshTimer = setTimeout(loadConversations, 150);
                 return;
             }
 
             // For all other events: reload the conversation list (status/subject may have changed)
             // and reload the detail panel if the affected conversation is currently selected.
-            await loadConversations();
-            if (cid !== null && cid === _selectedId) {
-                await selectConversation(_selectedId);
-            }
+            void loadConversations();
+            if (cid === _selectedId) await selectConversation(cid);
         } catch (_) {}
     };
 
@@ -968,61 +982,105 @@ function toggleAuto() {
         _connectSSE();
         if (!_autoInterval) _autoInterval = setInterval(refreshAll, AUTO_REFRESH_MS);
     } else {
+        clearTimeout(_sseReconnectTimer);
         if (_sse)          { try { _sse.close(); } catch (_) {} _sse = null; }
         if (_autoInterval) { clearInterval(_autoInterval); _autoInterval = null; }
     }
 }
 
 // ====================================================================================================
-// DEFAULT CHAT CULLING
+// SHARED RETENTION
 // ====================================================================================================
 
-function _selectedChatAgeDays() {
-    const sel = document.getElementById("max-default-chat-age");
-    return normalizeChatAgeDays(sel?.value);
+const RETENTION_URL = "/api/maintenance/retention";
+
+function setRetentionBusy(busy) {
+    _retentionBusy = busy;
+    const select = document.getElementById("retention-days");
+    select.value = _retentionDays === null ? "" : String(_retentionDays);
+    select.disabled = busy || _retentionDays === null;
+    document.getElementById("btn-cleanup").disabled = select.disabled;
+    const label = document.querySelector(".meta-protected-until");
+    if (label && _selectedConv) label.textContent = _protectUntilLabel(_selectedConv);
 }
 
-function _setChatAgeSelect(days) {
-    const sel = document.getElementById("max-default-chat-age");
-    if (!sel) return;
-    sel.value = String(normalizeChatAgeDays(days));
+async function readRetention() {
+    const resp = await fetch(RETENTION_URL, { cache: "no-store" });
+    return applyRetention(resp);
 }
 
-function initDefaultChatAgeCulling() {
-    const saved = normalizeChatAgeDays(localStorage.getItem(DEFAULT_CHAT_AGE_STORAGE_KEY));
-    _setChatAgeSelect(saved);
-    void runDefaultChatCull(saved);
-
-    if (_defaultCullInterval) clearInterval(_defaultCullInterval);
-    _defaultCullInterval = setInterval(() => {
-        void runDefaultChatCull(_selectedChatAgeDays());
-    }, DEFAULT_CHAT_AGE_CULL_MS);
+async function applyRetention(resp) {
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const policy = await resp.json();
+    if (![1, 3, 7, 30].includes(policy.days)) throw new Error("Invalid retention period.");
+    _retentionDays = policy.days;
+    return policy;
 }
 
-function onMaxDefaultChatAgeChanged() {
-    const days = _selectedChatAgeDays();
-    localStorage.setItem(DEFAULT_CHAT_AGE_STORAGE_KEY, String(days));
-    if (_selectedConv) renderMeta(_selectedConv);
-    void runDefaultChatCull(days);
-}
-
-async function runDefaultChatCull(maxDefaultChatAgeDays) {
+async function loadRetention() {
+    if (_retentionBusy) return;
+    setRetentionBusy(true);
     try {
-        const resp = await fetch("/maintenance/default-chat-cull", {
-            method: "POST",
+        await readRetention();
+    } catch (e) {
+        _retentionDays = null;
+        console.warn("Retention unavailable:", e);
+    } finally {
+        setRetentionBusy(false);
+    }
+}
+
+async function saveRetention(event) {
+    const days = Number(event.target.value);
+    if (_retentionBusy || ![1, 3, 7, 30].includes(days)) return;
+    setRetentionBusy(true);
+    try {
+        const resp = await fetch(RETENTION_URL, {
+            method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ max_default_chat_age_days: normalizeChatAgeDays(maxDefaultChatAgeDays) }),
+            body: JSON.stringify({ days }),
         });
-        if (!resp.ok) {
-            const err = await resp.text().catch(() => "");
-            console.warn("default chat cull failed:", resp.status, err);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        await applyRetention(resp);
+    } catch (e) {
+        await window.kcuiAlert("Retention update failed", e.message);
+    } finally {
+        setRetentionBusy(false);
+    }
+}
+
+async function cleanupNow() {
+    if (_retentionBusy) return;
+    setRetentionBusy(true);
+    try {
+        const { days, candidates, protected_count } = await readRetention();
+        const summary = `Inactive for ${days} day${days === 1 ? "" : "s"} or longer: ${candidates.length} eligible, ${protected_count} protected and excluded.`;
+        if (!candidates.length) {
+            await window.kcuiAlert("Nothing to clean up", summary);
             return;
         }
-        const result = await resp.json();
-        if ((result.deleted_count || 0) > 0) {
-            await refreshAll();
-        }
+        const preview = candidates.map(c =>
+            `#${c.id} [${c.channel_type}] ${String(c.subject || "(no subject)").replace(/\s+/g, " ")}`
+        ).join("\n");
+        const ok = await confirmDeletion(
+            "Clean up conversations?",
+            `${summary}\n\n${preview}`,
+            `Delete ${candidates.length}`,
+        );
+        if (!ok) return;
+        const resp = await fetch(`${RETENTION_URL}/cleanup`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ days, ids: candidates.map(c => c.id) }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        const { deleted_count, deleted_ids } = await resp.json();
+        removeConversations(deleted_ids);
+        await refreshAll();
+        await window.kcuiAlert("Cleanup complete", `Deleted ${deleted_count} of ${candidates.length} conversations.`);
     } catch (e) {
-        console.warn("default chat cull failed:", e);
+        await window.kcuiAlert("Cleanup failed", e.message);
+    } finally {
+        setRetentionBusy(false);
     }
 }

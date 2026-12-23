@@ -16,7 +16,9 @@ from app.db import conversation_clear_history
 from app.db import conversation_append_turn
 from app.db import conversation_counts
 from app.db import conversation_create
-from app.db import conversation_cull_default_inactive
+from app.db import retention_cleanup
+from app.db import retention_preview
+from app.db import retention_update
 from app.db import conversation_delete
 from app.db import conversation_get
 from app.db import conversation_get_by_external_id
@@ -47,7 +49,6 @@ from app.db.common import _conn
 from app.db.common import _decode_json_value
 from app.db.common import _decode_session_state_fields
 from app.db.common import _default_profile
-from app.db.common import _is_protected_subject
 from app.db.common import _now
 from app.db.common import _row_to_dict
 from app.db.messages import _conversation_has_unanswered_inbound_tx
@@ -63,7 +64,9 @@ __all__ = [
     "conversation_clear_history",
     "conversation_counts",
     "conversation_create",
-    "conversation_cull_default_inactive",
+    "retention_cleanup",
+    "retention_preview",
+    "retention_update",
     "conversation_delete",
     "conversation_get",
     "conversation_get_by_external_id",
@@ -94,7 +97,6 @@ __all__ = [
     "_decode_json_value",
     "_decode_session_state_fields",
     "_default_profile",
-    "_is_protected_subject",
     "_latest_message_tx",
     "_now",
     "_row_to_dict",

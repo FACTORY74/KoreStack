@@ -30,7 +30,7 @@ from __future__ import annotations
 # - conversation_append_input_history: Implements the conversation append input history operation for this module.
 # - conversation_clear_history: Clears persisted conversation history and context for this module.
 # - conversation_delete: Implements the conversation delete operation for this module.
-# - conversation_cull_default_inactive: Implements the conversation cull default inactive operation for this module.
+# - retention_preview / retention_update / retention_cleanup: Manage server retention.
 # - conversation_counts: Implements the conversation counts operation for this module.
 # ====================================================================================================
 
@@ -44,7 +44,6 @@ from .common import _conn
 from .common import _decode_message_metadata
 from .common import _decode_session_state_fields
 from .common import _default_profile
-from .common import _is_protected_subject
 from .common import _now
 from .common import _row_to_dict
 
@@ -66,7 +65,7 @@ def conversation_create(
 ) -> dict:
     now             = _now()
     profile         = profile or _default_profile(channel_type)
-    protected_value = int(protected) if protected is not None else _is_protected_subject(subject, external_id)
+    protected_value = int(bool(protected))
     tools_active_payload = json.dumps(tools_active if isinstance(tools_active, list) else [])
     with _conn() as connection:
         try:
@@ -209,8 +208,8 @@ def conversation_update(
     summarised_ids: list[int] | None = None,
 ) -> dict | None:
     now    = _now()
-    fields = ["updated_at = ?", "last_activity_at = ?"]
-    params = [now, now]
+    fields = ["updated_at = ?"]
+    params = [now]
     if channel_type is not None:
         fields.append("channel_type = ?")
         params.append(channel_type)
@@ -220,11 +219,6 @@ def conversation_update(
     if subject is not None:
         fields.append("subject = ?")
         params.append(subject)
-        if _is_protected_subject(subject):
-            fields.append("protected = 1")
-    if protected is not None:
-        fields.append("protected = ?")
-        params.append(int(protected))
     if thread_summary is not None:
         fields.append("thread_summary = ?")
         params.append(thread_summary)
@@ -252,6 +246,12 @@ def conversation_update(
     if turn_count is not None:
         fields.append("turn_count = ?")
         params.append(turn_count)
+    if len(fields) > 1 or protected is None:
+        fields.append("last_activity_at = ?")
+        params.append(now)
+    if protected is not None:
+        fields.append("protected = ?")
+        params.append(int(protected))
     params.append(conversation_id)
     with _conn() as connection:
         connection.execute(f"UPDATE conversations SET {', '.join(fields)} WHERE id = ?", params)
@@ -330,31 +330,87 @@ def conversation_clear_history(conversation_id: int) -> bool:
     return True
 
 
+def _delete_tx(connection: sqlite3.Connection, row: sqlite3.Row) -> None:
+    conversation_id = row["id"]
+    connection.execute("DELETE FROM events WHERE conversation_id = ?", (conversation_id,))
+    connection.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+    payload = {"conversation_id": conversation_id, "external_id": row["external_id"] or ""}
+    connection.execute(
+        "INSERT INTO events (conversation_id, event_type, payload, created_at) "
+        "VALUES (NULL, 'conversation_deleted', ?, ?)",
+        (json.dumps(payload), _now()),
+    )
+
+
 def conversation_delete(conversation_id: int) -> bool:
     with _conn() as connection:
-        connection.execute("DELETE FROM events WHERE conversation_id = ?", (conversation_id,))
-        cur = connection.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
-    return cur.rowcount > 0
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT id, external_id FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        _delete_tx(connection, row)
+    return True
 
 
-def conversation_cull_default_inactive(max_default_chat_age_days: int) -> list[int]:
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=max_default_chat_age_days)).isoformat()
+def _retention_days(connection: sqlite3.Connection) -> int:
+    return connection.execute("SELECT days FROM retention WHERE id = 1").fetchone()["days"]
+
+
+def _eligible_rows(connection: sqlite3.Connection, cutoff: str) -> list[sqlite3.Row]:
+    return connection.execute("""
+        SELECT id, external_id, subject, channel_type, last_activity_at
+        FROM conversations c
+        WHERE julianday(coalesce(last_activity_at, created_at)) < julianday(?)
+          AND protected = 0 AND status NOT IN ('waiting_agent', 'agent_processing')
+          AND NOT EXISTS (
+              SELECT 1 FROM events e WHERE e.conversation_id = c.id
+                AND e.status IN ('pending', 'claimed')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM messages m WHERE m.conversation_id = c.id
+                AND CASE WHEN json_valid(metadata)
+                    THEN json_extract(metadata, '$.status') IN ('draft', 'pending', 'queued', 'sending')
+                    ELSE 1 END
+          )
+        ORDER BY last_activity_at, id
+    """, (cutoff,)).fetchall()
+
+
+def retention_preview() -> dict:
     with _conn() as connection:
-        rows = connection.execute(
-            """
-            SELECT id
-            FROM conversations
-            WHERE coalesce(last_activity_at, created_at) <= ?
-              AND coalesce(protected, 0) = 0
-            """,
-            (cutoff,),
-        ).fetchall()
-        ids = [int(row["id"]) for row in rows]
-        if not ids:
-            return []
-        connection.executemany("DELETE FROM events WHERE conversation_id = ?", [(cid,) for cid in ids])
-        connection.executemany("DELETE FROM conversations WHERE id = ?", [(cid,) for cid in ids])
-    return ids
+        connection.execute("BEGIN")
+        days = _retention_days(connection)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        protected_count = connection.execute("""
+            SELECT count(*) FROM conversations
+            WHERE protected = 1 AND julianday(coalesce(last_activity_at, created_at)) < julianday(?)
+        """, (cutoff,)).fetchone()[0]
+        candidates = [dict(row) for row in _eligible_rows(connection, cutoff)]
+    return {"days": days, "candidates": candidates, "protected_count": protected_count}
+
+
+def retention_update(days: int) -> None:
+    with _conn() as connection:
+        connection.execute("UPDATE retention SET days = ? WHERE id = 1", (days,))
+
+
+def retention_cleanup(days: int | None = None, ids: list[int] | None = None) -> list[int]:
+    """Only the scheduled reaper omits both preview parameters."""
+    with _conn() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        current_days = _retention_days(connection)
+        if (days is None) != (ids is None) or (days is not None and days != current_days):
+            raise ValueError("Retention setting changed; refresh the preview")
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=current_days)).isoformat()
+        selected = set(ids) if ids is not None else None
+        deleted = []
+        for row in _eligible_rows(connection, cutoff):
+            if selected is None or row["id"] in selected:
+                _delete_tx(connection, row)
+                deleted.append(row["id"])
+    return deleted
 
 
 def conversation_counts() -> dict:

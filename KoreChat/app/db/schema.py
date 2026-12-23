@@ -171,29 +171,17 @@ def _migrate_legacy_schema(connection) -> None:
         connection.execute("ALTER TABLE conversations ADD COLUMN file_cwd TEXT NOT NULL DEFAULT ''")
     if cols and "protected" not in cols:
         connection.execute("ALTER TABLE conversations ADD COLUMN protected INTEGER NOT NULL DEFAULT 0")
-        if "has_explicit_name" in cols:
-            connection.execute("UPDATE conversations SET protected = coalesce(has_explicit_name, 0)")
-        connection.execute(
-            """
-            UPDATE conversations
-            SET protected = CASE
-                WHEN lower(trim(coalesce(subject, ''))) IN ('', 'new conversation') THEN 0
-                WHEN lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
-                     AND lower(coalesce(external_id, '')) LIKE 'webchat_%' THEN 0
-                ELSE 1
-            END
-            """
-        )
-    elif cols:
-        connection.execute(
-            """
-            UPDATE conversations
-            SET protected = 0
-            WHERE lower(trim(coalesce(subject, ''))) = lower('webchat ' || substr(coalesce(external_id, ''), 9))
-              AND lower(coalesce(external_id, '')) LIKE 'webchat_%'
-            """
-        )
     execute_sql_script(connection, _SCHEMA)
+
+
+def _add_retention(connection) -> None:
+    connection.execute("""
+        CREATE TABLE retention (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            days INTEGER NOT NULL CHECK(days IN (1, 3, 7, 30))
+        )
+    """)
+    connection.execute("INSERT INTO retention (id, days) VALUES (1, 7)")
 
 
 def init_db() -> None:
@@ -201,6 +189,9 @@ def init_db() -> None:
         connection.execute("PRAGMA journal_mode=WAL")
         apply_sqlite_migrations(
             connection,
-            (SQLiteMigration(1, "adopt current conversations and messages schema", _migrate_legacy_schema),),
+            (
+                SQLiteMigration(1, "adopt current conversations and messages schema", _migrate_legacy_schema),
+                SQLiteMigration(2, "persist conversation retention", _add_retention),
+            ),
             database_label="KoreChat",
         )

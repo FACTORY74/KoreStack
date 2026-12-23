@@ -123,11 +123,11 @@ def call_llm_chat(
         context = num_ctx if num_ctx is not None else runtime_config.num_ctx
         body = llm_hub.infer("chat", messages=messages, tools=tools or [],
                              options=get_ollama_request_options(context),
-                             timeout=timeout or runtime_config.timeout, on_token=on_token)
+                             timeout=timeout, on_token=on_token)
         if not isinstance(body.get("message"), dict):
             raise RuntimeError("KoreLLM chat response missing message")
         return ChatCallResult(
-            message=body["message"], model=body["model"],
+            message=body["message"], model=body["model"], call_id=body.get("call_id"),
             finish_reason=body.get("finish_reason") or "stop",
             prompt_tokens=int(body.get("prompt_tokens") or 0),
             completion_tokens=int(body.get("completion_tokens") or 0),

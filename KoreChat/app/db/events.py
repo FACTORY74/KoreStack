@@ -60,7 +60,7 @@ def event_create(
 def event_claim_next(claimed_by: str) -> dict | None:
     now             = _now()
     claimable_types = _claimable_event_types_for_consumer(claimed_by)
-    type_clause     = ""
+    type_clause     = " AND event_type != 'conversation_deleted'"
     type_params: list[str] = []
     if claimable_types:
         placeholders = ", ".join("?" for _ in claimable_types)

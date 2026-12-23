@@ -55,6 +55,13 @@ def job_origin(item):
     return "KoreAgent", item["name"], 1
 
 
+def _consume_log(body):
+    if isinstance(body, dict):
+        report = body.pop("call_log", None)
+        if isinstance(report, str) and report:
+            core.log_to_session(report)
+
+
 def _stream(url, payload, timeout, on_token):
     request = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -66,6 +73,7 @@ def _stream(url, payload, timeout, on_token):
             if not isinstance(event, dict):
                 raise RuntimeError("Invalid KoreLLM stream event")
             if "error" in event:
+                _consume_log(event)
                 raise RuntimeError(f"KoreLLM: {event['error']}")
             if "result" in event:
                 return event["result"]
@@ -83,10 +91,22 @@ def request(path, method="GET", payload=None, timeout=10, on_token=None):
         else:
             body = core._request_json(url=url, method=method, payload=payload, timeout=timeout)
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        with exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+        if path == "inference":
+            try:
+                failure = json.loads(detail)
+            except ValueError:
+                pass
+            else:
+                if isinstance(failure, dict) and "call_log" in failure:
+                    _consume_log(failure)
+                    detail = json.dumps(failure, ensure_ascii=False)
         raise RuntimeError(f"KoreLLM HTTP {exc.code}: {detail}") from exc
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"KoreLLM {path}: {exc}") from exc
+    if path == "inference":
+        _consume_log(body)
     if not isinstance(body, dict) or body.get("error"):
         raise RuntimeError(f"KoreLLM {path}: {body}")
     return body
@@ -94,11 +114,13 @@ def request(path, method="GET", payload=None, timeout=10, on_token=None):
 
 def infer(kind, *, timeout=None, on_token=None, **fields):
     source, job, priority = _origin.get()
-    timeout = timeout or core.get_llm_timeout()
-    payload = dict(source=source, job=job[:200], priority=priority, kind=kind, timeout=timeout,
-                   queue_timeout=QUEUE_TIMEOUT, stream=on_token is not None, **fields)
-    core.log_to_session(f"[KoreLLM {kind}] {source} | priority={priority}")
-    return request("inference", "POST", payload, QUEUE_TIMEOUT + timeout + 10, on_token)
+    if kind == "decision" and timeout is None:
+        timeout = core.get_llm_timeout()
+    payload = dict(source=source, job=job[:200], priority=priority, kind=kind,
+                   queue_timeout=QUEUE_TIMEOUT, stream=on_token is not None, include_log=True, **fields)
+    if timeout is not None:
+        payload["timeout"] = timeout
+    return request("inference", "POST", payload, QUEUE_TIMEOUT + (timeout or 900) + 10, on_token)
 
 
 def sync_config(config):
@@ -113,6 +135,9 @@ def sync_config(config):
             decision = ""
         config.resolved_model = chat
         config.system_one_model = decision
+        if "max_output_tokens" in body:
+            config.max_predict = body["max_output_tokens"]
+            core.register_session_config(chat, core.get_active_num_ctx(), config.max_predict)
         core.register_hub_models(chat, decision)
         return provider
 

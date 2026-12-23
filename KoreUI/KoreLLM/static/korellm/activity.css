@@ -68,8 +68,30 @@ body { --accent: var(--kcui-service-korellm); }
 .live, .fields { display: grid; gap: var(--kcui-gap-panel); grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .fields { grid-template-columns: 1fr 2fr 1fr 1fr 1fr; }
 .fields :is(input, select) { min-width: 0; width: 100%; }
+.fields .chat-model { grid-column: span 2; }
 .rows { overflow: auto; max-height: 280px; container-type: inline-size; }
 #calls { max-height: 510px; }
+#call-detail {
+  min-width: 0;
+  width: min(1000px, 94vw);
+  max-width: 94vw;
+  max-height: 92dvh;
+  padding: var(--kcui-gap-panel);
+}
+#call-title { margin: 0; color: var(--accent); }
+#call-message { margin-top: var(--kcui-gap-sm); }
+#call-log {
+  margin: var(--kcui-gap-md) 0 0;
+  padding: var(--kcui-gap-md);
+  max-height: 65dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 14px/1.55 var(--font-mono, monospace);
+}
 .rows .kcui-table { white-space: nowrap; }
 .rows .identity { min-width: 130px; max-width: 290px; white-space: normal; }
 .identity .note { margin-top: 3px; }
@@ -88,6 +110,7 @@ body { --accent: var(--kcui-service-korellm); }
 @media (max-width: 550px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fields { grid-template-columns: minmax(0, 1fr); }
+  .fields .chat-model { grid-column: auto; }
   #queue { max-height: 380px; }
   #calls { max-height: 640px; }
   #axis span:not(:nth-child(4n+1)):not(:last-child) { display: none; }

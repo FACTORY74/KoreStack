@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
+import threading
 import time
-import urllib.error
-import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from urllib.parse import urlsplit
 
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+from . import call_log
 
 
 def _provider(config):
@@ -24,20 +23,53 @@ def _provider(config):
 @contextmanager
 def _connect(config, path, payload, timeout):
     url = config["base_url"].rstrip("/").removesuffix("/v1") + path
+    call_log.record(provider_request={"url": url, "timeout": timeout, "body": payload})
     data = None if payload is None else json.dumps(payload, allow_nan=False).encode()
-    request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
-    if request.type not in ("http", "https"):
+    target = urlsplit(url)
+    if target.scheme not in ("http", "https") or not target.hostname:
         raise ValueError("Expected an HTTP provider URL")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    transport = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+    connection = transport(target.hostname, target.port, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    timer = None
     try:
-        with opener.open(request, timeout=timeout) as response:
+        connection.connect()
+        sock = connection.sock
+        if sock is None:
+            raise RuntimeError("Provider connection unavailable")
+
+        # A socket timeout alone resets on every read. Interrupt even a busy
+        # stream at its absolute deadline, without releasing the slot early.
+        def interrupt():
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(max(0, deadline - time.monotonic()), interrupt)
+        timer.daemon = True
+        timer.start()
+        if payload and payload.get("stream"):
+            sock.settimeout(min(timeout, 180))
+        connection.request("GET" if data is None else "POST", target.path, data, {"Content-Type": "application/json"})
+        with connection.getresponse() as response:
+            if not 200 <= response.status < 300:
+                detail = response.read().decode(errors="replace")
+                call_log.record(provider_response={"http_status": response.status, "body": detail})
+                raise RuntimeError(f"Provider HTTP {response.status}: {detail[:1024]}")
             yield response
-    except urllib.error.HTTPError as exc:
-        with exc:
-            detail = exc.read(1024).decode(errors="replace")
-        raise RuntimeError(f"Provider HTTP {exc.code}: {detail}") from exc
-    except OSError as exc:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Provider deadline exceeded")
+    except (OSError, http.client.HTTPException, RuntimeError) as exc:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Provider reached the {timeout:g}s time limit") from exc
+        if isinstance(exc, TimeoutError):
+            raise TimeoutError("Provider stopped sending data") from exc
+        if isinstance(exc, RuntimeError):
+            raise
         raise RuntimeError(f"Provider request failed: {exc}") from exc
+    finally:
+        if timer is not None:
+            timer.cancel()
+        connection.close()
 
 
 def _object(data):
@@ -50,8 +82,15 @@ def _object(data):
     return body
 
 
-def _decode(data):
-    body = _object(data)
+def _decode(data, *, capture_response=False):
+    try:
+        body = _object(data)
+    except RuntimeError:
+        if capture_response:
+            call_log.record(provider_response=data.decode(errors="replace"))
+        raise
+    if capture_response:
+        call_log.record(provider_response=body)
     if body.get("error"):
         raise RuntimeError(f"Provider error: {body['error']}")
     return body
@@ -59,7 +98,7 @@ def _decode(data):
 
 def _json(config, path, payload=None, timeout=10):
     with _connect(config, path, payload, timeout) as response:
-        return _decode(response.read())
+        return _decode(response.read(), capture_response=True)
 
 
 def _models(config, path, key):
@@ -255,12 +294,15 @@ def _merge_tools(parts, calls):
 
 def _stream(response, native, generate, on_token):
     text, thinking, calls = [], [], []
+    partial = []
+    call_log.record(partial_stream=partial)
     parts, usage = {}, {}
     finish = None
     for line in response:
         line = line.strip()
         if not line:
             continue
+        partial.append(line.decode(errors="replace"))
         if not native:
             if line.startswith((b":", b"event:", b"id:", b"retry:")):
                 continue
@@ -293,7 +335,8 @@ def _stream(response, native, generate, on_token):
             raise RuntimeError("Non-text stream content")
         if token:
             text.append(token)
-            on_token(token)
+            if on_token is not None:
+                on_token(token)
         thought = delta.get("thinking") or delta.get("reasoning_content")
         if thought:
             if not isinstance(thought, str):
@@ -310,8 +353,10 @@ def _stream(response, native, generate, on_token):
         if native and body.get("done") is True:
             if generate:
                 body["response"] = "".join(text)
+                if thinking:
+                    body["thinking"] = "".join(thinking)
             else:
-                body["message"] = {"content": "".join(text), "thinking": "".join(thinking), "tool_calls": calls}
+                body["message"] = {**delta, "content": "".join(text), "thinking": "".join(thinking), "tool_calls": calls}
             return body
     raise RuntimeError("Provider stream ended before completion")
 
@@ -364,12 +409,15 @@ def infer(config: dict, request: dict, on_token=None) -> dict:
         finish = "stop"
         usage, keys = body.get("usage", {}), ("input_tokens", "output_tokens")
     elif kind in ("chat", "generate"):
-        path, payload = _payload(request, native, on_token is not None)
-        if on_token is None:
+        # Observe Ollama progress even for callers that want one final JSON result.
+        stream = native or on_token is not None
+        path, payload = _payload(request, native, stream)
+        if not stream:
             body = _json(config, path, payload, timeout)
         else:
             with _connect(config, path, payload, timeout) as response:
                 body = _stream(response, native, kind == "generate", on_token)
+                call_log.record(provider_response=body, partial_stream=None)
         if native:
             if body.get("done") is not True:
                 raise RuntimeError("Incomplete Ollama response")

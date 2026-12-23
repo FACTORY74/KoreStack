@@ -35,7 +35,7 @@
     <span class="kcui-tag kcui-tag--dim kcui-row-end">conv #{{ conv.id }}</span>
     <form method="post" action="/conversation/{{ conv.id }}/delete">
       <button type="submit" class="kcui-tag kcui-tag--danger"
-              data-kcui-confirm="Delete this entire conversation and its agent memory? This cannot be undone."
+              data-kcui-confirm="Delete this conversation from KoreChat and KoreComms? Depending on the connection, original emails may also be moved to Trash or permanently deleted. Local deletion cannot be undone."
               data-kcui-confirm-label="Delete">delete</button>
     </form>
   </div>
@@ -307,6 +307,7 @@
   async function refreshDetail(forceScroll) {
     try {
       const res = await fetch(`/api/conversation/${convId}/detail`, { cache: 'no-store' });
+      if (res.status === 404) { window.location.replace('/'); return; }
       if (!res.ok) return;
       applyDetail(await res.json(), forceScroll);
     } catch (_) { /* ignore */ }

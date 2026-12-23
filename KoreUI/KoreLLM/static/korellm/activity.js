@@ -160,7 +160,78 @@ function timeline(row, { start, now, end, queued, began }) {
   return track;
 }
 
+const detail = $('call-detail');
+const log = $('call-log');
+let selectedCall;
+
+function clearLog() {
+  log.hidden = true;
+  log.textContent = '';
+}
+
+async function refreshLog() {
+  const call = selectedCall;
+  if (!detail.open || call.loading) return;
+  call.loading = true;
+  $('call-refresh').disabled = true;
+  if (log.hidden) message('call-message', 'Loading call log…');
+  try {
+    const response = await fetch(`/api/calls/${call.id}`, {
+      cache: 'no-store', signal: AbortSignal.any([call.controller.signal, AbortSignal.timeout(15000)]),
+    });
+    if (call !== selectedCall || !detail.open) return;
+    if (response.status === 404) {
+      call.active = false;
+      clearLog();
+      message('call-message', 'No log available. Older calls may predate logging.');
+      return;
+    }
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (call !== selectedCall || !detail.open) return;
+    if (data.id !== call.id || typeof data.log !== 'string' || typeof data.status !== 'string') throw new Error();
+    call.active = ['running', 'waiting'].includes(data.status);
+    message('call-message', call.active ? `${data.status} · Refreshing automatically` : data.status);
+    if (log.textContent !== data.log) log.textContent = data.log;
+    log.hidden = false;
+  } catch {
+    if (call !== selectedCall || !detail.open) return;
+    message('call-message', log.hidden ? 'Could not load this log. Try Refresh.' : 'Refresh failed. Showing the last available log.');
+  } finally {
+    call.loading = false;
+    if (call === selectedCall) $('call-refresh').disabled = false;
+  }
+}
+
+function logButton(id) {
+  const button = element('button', 'View log', 'kcui-btn');
+  button.id = `call-${id}`;
+  button.setAttribute('aria-label', `View log for call #${id}`);
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.onclick = () => {
+    selectedCall?.controller.abort();
+    selectedCall = { id, controller: new AbortController() };
+    clearLog();
+    $('call-title').textContent = `Call #${id}`;
+    detail.showModal();
+    refreshLog();
+  };
+  return button;
+}
+
+$('call-refresh').onclick = refreshLog;
+detail.onclose = () => {
+  if (detail.open) return;
+  selectedCall.controller.abort();
+  // Activity polling may have replaced the original trigger.
+  $(`call-${selectedCall.id}`)?.focus({ preventScroll: true });
+  selectedCall = null;
+  clearLog();
+  message('call-message', '');
+};
+
 function history({ calls, count, start, now, sources }) {
+  const focused = $('calls').contains(document.activeElement) && document.activeElement.id;
   const totals = new Map();
   const rows = calls.map(row => {
     const end = row.ended ?? now;
@@ -176,11 +247,13 @@ function history({ calls, count, start, now, sources }) {
     const failed = ['failed', 'interrupted', 'expired'].includes(row.status);
     return [stamp(queued), identity(row), timeline(row, { start, now, end, queued, began }),
       duration((began ?? end) - queued), began == null ? '—' : duration(end - began),
-      element('span', row.status, failed ? 'failed' : ''), `${row.input_tokens ?? '—'} / ${row.output_tokens ?? '—'}`];
+      element('span', row.status, failed ? 'failed' : ''), `${row.input_tokens ?? '—'} / ${row.output_tokens ?? '—'}`,
+      logButton(row.id)];
   });
   $('period').textContent = `${stamp(start)} → ${stamp(now)} · ${calls.length} of ${number(count)} calls`;
   $('coverage').textContent = !sources && count > calls.length ? `Latest ${calls.length} calls` : 'Selected range';
-  table('calls', ['Queued', 'Source / job / model', 'Timeline', 'Wait', 'Run', 'Status', 'Tokens in / out'], rows, 'No calls in this range.');
+  table('calls', ['Queued', 'Source / job / model', 'Timeline', 'Wait', 'Run', 'Status', 'Tokens in / out', 'Log'], rows, 'No calls in this range.');
+  if (focused) $(focused)?.focus({ preventScroll: true });
   table('sources', ['Source', 'Calls', 'Busy time', 'Tokens'],
     (sources ?? [...totals.values()]).sort((a, b) => b.seconds - a.seconds).map(data =>
       [data.source, number(data.count), duration(data.seconds), number(data.tokens)]), 'No sources in this range.');
@@ -207,6 +280,7 @@ function queue({ paused, active, queue, now }) {
 function render(data) {
   const { provider, models, today, active, queue: waiting, concurrency } = data;
   $('provider').textContent = `${provider} · Chat: ${models.chat} · Decision: ${models.decision || models.chat}`;
+  message('pending-model', models.pending_chat ? `Saved: ${models.pending_chat}. Waiting for active prompts to finish.` : '');
   $('active').textContent = `${active.length} / ${concurrency}`;
   $('waiting').textContent = number(waiting.length);
   for (const id of ['count', 'failed', 'tokens']) $(id).textContent = number(data[id]);
@@ -266,12 +340,17 @@ $('pause').onclick = () => {
 };
 $('range').onchange = () => { inspect(null); refresh(); };
 $('refresh').onclick = refresh;
-const poll = () => { if (!document.hidden && !pending && !changingQueue) refresh(); };
+const poll = () => {
+  if (document.hidden) return;
+  if (!pending && !changingQueue) refresh();
+  if (selectedCall?.active) refreshLog();
+};
 document.addEventListener('visibilitychange', poll);
 setInterval(poll, KCUI_POLL_MS);
 refresh();
 
 const form = $('config');
+const chatModel = form.elements.chat_model;
 let saved = {};
 
 async function manage(area, action) {
@@ -291,20 +370,35 @@ async function manage(area, action) {
 
 async function settings() {
   saved = await api('config');
+  chatModel.replaceChildren(new Option(saved.chat_model || 'Select a model', saved.chat_model));
   for (const name of new FormData(form).keys()) form.elements[name].value = saved[name] ?? '';
   form.hidden = false;
   $('inventory').hidden = true;
   $('models').replaceChildren();
   $('list').textContent = 'List models';
   message('models-message', '');
+  await loadModels();
 }
+
+chatModel.onchange = () => manage('config', async () => {
+  const model = chatModel.value;
+  try {
+    await api('config', 'PATCH', { chat_model: model });
+    saved.chat_model = model;
+    refresh();
+    return 'Default chat model saved.';
+  } catch (error) {
+    chatModel.value = saved.chat_model;
+    throw error;
+  }
+});
 
 $('reload-config').onclick = () => manage('config', settings);
 form.onsubmit = async event => {
   event.preventDefault();
   const changes = {};
   for (const [name, raw] of new FormData(form)) {
-    const value = name === 'concurrency' ? Number(raw) : raw.trim();
+    const value = name === 'concurrency' || form.elements[name].type === 'number' ? Number(raw) : raw.trim();
     if (value !== (saved[name] ?? '')) changes[name] = value;
   }
   if (!Object.keys(changes).length) return message('config-message', 'No changes to save.');
@@ -318,10 +412,23 @@ form.onsubmit = async event => {
   });
 };
 
-async function inventory() {
+async function loadModels() {
   const { models, resident } = await api('models');
   const names = [...new Set([...models, ...resident])];
   $('models').replaceChildren(...names.map(name => new Option(name, name)));
+  const options = names.map(name => new Option(name, name));
+  if (!names.includes(saved.chat_model)) {
+    const current = new Option(saved.chat_model || 'Select a model', saved.chat_model);
+    current.disabled = true;
+    options.unshift(current);
+  }
+  chatModel.replaceChildren(...options);
+  chatModel.value = saved.chat_model;
+  return { names, resident };
+}
+
+async function inventory() {
+  const { names, resident } = await loadModels();
   const rows = names.map(name => {
     if (saved.provider !== 'ollama') return [name, 'Available', 'Ollama only'];
     const loaded = resident.includes(name);

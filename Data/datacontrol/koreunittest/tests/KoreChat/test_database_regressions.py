@@ -335,5 +335,157 @@ class MessageWindowTests(unittest.TestCase):
         self.assertEqual(db.message_list(self.key, direction="outbound"), [])
 
 
+class RetentionTests(unittest.TestCase):
+    path = "/api/maintenance/retention"
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from app.api import app
+
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(db.cfg, {"data_dir": tmp}))
+        # Close TestClient worker connections before removing SQLite files on Windows.
+        connect = sqlite3.connect
+
+        def tracked_connect(path):
+            connection = connect(path, check_same_thread=False)
+            self.addCleanup(connection.close)
+            return connection
+
+        self.enterContext(patch("app.db.common.sqlite3.connect", tracked_connect))
+        db.reset_runtime_state()
+        self.addCleanup(db.reset_runtime_state)
+        db.init_db()
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+
+    def age(self, key):
+        with db._conn() as conn:
+            conn.execute("UPDATE conversations SET last_activity_at='2001-01-01' WHERE id=?", (key,))
+
+    def test_upgrade_preserves_flags_and_applies_saved_cutoff(self):
+        kept = db.conversation_create("webchat", subject="webchat x", external_id="webchat_x", protected=True)
+        other = db.conversation_create("email", subject="Named", protected=False)
+        with db._conn() as conn:
+            conn.execute("DROP TABLE retention")
+            conn.execute("PRAGMA user_version = 1")
+            conn.execute("UPDATE conversations SET last_activity_at=datetime('now', '-4 days')")
+        db.init_db()
+        self.assertEqual(db.retention_preview(), {"days": 7, "protected_count": 0, "candidates": []})
+        db.retention_update(3)
+        self.assertEqual(db.retention_preview()["protected_count"], 1)
+        self.assertEqual(db.retention_cleanup(), [other["id"]])
+        self.assertTrue(db.conversation_get(kept["id"])["protected"])
+
+    def test_persistent_policy_explicit_protection_and_legacy_routes(self):
+        self.assertEqual(self.client.get(self.path).json()["days"], 7)
+        for days in [True, 2, 0, 31]:
+            self.assertEqual(self.client.patch(self.path, json={"days": days}).status_code, 422)
+        key = db.conversation_create("email", subject="Named thread", external_id="email_1")["id"]
+        self.assertFalse(db.conversation_update(key, subject="Renamed")["protected"])
+        self.age(key)
+        for prefix in ["", "/api"]:
+            response = self.client.post(prefix + "/maintenance/default-chat-cull",
+                                        json={"max_default_chat_age_days": 1})
+            self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.client.patch(self.path, json={"days": 30}).json()["candidates"][0]["id"], key)
+        self.client.patch(f"/api/conversations/{key}", json={"protected": True})
+        db.reset_runtime_state()
+        db.init_db()
+        self.assertEqual(self.client.get(self.path).json(), {"days": 30, "protected_count": 1, "candidates": []})
+        self.client.patch(f"/api/conversations/{key}", json={"protected": False})
+        self.assertEqual(db.conversation_get(key)["last_activity_at"], "2001-01-01")
+
+    def test_preview_and_cleanup_recheck_scope_and_work(self):
+        keys = [db.conversation_create("email")["id"] for _ in range(10)]
+        for key in keys:
+            self.age(key)
+        preview = self.client.get(self.path).json()
+        self.assertEqual(len(preview["candidates"]), len(keys))
+        db.conversation_update(keys[1], protected=True)
+        db.message_append(keys[2], "outbound", "recent", status="sent")
+        db.event_create(keys[3], "outbound_ready")
+        db.event_claim_next("korecomms")
+        db.event_create(keys[4], "response_needed")
+        db.message_append(keys[5], "outbound", "unsent", status="draft")
+        db.conversation_update(keys[6], status="agent_processing")
+        db.conversation_update(keys[7], status="waiting_agent")
+        db.message_append(keys[8], "outbound", "queued", status="pending")
+        for key in keys[5:9]:
+            self.age(key)
+        self.assertEqual([row["id"] for row in db.retention_preview()["candidates"]], [keys[0], keys[-1]])
+        url = self.path + "/cleanup"
+        self.assertEqual(self.client.post(url, json={"days": 1, "ids": keys}).status_code, 409)
+        self.assertEqual(self.client.post(url, json={"days": 7, "ids": []}).json()["deleted_count"], 0)
+        with patch("app.api.routes_conversations.push_event") as push:
+            result = self.client.post(url, json={"days": 7, "ids": keys[:-1]})
+            push.assert_called_once_with("conv_deleted", keys[0])
+        self.assertEqual(result.json(), {"deleted_count": 1, "deleted_ids": [keys[0]]})
+        self.assertEqual(len(db.conversation_list()), 9)
+        event = db.event_claim_next("korecomms")
+        self.assertEqual(json.loads(event["payload"]), {"conversation_id": keys[0], "external_id": ""})
+        self.assertIsNone(event["conversation_id"])
+
+    def test_only_internal_deletion_is_claimable_and_retried(self):
+        key = db.conversation_create("email", external_id="mail_1", protected=True)["id"]
+        payload = {"conversation_id": key, "external_id": "mail_1"}
+        for route in ["/events", "/api/events"]:
+            result = self.client.post(route, json={"event_type": "conversation_deleted", "payload": payload})
+            self.assertEqual(result.status_code, 422)
+        self.assertEqual(self.client.delete(f"/api/conversations/{key}").status_code, 204)
+        self.assertEqual(self.client.delete(f"/api/conversations/{key}").status_code, 404)
+        for worker in ["agent", "other"]:
+            self.assertEqual(self.client.get(f"/events/next?claimed_by={worker}").status_code, 204)
+        url = "/events/next?claimed_by=korecomms"
+        event = self.client.get(url).json()
+        self.assertEqual(event["event_type"], "conversation_deleted")
+        self.assertIsNone(event["conversation_id"])
+        self.assertEqual(json.loads(event["payload"]), payload)
+        self.assertEqual(self.client.get(url).status_code, 204)
+        with db._conn() as conn:
+            conn.execute("UPDATE events SET claimed_at='2001-01-01'")
+        self.assertEqual(db.release_stale_claims(), 1)
+        self.assertEqual(self.client.get(url).json()["id"], event["id"])
+        self.client.post(f"/events/{event['id']}/complete", json={"status": "completed"})
+        self.assertEqual(self.client.get(url).status_code, 204)
+
+    def test_deletion_rolls_back_if_event_cannot_be_written(self):
+        key = db.conversation_create("webchat")["id"]
+        db.message_append(key, "outbound", "reply", status="sent")
+        self.age(key)
+        with db._conn() as conn:
+            conn.execute("""CREATE TRIGGER block_delete_event BEFORE INSERT ON events
+                            BEGIN SELECT RAISE(ABORT, 'blocked'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.retention_cleanup()
+        self.assertEqual(db.message_list(key)[0]["content"], "reply")
+        self.assertIsNotNone(db.conversation_get(key))
+
+    def test_reaper_waits_an_hour_then_notifies(self):
+        from app.runtime import reaper
+        from unittest.mock import Mock
+
+        stop = Mock()
+        key = db.conversation_create("webchat")["id"]
+        self.age(key)
+        with patch.object(reaper, "time") as clock, patch.object(reaper, "push_event") as push:
+            clock.monotonic.return_value = 0
+            ticks = iter([60, 3599, 3600])
+
+            def wait(seconds):
+                self.assertEqual(seconds, 60)
+                now = next(ticks, None)
+                if now is None:
+                    return True
+                self.assertIsNotNone(db.conversation_get(key))
+                clock.monotonic.return_value = now
+                return False
+
+            stop.wait.side_effect = wait
+            reaper.reaper_loop(stop)
+            push.assert_called_once_with("conv_deleted", key)
+        self.assertIsNone(db.conversation_get(key))
+
+
 if __name__ == "__main__":
     unittest.main()

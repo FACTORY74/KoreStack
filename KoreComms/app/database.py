@@ -278,6 +278,19 @@ def _migrate_email_forwarding(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX idx_ext_kc_message ON external_messages(conversation_id, kc_message_id)")
 
 
+def _migrate_retention(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE conversations ADD COLUMN binding_only INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE TABLE removed_messages (external_id TEXT PRIMARY KEY)")
+    conn.execute("""CREATE TABLE mailbox_cleanup (
+        external_id TEXT PRIMARY KEY REFERENCES removed_messages(external_id),
+        interface_id INTEGER NOT NULL REFERENCES interfaces(id) ON DELETE CASCADE,
+        policy TEXT NOT NULL CHECK(policy IN ('trash','permanent')),
+        mailbox_ref TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        retry_at TEXT NOT NULL
+    )""")
+
+
 def init_db() -> None:
     """Create tables, run migrations, and seed the permanent Manual interface."""
     global _SCHEMA_READY
@@ -293,7 +306,8 @@ def init_db() -> None:
             apply_sqlite_migrations(
                 conn,
                 (SQLiteMigration(1, "adopt current KoreComms schema", _ensure_schema),
-                 SQLiteMigration(2, "recover email forwarding", _migrate_email_forwarding)),
+                 SQLiteMigration(2, "recover email forwarding", _migrate_email_forwarding),
+                 SQLiteMigration(3, "coordinate chat and mailbox retention", _migrate_retention)),
                 database_label=str(get_db_path()),
             )
             _SCHEMA_READY = True
@@ -358,6 +372,10 @@ def interface_create(type_: str, name: str, config_json: dict) -> int:
 def interface_update(iface_id: int, name: str, config_json: dict, enabled: bool) -> None:
     with get_db() as conn:
         conn.execute(
+            "DELETE FROM mailbox_cleanup WHERE interface_id=? AND policy<>?",
+            (iface_id, config_json.get("mailbox_deletion_policy", "keep")),
+        )
+        conn.execute(
             "UPDATE interfaces SET name=?, config_json=?, enabled=? WHERE id=?",
             (name, json.dumps(config_json), int(enabled), iface_id),
         )
@@ -378,6 +396,7 @@ def conversation_list(limit: int = 100, offset: int = 0) -> list[dict]:
             "SELECT c.*, i.name AS interface_name, i.type AS interface_type "
             "FROM conversations c "
             "JOIN interfaces i ON i.id = c.interface_id "
+            "WHERE c.binding_only=0 "
             "ORDER BY c.id DESC LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
@@ -433,7 +452,7 @@ def conversation_get(conv_id: int) -> dict | None:
 def conversation_set_kc_id(conv_id: int, kc_chat_id: int | None) -> None:
     with get_db() as conn:
         conn.execute(
-            "UPDATE conversations SET kc_chat_id=? WHERE id=?",
+            "UPDATE conversations SET kc_chat_id=?, binding_only=0 WHERE id=?",
             (kc_chat_id, conv_id),
         )
 
@@ -544,19 +563,90 @@ def conversation_list_with_kc_id() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def conversation_delete(conv_id: int) -> None:
+def conversation_delete(conv_id: int, *, expected_chat_id: int | None, expected_name: str) -> bool:
+    """Retire only the exact link observed before the remote delete or in its event."""
     with get_db() as conn:
-        conn.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT c.*,i.type,i.config_json FROM conversations c JOIN interfaces i ON i.id=c.interface_id "
+            "WHERE c.id=? AND c.kc_chat_id IS ? AND c.chat_name=? AND c.binding_only=0",
+            (conv_id, expected_chat_id, expected_name),
+        ).fetchone()
+        if not row:
+            return False
+        conn.execute(
+            "INSERT OR IGNORE INTO removed_messages SELECT external_message_id FROM external_messages "
+            "WHERE conversation_id=?", (conv_id,),
+        )
+        policy = json.loads(row["config_json"]).get("mailbox_deletion_policy", "keep")
+        if row["type"] in {"classic_email", "gmail"} and policy in {"trash", "permanent"}:
+            for msg in conn.execute(
+                "SELECT external_message_id,email_json FROM external_messages "
+                "WHERE conversation_id=? AND direction='inbound'", (conv_id,),
+            ):
+                ref = json.loads(msg["email_json"] or "{}").get("mailbox_ref")
+                if not ref:
+                    conn.execute(
+                        "INSERT INTO activity_log VALUES(NULL,'mailbox_skipped',?,?)",
+                        (f"conv={conv_id} no verified mailbox reference; original kept", _now()),
+                    )
+                    continue
+                conn.execute(
+                    "INSERT INTO mailbox_cleanup(external_id,interface_id,policy,mailbox_ref,retry_at) "
+                    "VALUES(?,?,?,?,?)",
+                    (msg["external_message_id"], row["interface_id"], policy, json.dumps(ref), _now()),
+                )
+        if row["delivery_recipient"] or row["delivery_list_id"] or row["delivery_subject"]:
+            conn.execute("DELETE FROM external_messages WHERE conversation_id=?", (conv_id,))
+            conn.execute("DELETE FROM email_publications WHERE source_conversation_id=?", (conv_id,))
+            conn.execute(
+                "UPDATE conversations SET binding_only=1,kc_chat_id=NULL,external_thread_id=NULL,"
+                "korechat_id=delivery_subject WHERE id=?", (conv_id,),
+            )
+        else:
+            conn.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
+        conn.execute("INSERT INTO activity_log VALUES(NULL,'deleted',?,?)",
+                     (f"conv={conv_id} kc_conv={expected_chat_id}", _now()))
+        return True
+
+
+def next_mailbox_cleanup() -> dict | None:
+    with get_db() as conn:
+        return _row_to_dict(conn.execute(
+            "SELECT m.* FROM mailbox_cleanup m JOIN interfaces i ON i.id=m.interface_id "
+            "WHERE i.enabled=1 AND m.retry_at<=? ORDER BY m.retry_at LIMIT 1", (_now(),),
+        ).fetchone())
+
+
+def finish_mailbox_cleanup(job: dict, error: str = "") -> None:
+    with get_db() as conn:
+        detail = f"connection={job['interface_id']} action={job['policy']}"
+        if error:
+            delay = min(86400, 60 * 2 ** min(11, job["attempts"]))
+            retry = datetime.now(timezone.utc) + timedelta(seconds=delay)
+            conn.execute("UPDATE mailbox_cleanup SET attempts=attempts+1,retry_at=? WHERE external_id=?",
+                         (retry.isoformat(), job["external_id"]))
+            detail += f" {error}; retry in {delay}s"
+        else:
+            conn.execute("DELETE FROM mailbox_cleanup WHERE external_id=?", (job["external_id"],))
+        conn.execute("INSERT INTO activity_log VALUES(NULL,?,?,?)",
+                     ("mailbox_retry" if error else "mailbox_cleaned", detail, _now()))
 
 
 # ---------------------------------------------------------------------------
 # External messages — deduplication and reply anchoring
 # ---------------------------------------------------------------------------
 
+def external_message_removed(external_message_id: str) -> bool:
+    with get_db() as conn:
+        return conn.execute("SELECT 1 FROM removed_messages WHERE external_id=?", (external_message_id,)).fetchone() is not None
+
+
 def external_message_exists(external_message_id: str) -> bool:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT 1 FROM external_messages WHERE external_message_id=? LIMIT 1",
+            "SELECT 1 FROM external_messages WHERE external_message_id=?1 "
+            "UNION ALL SELECT 1 FROM removed_messages WHERE external_id=?1 LIMIT 1",
             (external_message_id,),
         ).fetchone()
     return row is not None
@@ -569,6 +659,7 @@ def queue_email(interface_id: int, events: list[dict]) -> None:
             conn.execute(
                 "INSERT INTO pending_email(interface_id, external_id, event_json) "
                 "SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM external_messages WHERE external_message_id=?) "
+                "AND NOT EXISTS (SELECT 1 FROM removed_messages WHERE external_id=?2) "
                 "ON CONFLICT(external_id) DO NOTHING",
                 (interface_id, external_id, json.dumps(event), external_id),
             )
@@ -603,7 +694,7 @@ def external_message_create(
         cur = conn.execute(
             "INSERT OR IGNORE INTO external_messages "
             "(conversation_id, external_message_id, direction, sender_display, received_at, kc_message_id, email_json) "
-            "VALUES (?,?,?,?,?,?,?)",
+            "SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM removed_messages WHERE external_id=?2)",
             (conversation_id, external_message_id, direction, sender_display, _now(), kc_message_id,
              json.dumps(email) if email else None),
         )

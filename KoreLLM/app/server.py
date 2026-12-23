@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -42,9 +42,10 @@ class Inference(BaseModel):
     options: dict = Field(default_factory=dict)
     format: dict | str | None = None
     keep_alive: int | str | None = None
-    timeout: float = Field(default=300, gt=0, le=1800)
+    timeout: float | None = Field(default=None, gt=0, le=1800)
     queue_timeout: float = Field(default=900, gt=0, le=3600)
     stream: bool = False
+    include_log: bool = False
 
     @model_validator(mode="after")
     def validate_input(self):
@@ -99,19 +100,22 @@ def create_app(state_dir=None):
 
     @app.get("/api/config")
     async def config():
-        return app.state.scheduler.settings
+        return app.state.scheduler.saved
 
     @app.patch("/api/config")
     async def configure(changes: dict):
         scheduler = app.state.scheduler
-        if scheduler.managing or scheduler.waiting or scheduler.active:
+        if scheduler.managing or (changes.keys() != {"chat_model"} and (scheduler.waiting or scheduler.active)):
             raise HTTPException(409, "Wait until the queue and provider are idle before changing settings.")
         try:
-            settings = Settings.model_validate({**scheduler.settings.model_dump(), **changes})
+            settings = Settings.model_validate({**scheduler.saved.model_dump(), **changes})
+            if "chat_model" in changes and not settings.chat_model:
+                raise HTTPException(422, "Select a chat model.")
             settings.save(app.state.settings_file)
         except ValidationError as exc:
             raise HTTPException(422, exc.errors()[0]["msg"]) from exc
-        scheduler.settings = settings
+        scheduler.saved = settings
+        scheduler.dispatch()
         return settings
 
     @app.get("/api/models")
@@ -162,17 +166,42 @@ def create_app(state_dir=None):
         scheduler = app.state.scheduler
         settings = scheduler.settings
         data = scheduler.history.snapshot(seconds)
+        chat = scheduler.saved.chat_model
+        for row in data["queue"]:
+            if row["kind"] != "decision":
+                row["model"] = chat
         now = time.time()
         data["queue"].sort(key=lambda row: (max(1, row["priority"] - int((now - row["queued"]) / 120)), row["id"]))
         return dict(**data, provider=settings.provider, paused=scheduler.paused, concurrency=settings.concurrency,
-                    models={"chat": settings.chat_model, "decision": settings.decision_model})
+                    models={"chat": settings.chat_model, "decision": settings.decision_model,
+                            "pending_chat": chat if chat != settings.chat_model else None})
+
+    @app.get("/api/calls/{key}")
+    def call_detail(key: int):
+        detail = app.state.scheduler.history.detail(key)
+        if detail is None:
+            raise HTTPException(404, "No detailed log available for this call.")
+        return JSONResponse(detail, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/inference")
     async def inference(body: Inference, request: Request):
         scheduler = app.state.scheduler
-        payload = body.model_dump(exclude_none=True)
-        if body.kind != "decision":
-            payload["options"] = {**app.state.options, **body.options}
+        payload = body.model_dump(exclude_none=True, exclude={"include_log"})
+        if body.kind == "decision":
+            payload["timeout"] = body.timeout or 300
+        else:
+            settings = scheduler.settings
+            payload["timeout"] = min(body.timeout or settings.generation_timeout, settings.generation_timeout)
+            options = {**app.state.options, **body.options}
+            limits = [settings.max_output_tokens]
+            for key in ("num_predict", "max_tokens"):
+                if key in options:
+                    limit = options.pop(key)
+                    if type(limit) is not int or limit < 1:
+                        raise HTTPException(422, f"{key} must be a positive integer.")
+                    limits.append(limit)
+            options["num_predict"] = min(limits)
+            payload["options"] = options
         stream = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -186,14 +215,25 @@ def create_app(state_dir=None):
         except sqlite3.Error as exc:
             raise HTTPException(503, "Inference queue storage unavailable.") from exc
 
+        async def diagnostics():
+            fields = {"call_id": ticket.key}
+            if body.include_log:
+                try:
+                    detail = await asyncio.to_thread(scheduler.history.detail, ticket.key)
+                except sqlite3.Error:
+                    detail = None
+                fields["call_log"] = (detail["log"] if detail and detail["status"] not in ("running", "waiting")
+                                      else f"KoreLLM call #{ticket.key}: log unavailable")
+            return fields
+
         async def events():
             ticket.future.add_done_callback(lambda _: stream.put_nowait(None))
             try:
                 while (token := await stream.get()) is not None:
                     yield json.dumps({"token": token}) + "\n"
-                yield json.dumps({"result": ticket.future.result()}) + "\n"
+                yield json.dumps({"result": {**ticket.future.result(), **await diagnostics()}}) + "\n"
             except Rejected as exc:
-                yield json.dumps({"error": str(exc)}) + "\n"
+                yield json.dumps({"error": str(exc), **await diagnostics()}) + "\n"
             finally:
                 scheduler.detach(ticket)
 
@@ -204,8 +244,11 @@ def create_app(state_dir=None):
                 await asyncio.wait([ticket.future], timeout=1)
                 if not ticket.future.done() and await request.is_disconnected():
                     raise HTTPException(499, "Client disconnected.")
-            return ticket.future.result()
+            return {**ticket.future.result(), **await diagnostics()}
         except Rejected as exc:
+            if body.include_log:
+                return JSONResponse({"detail": str(exc), "error": {"code": "inference_failed", "message": str(exc)},
+                                     **await diagnostics()}, status_code=exc.code)
             raise HTTPException(exc.code, str(exc)) from exc
         finally:
             scheduler.detach(ticket)

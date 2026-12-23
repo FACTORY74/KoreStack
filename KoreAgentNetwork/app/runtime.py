@@ -60,16 +60,16 @@ def api_post(service, path, body=None, timeout=20):
     return _call(request, timeout)
 
 def _infer(model, timeout, **body):
-    seconds = min(max(float(timeout), 1), 180)
-    body.update(payload_info["origin"], model=str(model).strip(), timeout=seconds, queue_timeout=900)
+    seconds = 900 if timeout is None else min(max(float(timeout), 1), 900)
+    body.update(payload_info["origin"], model=str(model).strip(), timeout=seconds, queue_timeout=890)
     request = urllib.request.Request(_url("korellm", "/api/inference"), data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
-    return _call(request, 910 + seconds, limit=1090)
+    return _call(request, 900 + seconds, limit=1800)
 
-def llm_result(prompt, model="", timeout=60):
+def llm_result(prompt, model="", timeout=None):
     return _infer(model, timeout, kind="chat", messages=[{"role": "user", "content": str(prompt)}])
 
-def llm(prompt, model="", timeout=60):
+def llm(prompt, model="", timeout=None):
     return llm_result(prompt, model=model, timeout=timeout)["response"]
 
 def decide(question, state=None, model="", timeout=60):
@@ -303,8 +303,8 @@ def _post_service_json(service: str, path: str, body: dict[str, Any], timeout: f
 
 
 def _infer(origin: dict, model: str, timeout: float, **fields) -> dict[str, Any]:
-    seconds = min(timeout, 120)
-    waiting = min(900, max(1, timeout - seconds))
+    seconds = min(timeout, 120 if fields["kind"] == "decision" else 900)
+    waiting = min(900, max(1, timeout - seconds - 10))
     body = dict(origin, model=model, timeout=seconds, queue_timeout=waiting, **fields)
     return _post_service_json("korellm", "/api/inference", body, min(timeout, seconds + waiting + 10))
 

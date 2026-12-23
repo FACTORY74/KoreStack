@@ -168,7 +168,7 @@ def run_api_mode(
     # Wire push_log_line into the LLM call logger so every orchestration log
     # line is also broadcast over the /logs/stream SSE endpoint.
     def _log_sink(text: str) -> None:
-        logger.log_file_only(text)
+        logger.log_to_current_session(text)
         push_log_line(text)
 
     llm_client.register_llm_call_logger(_log_sink)

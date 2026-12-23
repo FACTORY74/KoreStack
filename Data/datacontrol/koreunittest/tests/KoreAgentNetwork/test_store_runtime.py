@@ -152,6 +152,7 @@ class KoreAgentNetworkTests(unittest.TestCase):
         service, path, body, timeout = post.call_args.args
         self.assertEqual((service, path), ("korellm", "/api/inference"))
         self.assertEqual((body["priority"], body["job"]), (3, "Daily News / Editor"))
+        self.assertEqual(body["timeout"], 900)
         self.assertGreater(timeout, body["queue_timeout"] + body["timeout"])
 
     def test_judge_block_converts_probability_to_verdict(self) -> None:
@@ -226,6 +227,7 @@ class KoreAgentNetworkTests(unittest.TestCase):
         )
         self.assertEqual(default_judge_packet["state"], {})
         self.assertEqual(requests[0]["messages"][0]["content"], "Say hello")
+        self.assertEqual(requests[0]["timeout"], 900)
         self.assertTrue(all(p["source"] == "KoreAgentNetwork" and p["priority"] == 2 for p in requests))
 
     def test_python_block_file_helpers_use_datauser_root(self) -> None:

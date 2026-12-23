@@ -4,12 +4,16 @@
 # api models module. This file groups related implementation behind a focused module boundary;
 # callers use its types and functions instead of duplicating its local policy or mechanics.
 # MARK: FUNCTIONS
-# Primary types: ConversationCreateRequest, ConversationPatchRequest, DefaultChatCullRequest, InputHistoryAppendRequest, TurnAppendRequest, MessageAppendRequest, MessagePatchRequest, EventCreateRequest, EventCompleteRequest.
+# Primary types: ConversationCreateRequest, ConversationPatchRequest, RetentionRequest, RetentionCleanupRequest, InputHistoryAppendRequest, TurnAppendRequest, MessageAppendRequest, MessagePatchRequest, EventCreateRequest, EventCompleteRequest.
 # Function inventory: this module exposes package or declarative configuration only.
 # ====================================================================================================
 
+from typing import Literal
+
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import StrictInt
+from pydantic import field_validator
 
 
 class ConversationCreateRequest(BaseModel):
@@ -39,8 +43,19 @@ class ConversationPatchRequest(BaseModel):
     turn_count: int | None = None
 
 
-class DefaultChatCullRequest(BaseModel):
-    max_default_chat_age_days: int = 7
+class RetentionRequest(BaseModel):
+    days: Literal[1, 3, 7, 30]
+
+    @field_validator("days", mode="before")
+    @classmethod
+    def require_integer(cls, value):
+        if type(value) is not int:
+            raise ValueError("days must be an integer")
+        return value
+
+
+class RetentionCleanupRequest(RetentionRequest):
+    ids: list[StrictInt]
 
 
 class InputHistoryAppendRequest(BaseModel):
@@ -77,7 +92,7 @@ class MessagePatchRequest(BaseModel):
 
 class EventCreateRequest(BaseModel):
     conversation_id: int | None = None
-    event_type: str
+    event_type: Literal["response_needed", "outbound_ready", "compress_needed", "conversation_closed"]
     priority: int = 0
     payload: dict = Field(default_factory=dict)
 

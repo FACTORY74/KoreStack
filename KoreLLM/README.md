@@ -5,6 +5,14 @@ KoreStack normally, or include `korellm` before `koreagent` in a custom service 
 Open **LLM** in the shared navigation or **Activity & models** on KoreStack.
 The default URL is `http://127.0.0.1:29619/ui`. Run one hub process per data root.
 
+Choose **Provider & models → Chat model** to save the suite default immediately.
+The dropdown loads models from the saved provider. Use **List models** to
+refresh it after installing a model. No separate Save click is needed for
+this field. A running prompt finishes on its original model; if several
+slots are active, the scheduler waits for all of them. The latest selection
+then applies to waiting and new chat and generation requests, not decisions.
+Selecting a default does not force a preload or unload.
+
 ## Reading the chart
 
 The default is **one inference slot**. A minute containing 45 seconds of model
@@ -62,18 +70,59 @@ one `result` or `error`. Use an HTTP timeout longer than queue plus provider
 timeout. Provider I/O starts only after admission; application-level job and
 network deadlines remain separate and may expire sooner.
 
+### Generation limits
+
+**Provider & models** sets the chat and generation ceilings: 131,072 output
+tokens and 900 seconds by default. They are limits, not targets. Thinking
+counts toward the token budget. The provider's context window is separate and
+may limit output further. Increasing the output ceiling does not resize it.
+At 30 tokens/s, 15 minutes allows at most about 27,000 generated tokens.
+
+The clock starts at provider execution, not queue admission. The hard deadline
+also applies to continuously streaming responses. Ollama streams internally
+even for callers requesting a single JSON result, so arriving thinking tokens
+keep the connection active without becoming visible answer text. Streaming
+connections time out after 180 seconds without data, including the initial
+wait. Progress is not a guarantee that the model is producing useful work.
+
+`timeout` (seconds) and positive `options.num_predict` or `options.max_tokens`
+can lower these limits for a particular request but cannot raise them.
+System One decisions retain their independent timeout. The legacy Agent
+`max_predict` setting is not imported for hosted inference.
+
 - `GET /api/activity?seconds=3600` accepts 900, 3600, 21600, 86400 or 604800.
 - `POST /api/queue/pause` accepts `{"paused":true}`; `DELETE /api/queue/{id}` cancels a waiter.
 - `GET` and `PATCH /api/config` read and change provider, loopback base URL,
-  chat/decision models and concurrency. Changes require an idle hub.
+  chat/decision models, concurrency, `max_output_tokens` (1–131072) and
+  `generation_timeout` (1–900 seconds). A `chat_model`-only patch is allowed
+  during inference; other settings require an idle hub. Config reports the
+  saved default, while activity reports `models.chat` and `models.pending_chat`.
 - `GET /api/models` lists available and resident models. `POST /api/models/preload`
   and `/api/models/unload` take `{"model":"..."}`. Residency control and the
   specialised System One decision API require Ollama; OpenAI-compatible local
   servers support chat and generation, not those extensions.
 
 On first start the hub imports model names and host from the KoreAgent config.
-Subsequent choices live in `datacontrol/korellm/settings.json`. The hub keeps
-seven days of timing, source/job labels, model, status and token counts in
-`activity.sqlite3`. Use non-sensitive identifiers for labels. Prompts and
-completions are not written to this history. After a restart unfinished entries
-are marked interrupted, not replayed. Keep the service on the trusted local host.
+Subsequent choices live in `datacontrol/korellm/settings.json`.
+
+## Investigating a call
+
+Select **View log** in the timeline, or `GET /api/calls/{id}` for the formatted
+log. KoreLLM records the effective input when a request enters the queue. The
+log includes source and job, model and provider configuration, runtime platform,
+generation settings, deadlines, provider request, response and validation errors.
+Streams show assembled output or partial data if interrupted by a provider error.
+The footer reports queue and inference time, tokens and output tokens/s using
+generation duration when available, otherwise elapsed inference time.
+
+Successful responses include `call_id`. With `include_log: true`, the final
+result or inference error also includes `call_log` so KoreAgent can insert it
+between orchestration and tool events without a second request. Activity polling
+returns metadata only. Calls made before detailed logging have no log to inspect.
+
+**Private data:** full prompts, inline images, tool arguments and results, and
+provider output can contain sensitive material. Keep the service and its data
+directory private to the trusted local host. The hub stores compressed logs in
+`datacontrol/korellm/activity.sqlite3` alongside seven days of activity. Startup
+and call completion purge expired entries. Agent session logs are separate copies
+with their own lifetime. Restarted calls are marked interrupted, not replayed.

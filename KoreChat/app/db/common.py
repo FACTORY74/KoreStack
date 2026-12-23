@@ -31,7 +31,6 @@ from __future__ import annotations
 # - _decode_json_value: Implements the  decode json value operation for this module.
 # - _decode_session_state_fields: Implements the  decode session state fields operation for this module.
 # - _default_profile: Implements the  default profile operation for this module.
-# - _is_protected_subject: Implements the  is protected subject operation for this module.
 # - _claimable_event_types_for_consumer: Implements the  claimable event types for consumer operation for this module.
 # ====================================================================================================
 
@@ -172,16 +171,6 @@ def _decode_session_state_fields(record: dict, *, label: str) -> None:
 
 def _default_profile(channel_type: str) -> str:
     return _PROFILE_DEFAULTS.get(channel_type, _FALLBACK_PROFILE)
-
-
-def _is_protected_subject(subject: str | None, external_id: str | None = None) -> int:
-    normalized = (subject or "").strip().lower()
-    if normalized in ("", "new conversation"):
-        return 0
-    external = (external_id or "").strip().lower()
-    if external.startswith("webchat_") and normalized == f"webchat {external[8:]}":
-        return 0
-    return 1
 
 
 def _claimable_event_types_for_consumer(claimed_by: str) -> tuple[str, ...] | None:

@@ -1,9 +1,11 @@
-"""Only request metadata is durable. Never retain messages, tool inputs or provider replies."""
+"""Activity summaries and separate, on-demand call diagnostics."""
 import logging
 import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime
+
+from . import call_log
 
 
 WINDOWS = {900: 15, 3600: 60, 21600: 300, 86400: 900, 604800: 3600}
@@ -21,24 +23,57 @@ class Activity:
                 status TEXT, input_tokens INTEGER, output_tokens INTEGER
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS calls_end ON calls(ended)")
+            db.execute("""CREATE TABLE IF NOT EXISTS call_logs (
+                call_id INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+                inputs BLOB NOT NULL, outputs BLOB
+            )""")
+            db.execute("PRAGMA foreign_keys=ON")
             # There is no reliable finish time for an interrupted request.
             db.execute("UPDATE calls SET status='interrupted', ended=COALESCE(started,queued) WHERE ended IS NULL")
             db.execute("DELETE FROM calls WHERE ended < ?", (time.time() - max(WINDOWS),))
 
-    def enqueue(self, request):
+    def enqueue(self, request, settings):
+        inputs = call_log.inputs(request, settings)
         with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
-            return db.execute("""INSERT INTO calls(source,job,kind,model,priority,queued,status)
+            key = db.execute("""INSERT INTO calls(source,job,kind,model,priority,queued,status)
                 VALUES(:source,:job,:kind,:model,:priority,:queued,'waiting')""", request).lastrowid
 
-    def update(self, key, status, result=None):
+            db.execute("INSERT INTO call_logs(call_id,inputs) VALUES(?,?)", (key, inputs))
+            return key
+
+    def retarget(self, key, request, settings):
+        inputs = call_log.inputs(request, settings)
+        try:
+            with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+                db.execute("UPDATE calls SET model=? WHERE id=?", (request["model"], key))
+                db.execute("UPDATE call_logs SET inputs=? WHERE call_id=?", (inputs, key))
+        except sqlite3.Error:
+            self.warning = "Call history could not record the new model."
+            logging.exception(self.warning)
+
+    def detail(self, key):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT c.*,l.inputs,l.outputs FROM calls c JOIN call_logs l ON l.call_id=c.id "
+                             "WHERE c.id=?", (key,)).fetchone()
+        if row is None:
+            return None
+        return {"id": key, "status": row["status"], "log": call_log.render(row)}
+
+    def update(self, key, status, result=None, trace=None):
         result = result or {}
+        trace = trace or {}
         try:
             with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
                 if status == "running":
                     db.execute("UPDATE calls SET started=?,status=? WHERE id=?", (time.time(), status, key))
                 else:
-                    db.execute("""UPDATE calls SET ended=?,status=?,input_tokens=?,output_tokens=? WHERE id=?""",
-                               (time.time(), status, result.get("prompt_tokens"), result.get("completion_tokens"), key))
+                    ended = time.time()
+                    db.execute("PRAGMA foreign_keys=ON")
+                    outputs = call_log.encode({**trace, **({"result": result} if result else {})})
+                    db.execute("UPDATE calls SET ended=?,status=?,input_tokens=?,output_tokens=? WHERE id=?",
+                               (ended, status, *call_log.metrics(trace, result), key))
+                    db.execute("UPDATE call_logs SET outputs=? WHERE call_id=?", (outputs, key))
                     db.execute("DELETE FROM calls WHERE ended < ?", (time.time() - max(WINDOWS),))
         except sqlite3.Error:
             # A failed metrics write must not cause the caller to repeat successful work.

@@ -48,6 +48,8 @@ from app.config import cfg
 from app.email_contract import validate_email_received
 from app.email_processing import extract_latest_reply, is_reply_subject
 from app.interfaces.common.registry import build_adapter
+from app.interfaces.classic_email import ClassicEmailInterface
+from app.interfaces.gmail import GmailInterface
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +124,11 @@ def _conversation_name_for(local_conv: dict) -> str:
 def _resolve_kc_conversation(local_conv: dict) -> dict | None:
     conversation_name = _conversation_name_for(local_conv)
     kc_conv = kc_client.find_conversation_by_external_id(conversation_name)
+    linked_id = local_conv.get("kc_chat_id")
+    if linked_id is not None and (kc_conv or {}).get("id") != linked_id:
+        # Keep the original identity until the durable deletion event arrives.
+        return None
     if kc_conv is None:
-        db.conversation_set_kc_id(local_conv["id"], None)
-        local_conv["kc_conversation_id"] = None
         if _MISSING_KC_POLICY == "abort":
             db.log_activity("agent_abort", f"conv={local_conv['id']} name={conversation_name} kc_missing")
             logger.warning(
@@ -144,9 +148,9 @@ def _resolve_kc_conversation(local_conv: dict) -> dict | None:
             local_conv["id"],
             conversation_name,
         )
-    if local_conv.get("kc_conversation_id") != kc_conv.get("id"):
+    if linked_id != kc_conv.get("id"):
         db.conversation_set_kc_id(local_conv["id"], kc_conv.get("id"))
-        local_conv["kc_conversation_id"] = kc_conv.get("id")
+        local_conv["kc_chat_id"] = kc_conv.get("id")
     return kc_conv
 
 
@@ -232,20 +236,21 @@ def _forward_message(iface_row: dict, msg: dict) -> None:
             metadata           = {"email_import_key": f"newsletter:{delivery['publication_id']}"},
         )
 
+    email = {k: v for k, v in msg.items() if k != "content"} if is_email else None
     if not str(msg.get("content") or "").strip():
         if is_email:
-            db.external_message_create(local_conv_id, ext_msg_id, "inbound", sender)
+            db.external_message_create(local_conv_id, ext_msg_id, "inbound", sender, email=email)
         db.log_activity("empty_inbound", f"ext={ext_msg_id} conv={local_conv_id}")
         logger.warning("Stored empty inbound message %s without invoking KoreAgent", ext_msg_id)
         return
 
-    email = {k: v for k, v in msg.items() if k != "content"} if is_email else None
+    chat_email = {k: v for k, v in email.items() if k != "mailbox_ref"} if email else None
     appended = kc_client.append_message(
         kc_conversation_id = kc_conv["id"],
         direction          = "inbound",
         content            = msg["content"],
         sender_display     = msg.get("from") or sender,
-        metadata           = {"email_import_key": f"email:{ext_msg_id}", "email": email} if is_email else None,
+        metadata           = {"email_import_key": f"email:{ext_msg_id}", "email": chat_email} if is_email else None,
         response_payload   = {"correlate_reply": True} if is_email else None,
     )
     if is_email:
@@ -364,14 +369,15 @@ def _route_outbound_event(event: dict) -> None:
     conversation_name = (conversation.get("external_id") or "").strip()
 
     if event_type == "conversation_deleted":
-        local_conv = None
-        if conversation_name:
-            local_conv = db.conversation_get_by_name(conversation_name)
-        if local_conv is None and kc_conv_id is not None:
-            local_conv = db.conversation_get_by_kc_id(kc_conv_id)
-        if local_conv is not None:
-            db.conversation_set_kc_id(local_conv["id"], None)
-            logger.info("Cleared KC binding for local conversation %d after KC deletion", local_conv["id"])
+        payload = event["payload"]
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        name = payload.get("external_id")
+        deleted_id = payload["conversation_id"]
+        if name:
+            local_conv = db.conversation_get_by_name(name)
+            if local_conv:
+                db.conversation_delete(local_conv["id"], expected_chat_id=deleted_id, expected_name=name)
         kc_client.complete_event(event["id"], status="completed")
         return
 
@@ -439,6 +445,29 @@ def _poll_outbound_scheduled() -> None:
 # Polling loop
 # ---------------------------------------------------------------------------
 
+def _process_mailbox_cleanup() -> None:
+    job = db.next_mailbox_cleanup()
+    if job is None:
+        return
+    iface = db.interface_get(job["interface_id"])
+    if not iface or not iface["enabled"]:
+        return
+    policy = job["policy"]
+    if json.loads(iface["config_json"]).get("mailbox_deletion_policy") != policy:
+        return
+    try:
+        adapter = build_adapter(iface)
+        if not isinstance(adapter, (ClassicEmailInterface, GmailInterface)):
+            raise ValueError("Not a mailbox connection")
+        adapter.delete_original(json.loads(job["mailbox_ref"]), policy)
+    except Exception as exc:
+        # Provider exceptions may contain account details. Log only the error type.
+        logger.error("Mailbox cleanup failed on connection %d: %s", iface["id"], type(exc).__name__)
+        db.finish_mailbox_cleanup(job, type(exc).__name__)
+    else:
+        db.finish_mailbox_cleanup(job)
+
+
 def _run(interval: int) -> None:
     logger.info(
         "Poller started (inbound_interval=%ss outbound_event_poll=%ss)",
@@ -447,9 +476,10 @@ def _run(interval: int) -> None:
     )
     while not _stop_event.is_set():
         try:
-            _poll_inbound()
             _drain_outbound_events()
+            _poll_inbound()
             _poll_outbound_scheduled()
+            _process_mailbox_cleanup()
         except Exception as exc:
             logger.error("Unexpected poller error: %s", exc)
         _stop_event.wait(_OUTBOUND_EVENT_POLL_SECS)

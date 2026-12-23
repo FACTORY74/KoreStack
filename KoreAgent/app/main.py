@@ -360,7 +360,7 @@ def _run(args, logger, log_path) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    register_llm_call_logger(logger.log_file_only)
+    register_llm_call_logger(logger.log_to_current_session)
 
     # Set the active host once; all subsequent LLM calls use this value.
     llm_hub.configure(args.llmhost)

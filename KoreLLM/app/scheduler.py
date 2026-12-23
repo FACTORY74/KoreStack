@@ -4,6 +4,8 @@ import logging
 import time
 from dataclasses import dataclass
 
+from . import call_log
+
 
 class Rejected(RuntimeError):
     def __init__(self, code, message):
@@ -28,6 +30,7 @@ class Scheduler:
     def __init__(self, history, settings, infer):
         self.history = history
         self.settings = settings
+        self.saved = settings
         self.infer = infer
         self.paused = False
         self.managing = False
@@ -37,14 +40,14 @@ class Scheduler:
     def submit(self, request, on_token=None):
         if len(self.waiting) >= 128:
             raise Rejected(429, "Inference queue full.")
-        model = self.settings.decision_model if request["kind"] == "decision" else self.settings.chat_model
+        model = self.saved.decision_model if request["kind"] == "decision" else self.saved.chat_model
         if not model:
             raise Rejected(503, "No model configured for this request.")
         if request.get("model") and request["model"].casefold() != model.casefold():
             raise Rejected(422, "Use the configured model. Per-call model overrides are not supported.")
         request.update(model=model, queued=time.time())
         loop = asyncio.get_running_loop()
-        key = self.history.enqueue(request)
+        key = self.history.enqueue(request, self.saved.model_dump())
         ticket = Ticket(key, request, loop.time(), loop.create_future(), on_token)
         self.waiting[key] = ticket
         expiry = loop.call_later(request["queue_timeout"], self.cancel, key, "expired")
@@ -61,8 +64,9 @@ class Scheduler:
         return True
 
     def dispatch(self):
-        if self.managing:
+        if self.managing or (self.active and self.settings.chat_model != self.saved.chat_model):
             return
+        self.settings = self.saved
         now = asyncio.get_running_loop().time()
         for ticket in sorted(self.waiting.values(), key=lambda t: t.rank(now)):
             if len(self.active) >= self.settings.concurrency:
@@ -73,19 +77,25 @@ class Scheduler:
                 self.cancel(ticket.key, "expired")
                 continue
             del self.waiting[ticket.key]
+            if ticket.request["kind"] != "decision" and ticket.request["model"] != self.settings.chat_model:
+                ticket.request["model"] = self.settings.chat_model
+                self.history.retarget(ticket.key, ticket.request, self.settings.model_dump())
             self.history.update(ticket.key, "running")
             self.active[ticket.key] = asyncio.create_task(self._run(ticket))
 
     async def _run(self, ticket):
+        trace = {}
         try:
-            result = await asyncio.to_thread(self.infer, self.settings.model_dump(), ticket.request, ticket.on_token)
+            with call_log.capture(trace):
+                result = await asyncio.to_thread(self.infer, self.settings.model_dump(), ticket.request, ticket.on_token)
         except Exception as exc:
-            self.history.update(ticket.key, "failed")
-            logging.error("Inference %s failed: %s", ticket.key, type(exc).__name__)
             code = 422 if isinstance(exc, ValueError) else 504 if isinstance(exc, TimeoutError) else 502
+            trace["error"] = {"type": type(exc).__name__, "message": str(exc), "status": code}
+            await asyncio.to_thread(self.history.update, ticket.key, "failed", None, trace)
+            logging.error("Inference %s failed: %s", ticket.key, type(exc).__name__)
             ticket.future.set_exception(Rejected(code, str(exc)))
         else:
-            self.history.update(ticket.key, "completed", result)
+            await asyncio.to_thread(self.history.update, ticket.key, "completed", result, trace)
             ticket.future.set_result(result)
         finally:
             del self.active[ticket.key]

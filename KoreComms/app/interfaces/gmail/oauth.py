@@ -24,7 +24,15 @@ SCOPES = [
 ]
 
 
-def build_auth_url(client_id: str, client_secret: str, redirect_uri: str, state: str) -> str:
+def scopes_for(policy: str) -> list[str]:
+    if policy == "trash":
+        return ["https://www.googleapis.com/auth/gmail.modify"]
+    if policy == "permanent":
+        return ["https://mail.google.com/"]
+    return SCOPES
+
+
+def build_auth_url(client_id: str, client_secret: str, redirect_uri: str, state: str, policy: str = "keep") -> str:
     """Return a Google OAuth2 consent URL for Gmail access."""
     from google_auth_oauthlib.flow import Flow  # type: ignore[import-untyped]
 
@@ -37,19 +45,19 @@ def build_auth_url(client_id: str, client_secret: str, redirect_uri: str, state:
                 "token_uri": "https://oauth2.googleapis.com/token",
             }
         },
-        scopes=SCOPES,
+        scopes=scopes_for(policy),
         redirect_uri=redirect_uri,
     )
     auth_url, _ = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
+        include_granted_scopes="false",
         prompt="consent",
         state=state,
     )
     return auth_url
 
 
-def exchange_code(client_id: str, client_secret: str, redirect_uri: str, code: str) -> str:
+def exchange_code(client_id: str, client_secret: str, redirect_uri: str, code: str, policy: str = "keep") -> str:
     """Exchange an auth code for a refresh token and return it."""
     from google_auth_oauthlib.flow import Flow  # type: ignore[import-untyped]
 
@@ -62,7 +70,7 @@ def exchange_code(client_id: str, client_secret: str, redirect_uri: str, code: s
                 "token_uri": "https://oauth2.googleapis.com/token",
             }
         },
-        scopes=SCOPES,
+        scopes=scopes_for(policy),
         redirect_uri=redirect_uri,
     )
     flow.fetch_token(code=code)

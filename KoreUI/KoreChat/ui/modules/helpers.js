@@ -1,13 +1,12 @@
 import { KCUI_STORAGE_KEYS } from "/ui-elements/assets/js/constants.js";
 
-export const DEFAULT_CHAT_AGE_STORAGE_KEY = "kc_max_default_chat_age_days";
-export const DEFAULT_CHAT_AGE_FALLBACK_DAYS = 7;
-export const DEFAULT_CHAT_AGE_CULL_MS     = 60 * 60 * 1000;
 export const AUTO_REFRESH_MS              = 30_000;
 export const PANEL_COLLAPSE_STORAGE_KEY   = "kc_collapsed_panels";
 export const SIDEBAR_WIDTH_STORAGE_KEY    = "kc_sidebar_width";
 
 const TAG_COLORS = {
+    Protected:        "success",
+    Unprotected:      "warning",
     awaiting_inbound: "accent",
     active:           "accent",
     waiting_agent:    "warning",
@@ -24,19 +23,6 @@ const TAG_COLORS = {
     external:         "dim",
     readonly:         "danger",
 };
-
-export function cacheSet(key, value) {
-    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
-}
-
-export function cacheGet(key) {
-    try {
-        const raw = localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : null;
-    } catch (_) {
-        return null;
-    }
-}
 
 export function cachedSuiteUrls() {
     try {
@@ -86,10 +72,4 @@ export function getDisplayStatus(status) {
         return { label: "awaiting_inbound", className: "awaiting_inbound" };
     }
     return { label: status || "-", className: status || "active" };
-}
-
-export function normalizeChatAgeDays(raw) {
-    const n = Number.parseInt(String(raw ?? ""), 10);
-    if ([1, 3, 7, 30].includes(n)) return n;
-    return DEFAULT_CHAT_AGE_FALLBACK_DAYS;
 }

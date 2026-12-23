@@ -17,7 +17,7 @@
 # - patch_conversation: Implements the patch conversation operation for this module.
 # - clear_conversation_history: Clears conversation history for this module.
 # - delete_conversation: Deletes conversation for this module.
-# - cull_default_chats: Implements the cull default chats operation for this module.
+# - get_retention / update_retention / cleanup_retention: Preview and apply retention.
 # - get_conversation_input_history: Returns conversation input history for this module.
 # - patch_conversation_input_history: Implements the patch conversation input history operation for this module.
 # ====================================================================================================
@@ -31,7 +31,8 @@ from app import database as db
 from app.api.state import INPUT_HISTORY_MAX
 from app.models.api_models import ConversationCreateRequest
 from app.models.api_models import ConversationPatchRequest
-from app.models.api_models import DefaultChatCullRequest
+from app.models.api_models import RetentionCleanupRequest
+from app.models.api_models import RetentionRequest
 from app.models.api_models import InputHistoryAppendRequest
 from app.runtime.stream import push_event
 
@@ -152,22 +153,32 @@ def clear_conversation_history(conversation_id: int):
 @router.delete("/api/conversations/{conversation_id}", status_code=204)
 @router.delete("/conversations/{conversation_id}", status_code=204, include_in_schema=False)
 def delete_conversation(conversation_id: int):
-    _require_conversation(conversation_id)
-    db.conversation_delete(conversation_id)
+    if not db.conversation_delete(conversation_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
     push_event("conv_deleted", conversation_id)
     return Response(status_code=204)
 
 
-@router.post("/api/maintenance/default-chat-cull")
-@router.post("/maintenance/default-chat-cull", include_in_schema=False)
-def cull_default_chats(req: DefaultChatCullRequest):
-    if req.max_default_chat_age_days not in (1, 3, 7, 30):
-        raise HTTPException(status_code=400, detail="max_default_chat_age_days must be one of 1, 3, 7, 30")
-    deleted_ids = db.conversation_cull_default_inactive(req.max_default_chat_age_days)
+@router.get("/api/maintenance/retention")
+def get_retention():
+    return db.retention_preview()
+
+
+@router.patch("/api/maintenance/retention")
+def update_retention(req: RetentionRequest):
+    db.retention_update(req.days)
+    return db.retention_preview()
+
+
+@router.post("/api/maintenance/retention/cleanup")
+def cleanup_retention(req: RetentionCleanupRequest):
+    try:
+        deleted_ids = db.retention_cleanup(req.days, req.ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     for conversation_id in deleted_ids:
         push_event("conv_deleted", conversation_id)
     return {
-        "max_default_chat_age_days": req.max_default_chat_age_days,
         "deleted_count": len(deleted_ids),
         "deleted_ids": deleted_ids,
     }

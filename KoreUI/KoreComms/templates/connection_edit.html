@@ -140,6 +140,28 @@
              value="{{ poll_interval }}" min="10" max="3600" class="kcui-field-sm">
       {% endif %}
 
+      {% if iface_type in ("classic_email", "gmail") %}
+      {% set policy = config.mailbox_deletion_policy|default('keep') if iface and config else 'keep' %}
+      <div class="section-title kcui-mar-top-md">Mailbox cleanup</div>
+      <label for="mailbox_deletion_policy">When the corresponding conversation is deleted in KoreChat</label>
+      <select id="mailbox_deletion_policy" name="mailbox_deletion_policy" aria-describedby="mailbox-warning">
+        <option value="keep" {% if policy not in ("trash", "permanent") %}selected{% endif %}>Keep original email (default)</option>
+        <option value="trash" {% if policy == "trash" %}selected{% endif %}>Move original email to Trash</option>
+        <option value="permanent" {% if policy == "permanent" %}selected{% endif %}>Permanently delete original email</option>
+      </select>
+      <p id="mailbox-warning" class="kcui-meta kcui-text-warning">
+        Cleanup affects original inbound messages in the connected mailbox, not just their KoreChat copies.
+        Permanent deletion bypasses Trash and cannot be undone.
+      </p>
+      <p class="kcui-meta">
+        {% if iface_type == "gmail" %}
+        Changing this policy requires Gmail reauthorisation after saving.
+        {% else %}
+        POP3 does not support Trash. IMAP requires MOVE and a designated Trash folder for moves, or UIDPLUS for permanent deletion.
+        {% endif %}
+      </p>
+      {% endif %}
+
       {% if iface %}
       <label class="kcui-checkbox-label">
         <input type="checkbox" name="enabled" value="on" {% if iface.enabled %}checked{% endif %}>
@@ -171,4 +193,36 @@
   </div>
 </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+{% if iface_type in ("classic_email", "gmail") %}
+<script type="module">
+  import { kcuiConfirm } from '/ui-elements/assets/js/dialogs.js';
+  const policy = document.getElementById('mailbox_deletion_policy');
+  const protocol = document.getElementById('incoming_protocol');
+  const syncProtocol = () => {
+    const pop3 = protocol?.value === 'pop3';
+    policy.querySelector('[value="trash"]').disabled = pop3;
+    if (pop3 && policy.value === 'trash') policy.value = 'keep';
+  };
+  protocol?.addEventListener('change', syncProtocol);
+  syncProtocol();
+
+  policy.form.addEventListener('submit', async event => {
+    const action = policy.value;
+    if (action === 'keep' || policy.selectedOptions[0].defaultSelected) return;
+    event.preventDefault();
+    const permanent = action === 'permanent';
+    const confirmed = await kcuiConfirm(
+      permanent ? 'Enable permanent email deletion?' : 'Enable moving original emails to Trash?',
+      'Deleting conversations in KoreChat will ' + (permanent
+        ? 'permanently delete the original inbound emails from this mailbox. This cannot be undone.'
+        : 'move the original inbound emails to Trash in this mailbox. Your provider may empty Trash automatically.'),
+      { confirmLabel: permanent ? 'Enable permanent deletion' : 'Enable move to Trash' }
+    );
+    if (confirmed && policy.value === action && policy.form.reportValidity()) policy.form.submit();
+  });
+</script>
+{% endif %}
 {% endblock %}

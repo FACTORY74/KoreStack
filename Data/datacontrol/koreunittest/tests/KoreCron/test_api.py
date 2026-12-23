@@ -72,6 +72,27 @@ class KoreCronApiTests(unittest.TestCase):
             conflict = self.client.post(f"/api/triggers/{trigger_id}/run")
         self.assertEqual(conflict.status_code, 409)
 
+    def test_manual_start_updates_last_run_without_moving_schedule(self) -> None:
+        trigger = self.client.post("/api/triggers", json={
+            "name": "Run Me", "schedule": "30", "target": "unit_test",
+        }).json()
+        key = trigger["id"]
+        cron._write(cron.STATE_FILE, {key: "2025-01-01T08:30:00"})
+        with patch.object(cron.threading, "Thread") as worker:
+            self.assertTrue(cron.run_trigger(key)["queued"])
+            worker.return_value.start.assert_called_once()
+        running = self.client.get("/api/triggers").json()["triggers"][0]
+        self.assertEqual(running["last_run"], running["run_status"]["started_at"])
+        self.assertEqual(running["next_fire"], "2025-01-01T09:00:00")
+
+        with patch.object(cron, "_fire", side_effect=RuntimeError("fixture failure")):
+            cron._run(trigger)
+        cron.RUN_STATUSES.clear()
+        restored = self.client.get("/api/triggers").json()["triggers"][0]
+        self.assertEqual(restored["last_run"], restored["last_outcome"]["attempted_at"])
+        self.assertFalse(restored["last_outcome"]["succeeded"])
+        self.assertEqual(restored["next_fire"], running["next_fire"])
+
     def test_delete_removes_trigger_schedule_state(self) -> None:
         created = self.client.post(
             "/api/triggers",

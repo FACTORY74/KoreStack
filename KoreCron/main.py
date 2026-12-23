@@ -260,6 +260,12 @@ def list_targets():
     }
 
 
+def _last_run(trigger_id: str, state: dict, history: dict) -> str | None:
+    outcome = (history.get(trigger_id) or [{}])[-1]
+    starts = (state.get(trigger_id), outcome.get("attempted_at"), RUN_STATUSES.get(trigger_id, {}).get("started_at"))
+    return max((stamp for stamp in starts if stamp), default=None)
+
+
 @app.get("/api/triggers")
 def list_triggers():
     state   = _read(STATE_FILE, {})
@@ -270,7 +276,7 @@ def list_triggers():
         **item,
         "schedule_text": _schedule_text(item.get("schedule", {})),
         "target_text":   f"Network: {titles.get(item.get('network_id'), item.get('network_id'))}" if item.get("target") == "network" else TARGET_LABELS.get(item.get("target"), item.get("target")),
-        "last_run":      state.get(item["id"]),
+        "last_run":      _last_run(item["id"], state, history),
         "next_fire":     _next_fire(item, state.get(item["id"]), now) if item.get("enabled", True) else None,
         "last_outcome":  (history.get(item["id"]) or [None])[-1],
         "run_status":    dict(RUN_STATUSES.get(item["id"], {"status": "idle"})),

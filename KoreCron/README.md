@@ -15,7 +15,7 @@ KoreCron is the scheduler of the suite. It sends prompts to KoreAgent at schedul
 | Definition store | `cronprompts.json` in `<dataroot>/datacontrol/korecron` |
 | Scheduler | Computes next run times, persists `scheduler_state.json`, and appends `scheduler_run_history.json` |
 | Dispatcher | Resolves service URLs from the suite config and makes the HTTP calls |
-| Timeline | Next and past runs for the UI |
+| Timeline | Last run shows the latest manual or scheduled start, including failed attempts. Manual runs do not change the next scheduled run. |
 
 ## API
 

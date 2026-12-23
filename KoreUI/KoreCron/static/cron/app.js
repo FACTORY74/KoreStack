@@ -89,7 +89,8 @@ async function refresh() {
     triggers = (await api('/api/triggers')).triggers.sort((a, b) => (a.next_fire || '9999').localeCompare(b.next_fire || '9999') || a.name.localeCompare(b.name));
     if (selectedId && selectedId !== 'new' && !selected()) selectedId = null;
     renderList();
-    if (!dirty) { if (selectedId && selectedId !== 'new') renderInfo(); else if (!selectedId) fillForm(); }
+    if (selectedId && selectedId !== 'new') renderInfo();
+    else if (!selectedId && !dirty) fillForm();
   } catch (error) { status(error.message, 'warning'); }
 }
 

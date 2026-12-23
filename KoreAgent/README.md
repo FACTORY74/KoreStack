@@ -10,6 +10,55 @@ New tasks start useful work immediately. Automatic mode can select a batch; dire
 
 The local worker submits one due step when the shared queue is idle. Each worker turn receives a short brief, recent operation evidence, relevant Working Data names and the last result rather than the full conversation. A routine response can be `{"status":"continue","completed":"Saved the draft","next":"Check citations"}`. Blocked responses ask a specific question. Completion requires evidence, no unfinished work and a separate no-tools review using the configured model. The reviewer is not a second independent model.
 
+### Long-running workspace
+
+Choose **Long-running workspace** in [Persistent tasks](http://127.0.0.1:29601/tasks). Try **Plan a long investigation** for an example that uses only the brief. Optionally supply a datauser-relative file or folder. Workspace mode needs KoreLLM. It runs separately from the interactive Agent queue and has no general-purpose tools, web access or external delivery. Use the regular modes for tasks that need those capabilities.
+
+The controller snapshots UTF-8 input files up to 128 MiB in total. Folder scans include TXT, Markdown, JSON, JSONL, CSV and HTML. Top-level JSON arrays and JSONL provide individual records. Other text is divided into 4,800-character passages, so CSV rows and HTML elements can cross boundaries. Keep generated outputs outside the source folder.
+
+- The model selects exact passages. The controller verifies them against source text and grows short batches from one to four after successful calls. Missing or incorrect passages go back individually.
+- Groups of up to four results feed into successive comparisons. The model can propose two to four smaller questions per assignment, up to four levels and 100 additional questions per run. It can request an exact phrase search across the local collection for up to two more source records. Each result records the inputs and versions used.
+- An oversized intermediate answer is saved as a draft. For a top-level problem the next call requests a structured plan of smaller questions. Child assignments and joins condense their draft instead of automatically growing the tree. Resume an older task blocked on the 1,600-character limit to apply this recovery path.
+- The final edition is a concise document of up to 6,000 characters, with a separate JSON index of accepted work. A fresh call to the same model checks the draft and can reopen an input. These checks do not guarantee factual accuracy. Workspace writes only inside `datauser/PersistentTasks/<task ID>/run-<number>/`, regardless of filenames in the brief.
+- Set the cycle allowance for the collection. A conservative starting estimate for straightforward inputs is one call per passage, about one comparison per three passages and extra calls for review, retries and new questions. The default is 500 calls. Workspace creation allows up to 100,000 cycles and 100 million tokens. Limits are checked between calls. Partial indexes are saved every 250 cycles when processing intermediate work and on a budget stop or blocker.
+- Use the workspace filter to inspect results, dependencies or blocked items. Pause before reopening a branch or checking for source changes. Changed records invalidate their dependants. Added or removed records require a new run. Resume to continue. New instructions guide subsequent work. Reopen earlier results explicitly if the new instruction changes their validity.
+
+SQLite holds the original input, drafts, results and staged model responses. A restart revalidates a staged answer without another call. A call interrupted before its response was recorded may have to run again. Keep the task database private. Deleting a task removes its workspace records and leaves its files in place.
+
+### Structured workspace investigations
+
+Under **Long-running workspace → Reasoning**, choose **Design an experiment** for a proposed test or **Investigate evidence** for an assessment of available records. Automatic applies these strategies to investigation and experiment briefs with a Markdown-compatible output. **Standard workspace** retains the original execution path. Existing saved runs keep their graph. Starting a new run rebuilds it from the saved brief.
+
+The controller saves the intent and acceptance criteria before the first inference. It preserves explicitly listed topics in requests like “Consider retrieval, grouping, selection and reporting separately”. Otherwise the planner proposes two to six topics. Each branch gets the common subject, its own topic and its immediate inputs. Cross-topic comparison happens after individual reviews.
+
+| Work item | Stored result |
+| --- | --- |
+| Hypothesis | One proposed explanation and the assumption it depends on |
+| Outcome check | A hypothetical input and output that test whether the explanation causes the requested effect, its opposite or an unrelated change |
+| Evidence request | Records needed to distinguish the explanation and search terms |
+| Local retrieval | Up to three matching passages, with record IDs, versions and offsets |
+| Assessment | Exact quoted passage and a separate interpretation, or an explicit unknown |
+| Test design | Procedure, control, measurement, prediction and an observation that would refute it |
+| Challenge | A scoped review that can return a deficient step for repair |
+| Final comparison | Ordered tests, rationale and a review against the original checks |
+
+Attach local data when the question concerns an existing implementation. With no inputs, the controller records missing evidence without an inference call. A saved network attachment supplies its run summary only. Retrieval never follows arbitrary paths or links. A verified quote establishes what the source says. The model still has to judge relevance and accuracy.
+
+The controller renders the reviewed sections into a Markdown document. The 6,000-character limit for a standard workspace draft does not apply to the assembled investigation. Each section is reviewed with its procedure and evidence. The final reviewer receives a compact summary, the comparison and the original checks. A failed check can reopen a single step and its dependants. Unrelated sections keep their versions. Each reviewer has two automatic revisions per topic before intervention. The results index includes the fixed checks and structured records.
+
+The workspace shows reviewed sections, source-backed assessments, unknowns and corrections. Rates use all reported tokens for the run. A resolved review counts a distinct reviewer that requested revision and subsequently accepted a result. These are process measurements, not independent evidence of quality.
+
+#### Comparing orchestration and model size
+
+Use a JSON file containing `objective`, `criteria` and optionally `source_path` relative to datauser. The paired benchmark takes one input snapshot and uses separate output directories and databases. It submits real, opportunistic calls to the current KoreLLM model. The default allowance per strategy is 60 calls, 50,000 tokens and 30 minutes elapsed, including deferrals. Use a new output directory each time.
+
+```powershell
+.\.venv\Scripts\python.exe KoreAgent/benchmark_workspace.py brief.json run-small --strategy proposal
+.\.venv\Scripts\python.exe KoreAgent/benchmark_workspace.py brief.json run-large --strategy proposal --reverse
+```
+
+For the second pair use a different configured model. The benchmark never switches the suite model itself. Compare the saved conditions and source hashes before scoring the anonymised editions against the same held-out criteria. Check unsupported claims, whether tests distinguish alternative causes, coverage, time and total tokens. A single pair measures variation between strategies on one model. Estimating a model-size effect requires both models and repeated trials.
+
 ### Checkpoints and recovery
 
 KoreAgent stores task state, events, tool intents, results and Working Data snapshots in `datacontrol/koreagent/persistent_tasks.sqlite3`. Confirmed file writes are checked against the actual bytes. A malformed worker summary does not erase those writes. The inspector shows recorded operations and can preview verified UTF-8 text files up to 1 MiB as plain text. Delete removes task records, not generated files.

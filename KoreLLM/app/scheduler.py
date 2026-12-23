@@ -36,8 +36,34 @@ class Scheduler:
         self.managing = False
         self.waiting = {}
         self.active = {}
+        self.last_demand = 0.0
+        self.background = set()
+        self.forecast = {}
+
+    async def sample_capacity(self):
+        while True:
+            model = self.saved.chat_model
+            demand = bool(self.waiting or self.active.keys() - self.background)
+            try:
+                sample = await asyncio.to_thread(self.history.sample, time.time(), model, demand,
+                                                 self.paused or self.managing, bool(self.background))
+                self.forecast = dict(sample, model=model)
+            except Exception:
+                logging.exception("KoreLLM capacity measurement failed")
+            await asyncio.sleep(15)
 
     def submit(self, request, on_token=None):
+        # Admission and dispatch run on the same event loop without an intervening await.
+        # A deferred job must never enter the ageing queue or consume a call ID.
+        if request.get("opportunistic"):
+            forecast = self.forecast
+            busy_period = (forecast.get("observations", 0) >= 3
+                           and forecast.get("model") == self.saved.chat_model
+                           and forecast["bucket"] == int(time.time() // 900) * 900
+                           and forecast["demand_fraction"] >= 0.5)
+            if (self.paused or self.managing or self.waiting or self.active
+                    or time.monotonic() - self.last_demand < (90 if busy_period else 15)):
+                raise Rejected(429, "No spare inference capacity. Retry later.")
         if len(self.waiting) >= 128:
             raise Rejected(429, "Inference queue full.")
         model = self.saved.decision_model if request["kind"] == "decision" else self.saved.chat_model
@@ -81,6 +107,8 @@ class Scheduler:
                 ticket.request["model"] = self.settings.chat_model
                 self.history.retarget(ticket.key, ticket.request, self.settings.model_dump())
             self.history.update(ticket.key, "running")
+            if ticket.request.get("opportunistic"):
+                self.background.add(ticket.key)
             self.active[ticket.key] = asyncio.create_task(self._run(ticket))
 
     async def _run(self, ticket):
@@ -98,6 +126,9 @@ class Scheduler:
             await asyncio.to_thread(self.history.update, ticket.key, "completed", result, trace)
             ticket.future.set_result(result)
         finally:
+            self.background.discard(ticket.key)
+            if not ticket.request.get("opportunistic"):
+                self.last_demand = time.monotonic()
             del self.active[ticket.key]
             self.dispatch()
 

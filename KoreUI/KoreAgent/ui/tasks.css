@@ -54,6 +54,10 @@ hr { margin: 24px 0; }
 #preview { margin-top: 14px; }
 #workspace pre { max-height: 48vh; padding: 12px; border: 1px solid var(--border); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #activity, #list { max-height: 70vh; overflow: auto; }
+#work-items { max-height: 42vh; overflow: auto; overflow-wrap: anywhere; }
+#work-filter .kcui-input { width: auto; min-width: 0; }
+#work-query { flex: 1; }
+#work-board { margin: 20px 0; }
 progress { width: 100%; accent-color: #40be97; }
 @media (max-width: 780px) {
     .columns { grid-template-columns: minmax(0,1fr); }

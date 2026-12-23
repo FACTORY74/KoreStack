@@ -401,7 +401,7 @@ function renderOutcome(task) {
     for (const id of ["source-editor", "editor"]) {
         editorLink(byId(id), window.__koreSuiteUrls?.koreagentnetwork, networkId);
     }
-    byId("proposal").hidden = task.status !== "completed" || task.kind !== "agent";
+    byId("proposal").hidden = task.status !== "completed" || task.kind !== "agent" || Boolean(task.workspace);
     if (!byId("proposal").hidden && byId("procedure").dataset.run !== String(task.run_number)) {
         byId("procedure").dataset.run = String(task.run_number);
         byId("procedure").value = proposal(task);
@@ -411,8 +411,89 @@ function renderOutcome(task) {
     renderBudget();
 }
 
+let workCursor = 0;
+let workFilter = "";
+let workVersion = 0;
+
+function renderWork(page) {
+    const list = byId("work-items");
+    const open = new Set([...list.querySelectorAll("details[open]")].map(el => el.dataset.id));
+    list.replaceChildren();
+    byId("work-counts").textContent = Object.entries(page.counts).map(([state, n]) => n + " " + state).join(" · ");
+    const quality = byId("work-quality");
+    quality.hidden = !page.metrics;
+    if (page.metrics) {
+        const m = page.metrics;
+        quality.textContent = [m.reviewed + " reviewed", m.grounded + " with source quotes",
+            m.unknown + " unresolved", m.revisions + " targeted revisions",
+            (m.reviewed_per_1000 ?? "–") + " reviews per 1,000 tokens",
+            (m.grounded_per_1000 ?? "–") + " cited findings per 1,000 tokens",
+            (m.resolved_per_1000 ?? "–") + " corrected reviews per 1,000 tokens"].join(" · ");
+    }
+    if (!page.items.length) add(list, "p", "No matching items.");
+    for (const item of page.items) {
+        const row = add(list, "details", "");
+        row.dataset.id = String(item.id);
+        row.open = open.has(row.dataset.id);
+        add(row, "summary", "#" + item.id + " · " + item.state + " · " + (item.source || item.purpose));
+        if (item.dependencies) add(row, "small", "Uses items " + item.dependencies);
+        if (item.problem) add(row, "p", item.problem, "blocked");
+        if (item.draft) add(row, "pre", (item.kind === "final" ? "Pending review\n" : "Saved draft\n") + item.draft);
+        if (item.content) {
+            let content = item.content;
+            if (page.metrics && !["source", "final"].includes(item.kind)) {
+                content = JSON.stringify(JSON.parse(content), null, 2);
+            }
+            add(row, "pre", "Version " + item.version + "\n" + content);
+        }
+        if (item.evidence) add(row, "blockquote", item.evidence);
+        if (["paused", "blocked", "completed"].includes(current.task.status)
+                && !(item.state === "accepted" && ["outline", "source"].includes(item.kind))) {
+            const button = add(row, "button", "Reopen this branch", "kcui-btn kcui-btn-sm");
+            button.onclick = () => submit(api + "/workspace/" + item.id + "/retry", {});
+        }
+    }
+    byId("work-next").hidden = !page.more;
+    byId("work-next").onclick = () => { workCursor = page.items.at(-1).id; loadWork(); };
+}
+
+async function loadWork() {
+    const version = ++workVersion;
+    try {
+        const data = await request(api + "/workspace?after=" + workCursor + "&" + workFilter);
+        if (version === workVersion) renderWork(data);
+    } catch (error) {
+        byId("error").textContent = error.message;
+    }
+}
+
 function detail(task) {
     renderOutcome(task);
+    byId("work-board").hidden = !task.workspace;
+    if (task.workspace) {
+        byId("work-kind").hidden = !task.contract;
+        const checks = byId("work-checks");
+        checks.replaceChildren();
+        checks.hidden = !task.contract;
+        if (task.contract) {
+            add(checks, "strong", "Acceptance checks");
+            add(checks, "p", task.contract.rule);
+            const list = add(checks, "ol", "");
+            for (const check of task.contract.checks) add(list, "li", check);
+        }
+        byId("work-filter").onsubmit = event => {
+            event.preventDefault();
+            workCursor = 0;
+            workFilter = new URLSearchParams({
+                query: byId("work-query").value,
+                state: byId("work-state").value,
+                kind: task.contract ? byId("work-kind").value : "",
+            }).toString();
+            loadWork();
+        };
+        if (workCursor || workFilter) loadWork();
+        else renderWork(task.workspace);
+    }
     const panel   = byId("metadata");
     const actions = byId("controls");
     const history = byId("history");
@@ -479,7 +560,10 @@ function detail(task) {
     );
     if (!["completed", "cancelled", "failed"].includes(task.status)) field("Next action", task.next_action);
     if (task.status === "sleeping") field("Next wake-up", stamp(task.due));
-    if (task.kind === "agent") {
+    if (task.workspace) {
+        field("Snapshot source", task.source_path || "Task brief only");
+        field("Current item", task.current_item);
+    } else if (task.kind === "agent") {
         const link = add(byId("inspection"), "a", "Open task conversation ↗");
         link.href  = "/?session_id=" + encodeURIComponent(taskConversationSession(task));
         renderOrganization(task);
@@ -516,6 +600,9 @@ function detail(task) {
     }
     if (["running", "pausing"].includes(task.status)) add(byId("inspection"), "p", "Pause and cancel take effect between steps.");
     if (resume && !expiredLegacyRun(task)) button("Resume", "resume");
+    if (task.source_path && (resume || task.status === "completed")) {
+        button("Check for source changes", "refresh-sources");
+    }
     if (task.kind === "agent" && !resume && !terminalStates.includes(task.status)) {
         button(task.status === "sleeping" ? "Add instructions and wake" : "Add instructions", "steer");
     }
@@ -562,6 +649,7 @@ async function refresh() {
         if (generation !== revision || busy) return;
         if (key && result) {
             events = result.events.concat(events);
+            if (result.workspace) events = events.slice(0, 200);
             terminal = ["completed", "failed", "cancelled", "paused", "blocked"].includes(result.status);
             detail({...result, events});
             trackStatus(result);
@@ -634,7 +722,15 @@ function setupCreate() {
     };
     fields.deliverable.onchange();
     fields.notify.onchange = () => { byId("notify-hint").hidden = fields.notify.value !== "on"; };
-    fields.mode.onchange = () => { byId("monitor").hidden = fields.mode.value !== "monitor"; };
+    fields.mode.onchange = () => {
+        const workspace = fields.mode.value === "workspace";
+        byId("monitor").hidden = fields.mode.value !== "monitor";
+        byId("work-input").hidden = !workspace;
+        fields.source_path.disabled = !workspace;
+        fields.reasoning.disabled = !workspace;
+        fields.max_cycles.max = workspace ? 100000 : 500;
+    };
+    fields.mode.onchange();
     fields.watch_feed.onchange = () => { fields.watch_path.disabled = fields.watch_feed.checked; };
     byId("load-networks").onclick = async event => {
         const button = event.currentTarget;
@@ -664,12 +760,13 @@ function setupCreate() {
         }
     };
     function fill(brief) {
-        for (const name of ["objective", "criteria", "constraints", "deliverable", "watch_path"]) {
+        for (const name of ["objective", "criteria", "constraints", "deliverable", "watch_path", "source_path"]) {
             fields[name].value = brief[name] || "";
         }
         customDeliverable.value = "";
         fields.deliverable.onchange();
         fields.mode.value = brief.mode || "auto";
+        fields.reasoning.value = brief.reasoning || "auto";
         fields.watch_feed.checked = Boolean(brief.watch_feed);
         fields.watch_feed.onchange();
         fields.mode.onchange();

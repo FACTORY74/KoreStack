@@ -1,5 +1,10 @@
 export const examples = [
     {
+        title: "Plan a long investigation", mode: "workspace", reasoning: "proposal", deliverable: "Markdown report",
+        objective: "Design a local experiment to find out why a daily news digest sometimes repeats stories. Consider retrieval, grouping, selection and reporting separately, then compare the explanations.",
+        criteria: "Give a testable prediction for each explanation, describe the evidence needed and recommend an order for the tests. Clearly distinguish proposed tests from observed results.",
+    },
+    {
         title: "Compare launch providers", mode: "research", deliverable: "HTML report",
         objective: "Compare current European launch providers, launch costs and upcoming missions.",
         criteria: "Save a readable HTML report. Link to primary sources for each provider, date the estimates and mark unavailable prices explicitly.",
@@ -52,6 +57,10 @@ export function taskRequest(fields, constraints, now = Date.now()) {
     data.notify = fields.notify === "on";
     data.watch_feed = fields.mode === "monitor" && fields.watch_feed === "on";
     data.watch_path = fields.mode === "monitor" && !data.watch_feed ? fields.watch_path.trim() : "";
+    if (fields.mode !== "workspace") {
+        delete data.source_path;
+        delete data.reasoning;
+    }
     for (const name of ["interval", "minutes", "max_cycles", "max_total_tokens"]) data[name] = Number(fields[name]);
     return data;
 }

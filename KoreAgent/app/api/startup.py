@@ -189,6 +189,13 @@ def run_api_mode(
     )
 
     persistent_tasks.start()
+    import workspace_worker
+    threading.Thread(
+        target = workspace_worker.monitor,
+        args   = (persistent_tasks, shutdown),
+        daemon = True,
+        name   = "persistent-workspaces",
+    ).start()
     threading.Thread(
         target = persistent_tasks.monitor,
         args   = (task_queue, run_task_step, shutdown),

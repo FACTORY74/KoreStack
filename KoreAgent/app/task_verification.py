@@ -220,7 +220,7 @@ def _verify(documents, checks):
             item["checks"].append({**vars(check), "observed": observed})
 
 
-def inspect_files(task, step):
+def inspect_files(task, step, *, root=None):
     """Return bounded reviewer measurements or raise ValueError with the failed scope."""
     refs = [ref.reference for ref in getattr(getattr(step, "attempt", None), "evidence_refs", []) if ref.kind == "file"]
     if getattr(step, "output", ""):
@@ -237,7 +237,7 @@ def inspect_files(task, step):
     evidence, documents = [], []
     for ref in refs:
         try:
-            path = resolve_datauser_path(ref)
+            path = resolve_datauser_path(ref, root_dir=root)
             if not path.is_file() or not (size := path.stat().st_size):
                 raise ValueError("Missing or empty file")
             item = {"path": ref, "bytes": size}

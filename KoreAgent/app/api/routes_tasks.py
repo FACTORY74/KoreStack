@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from persistent_tasks import TaskRequest
 from task_execution import agent_step as agent_step
 from task_sources import network_choices
+import task_workspace
 
 
 class Control(BaseModel):
@@ -43,6 +44,26 @@ def register_task_routes(app, store, web_dir, queue=None):
         except (OSError, ValueError, KeyError) as exc:
             raise HTTPException(503, f"Cannot load KoreAgentNetwork: {exc}") from exc
 
+    @app.get("/api/tasks/{key}/workspace")
+    def workspace(key: str, after: int = 0, query: str = "", state: str = "", kind: str = ""):
+        try:
+            with store.connect() as db:
+                task = store.load(db, key)
+                if task.get("mode") != "workspace":
+                    raise KeyError(key)
+                return task_workspace.inspect(db, task, after, query[:200], state, kind=kind)
+        except KeyError as exc:
+            raise HTTPException(404, "Workspace not found") from exc
+
+    @app.post("/api/tasks/{key}/workspace/{item}/retry")
+    def retry(key: str, item: int):
+        try:
+            return store.retry_item(key, item)
+        except KeyError as exc:
+            raise HTTPException(404, "Workspace not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @app.get("/api/tasks/{key}/output")
     def task_output(key: str, path: str):
         try:
@@ -77,6 +98,8 @@ def register_task_routes(app, store, web_dir, queue=None):
     @app.post("/api/tasks/{key}/{action}")
     def command(key: str, action: str, control: Control):
         try:
+            if action == "refresh-sources":
+                return store.refresh_sources(key)
             return store.control(
                 key,
                 action,
@@ -87,6 +110,6 @@ def register_task_routes(app, store, web_dir, queue=None):
             )
         except KeyError:
             raise HTTPException(404, "Task not found")
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc))
 

@@ -23,6 +23,9 @@ class Activity:
                 status TEXT, input_tokens INTEGER, output_tokens INTEGER
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS calls_end ON calls(ended)")
+            db.execute("""CREATE TABLE IF NOT EXISTS capacity (
+                bucket INTEGER, model TEXT, samples INTEGER, demand INTEGER,
+                paused INTEGER, background INTEGER, PRIMARY KEY(bucket,model))""")
             db.execute("""CREATE TABLE IF NOT EXISTS call_logs (
                 call_id INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
                 inputs BLOB NOT NULL, outputs BLOB
@@ -31,6 +34,25 @@ class Activity:
             # There is no reliable finish time for an interrupted request.
             db.execute("UPDATE calls SET status='interrupted', ended=COALESCE(started,queued) WHERE ended IS NULL")
             db.execute("DELETE FROM calls WHERE ended < ?", (time.time() - max(WINDOWS),))
+
+    def sample(self, now, model, demand, paused, background):
+        """Record a point observation, never fill in missing intervals after a restart."""
+        bucket = int(now // 900) * 900
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute("""INSERT INTO capacity VALUES(?,?,1,?,?,?)
+                       ON CONFLICT(bucket,model) DO UPDATE SET samples=samples+1,
+                       demand=demand+excluded.demand,paused=paused+excluded.paused,
+                       background=background+excluded.background""",
+                       (bucket, model, int(demand), int(paused), int(background)))
+            db.execute("DELETE FROM capacity WHERE bucket<?", (bucket - 56 * 86400,))
+            # Compare actual local weekday and quarter-hour, including DST changes.
+            rows = db.execute("""SELECT bucket,samples,demand FROM capacity
+                                 WHERE model=? AND bucket<? AND samples-paused>=40
+                                 AND strftime('%w %H:%M',bucket,'unixepoch','localtime') =
+                                     strftime('%w %H:%M',?,'unixepoch','localtime')""", (model, bucket, bucket))
+            history = [busy / samples for _, samples, busy in rows]
+        return dict(bucket=bucket, observations=len(history),
+                    demand_fraction=sum(history) / len(history) if history else None)
 
     def enqueue(self, request, settings):
         inputs = call_log.inputs(request, settings)

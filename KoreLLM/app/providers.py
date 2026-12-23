@@ -31,6 +31,7 @@ def _connect(config, path, payload, timeout):
     transport = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
     connection = transport(target.hostname, target.port, timeout=timeout)
     deadline = time.monotonic() + timeout
+    interrupted = threading.Event()
     timer = None
     try:
         connection.connect()
@@ -41,6 +42,9 @@ def _connect(config, path, payload, timeout):
         # A socket timeout alone resets on every read. Interrupt even a busy
         # stream at its absolute deadline, without releasing the slot early.
         def interrupt():
+            # Windows can report our shutdown as an aborted connection before
+            # the monotonic clock comparison observes the timer deadline.
+            interrupted.set()
             with suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
 
@@ -56,10 +60,10 @@ def _connect(config, path, payload, timeout):
                 call_log.record(provider_response={"http_status": response.status, "body": detail})
                 raise RuntimeError(f"Provider HTTP {response.status}: {detail[:1024]}")
             yield response
-            if time.monotonic() >= deadline:
+            if interrupted.is_set() or time.monotonic() >= deadline:
                 raise TimeoutError("Provider deadline exceeded")
     except (OSError, http.client.HTTPException, RuntimeError) as exc:
-        if time.monotonic() >= deadline:
+        if interrupted.is_set() or time.monotonic() >= deadline:
             raise TimeoutError(f"Provider reached the {timeout:g}s time limit") from exc
         if isinstance(exc, TimeoutError):
             raise TimeoutError("Provider stopped sending data") from exc

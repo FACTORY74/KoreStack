@@ -19,6 +19,12 @@ check(request.watch_feed && !request.watch_path && request.notify === false && r
     "Selecting a feed must not submit an old file path, opt into notifications or lose network evidence.");
 check(request.deadline === new Date(2030, 0, 2, 12).getTime() / 1000, "Deadline must be local time converted to Unix seconds.");
 const changed = taskRequest({...fields, mode: "direct", deadline: ""}, "");
+const workspace = taskRequest({...fields, mode: "workspace", source_path: "inputs", max_cycles: "20000"}, "", 0);
+check(workspace.source_path === "inputs" && workspace.max_cycles === 20000 && !workspace.watch_feed, "Use workspace limits and source.");
+check(!("source_path" in taskRequest({...fields, source_path: "hidden"}, "", 0)), "Only workspaces submit source files.");
+check(!("reasoning" in taskRequest({...fields, reasoning: "proposal"}, "", 0)), "Hidden strategies must not leak.");
+check(taskRequest({...fields, mode: "workspace", reasoning: "proposal"}, "", 0).reasoning === "proposal",
+    "Preserve an explicit experiment design.");
 check(!changed.watch_path && !changed.watch_feed && !("deadline" in changed), "Hidden monitor and unset deadline must not leak.");
 
 const text = proposal({

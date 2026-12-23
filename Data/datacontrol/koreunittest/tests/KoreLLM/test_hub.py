@@ -3,6 +3,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -42,6 +43,44 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     def submit(self, name, priority, timeout=900):
         return self.scheduler.submit(dict(job=name, priority=priority, kind="chat", source="test",
                                           messages=[{"content": "private-input"}], queue_timeout=timeout))
+
+    async def test_spare_capacity_never_queues_or_ages(self):
+        scheduler = self.scheduler
+        def spare():
+            return scheduler.submit(dict(job="spare", priority=4, kind="chat", source="test",
+                                         opportunistic=True, messages=[], queue_timeout=1))
+        scheduler.paused = True
+        with self.assertRaises(Rejected):
+            spare()
+        scheduler.paused = False
+        active = spare()
+        urgent = self.submit("foreground", 1)
+        with self.assertRaises(Rejected):
+            spare()
+        self.assertEqual(list(scheduler.waiting), [urgent.key])
+        self.release.set()
+        await asyncio.gather(active.future, urgent.future)
+        self.assertEqual(self.calls, ["spare", "foreground"])
+        with self.assertRaises(Rejected):
+            spare()
+        scheduler.last_demand = time.monotonic() - 30
+        scheduler.forecast = dict(observations=3, demand_fraction=0.6, model="local",
+                                  bucket=int(time.time() // 900) * 900)
+        with self.assertRaises(Rejected):
+            spare()
+        scheduler.last_demand -= 100
+        await spare().future
+
+    async def test_capacity_ignores_missing_and_background_samples(self):
+        sample = self.scheduler.history.sample
+        now = 1782691200
+        for week in (3, 2, 1):
+            for _ in range(40):
+                sample(now - week * 604800, "local", week == 1, False, week == 2)
+        current = sample(now, "local", False, False, False)
+        self.assertEqual(current["observations"], 3)
+        self.assertAlmostEqual(current["demand_fraction"], 1 / 3)
+        self.assertEqual(sample(now, "other", True, False, False)["observations"], 0)
 
     async def test_switch_waits_for_all_slots_even_after_failure(self):
         scheduler = self.scheduler

@@ -6,7 +6,7 @@
     <title>Persistent tasks | KoreAgent</title>
     <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
     <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
-    <link rel="stylesheet" href="/static/tasks.css?v=2">
+    <link rel="stylesheet" href="/static/tasks.css?v=3">
     <script src="/suite-config.js"></script>
 </head>
 <body class="kcui-shell-bg">
@@ -32,6 +32,7 @@
                             <option value="batch">Process</option><option value="research">Research</option>
                             <option value="investigate">Investigate</option><option value="monitor">Monitor</option>
                             <option value="optimise">Optimise</option>
+                            <option value="workspace">Long-running workspace</option>
                         </select></label>
                         <label>Effort<select id="effort" class="kcui-input">
                             <option value="quick">Quick</option><option value="standard" selected>Standard</option>
@@ -50,6 +51,21 @@
                     </div>
                     <label id="custom-format" hidden>Custom deliverable<input id="custom-deliverable" class="kcui-input" maxlength="1000" required disabled></label>
                     <p id="notify-hint" hidden>Allow browser notifications and keep the task page open. Failures also trigger alerts.</p>
+                    <div id="work-input" hidden>
+                        <label>Reasoning
+                            <select class="kcui-input" name="reasoning" disabled>
+                                <option value="auto">Automatic</option>
+                                <option value="proposal">Design an experiment</option>
+                                <option value="investigation">Investigate evidence</option>
+                                <option value="standard">Standard workspace</option>
+                            </select>
+                        </label>
+                        <p>Structured investigations save a Markdown report. Experiment designs require predictions and tests. Evidence investigations check local records and mark gaps as unknown.</p>
+                        <label>Local source file or folder (optional)
+                            <input class="kcui-input" name="source_path" maxlength="1000" disabled placeholder="reports/input.json">
+                        </label>
+                        <p>Use a datauser path to snapshot UTF-8 files. JSON arrays and JSONL are divided by record. Leave blank to work from the brief alone. The model works during spare capacity, saves a local report and a results index, and has no external tools.</p>
+                    </div>
                     <div id="monitor" hidden>
                         <label><input type="checkbox" name="watch_feed"> Watch incoming KoreFeed entries</label>
                         <label>Or watch a datauser file<input class="kcui-input" name="watch_path" maxlength="1000" placeholder="reports/status.json"></label>
@@ -91,6 +107,29 @@
         <div id="detail" class="columns" hidden>
             <section class="kcui-panel">
                 <div id="inspection"></div>
+                <div id="work-board" hidden>
+                    <h2>Workspace</h2>
+                    <p id="work-counts"></p>
+                    <p id="work-quality" hidden></p>
+                    <div id="work-checks" hidden></div>
+                    <form class="actions" id="work-filter">
+                        <input class="kcui-input" id="work-query" placeholder="Search source and result text" aria-label="Search workspace">
+                        <select class="kcui-input" id="work-kind" aria-label="Reasoning step" hidden>
+                            <option value="">All steps</option><option value="source">Source snapshots</option>
+                            <option value="hypothesis">Hypotheses</option><option value="alignment">Outcome checks</option>
+                            <option value="requirement">Evidence requests</option><option value="retrieve">Retrieved passages</option>
+                            <option value="evaluate">Assessments</option><option value="test">Proposed tests</option>
+                            <option value="challenge">Reviewed findings</option><option value="final">Comparison</option>
+                        </select>
+                        <select class="kcui-input" id="work-state" aria-label="Item state">
+                            <option value="">All items</option><option>ready</option><option>waiting</option>
+                            <option>running</option><option>blocked</option><option>accepted</option>
+                        </select>
+                        <button class="kcui-btn kcui-btn-sm">Filter</button>
+                    </form>
+                    <div id="work-items"></div>
+                    <button class="kcui-btn kcui-btn-sm" id="work-next" hidden>Next items</button>
+                </div>
                 <div id="outputs"></div>
                 <div id="preview" hidden>
                     <div class="actions"><strong id="filename"></strong><button id="close-preview" class="kcui-btn kcui-btn-sm">Close preview</button></div>
@@ -150,6 +189,6 @@
         import { initTopbar } from "/ui-elements/assets/js/chrome.js";
         initTopbar({ currentService: "koreagent", urls: window.__koreSuiteUrls || {} });
     </script>
-    <script type="module" src="/static/tasks.js?v=3"></script>
+    <script type="module" src="/static/tasks.js?v=5"></script>
 </body>
 </html>

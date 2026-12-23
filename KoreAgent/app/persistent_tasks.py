@@ -15,6 +15,8 @@ from typing import Literal
 from KoreCommon.datauser_fs import resolve_datauser_path
 from task_operations import attach_operations, delete_operations, init_operations, operation_scope, read_operations
 from task_sources import network_summary, observe
+import task_workspace as workspace
+import workspace_worker
 
 MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 3
 MAX_EXPLORATION_BRANCHES = 3
@@ -26,7 +28,7 @@ INITIAL_STATE_FIELDS = (
     "max_cycles",
     "minutes",
     "max_total_tokens",
-    "mode", "deliverable", "notify", "deadline", "watch_path", "watch_feed", "network_id",
+    "mode", "deliverable", "notify", "deadline", "watch_path", "watch_feed", "network_id", "source_path", "reasoning",
 )
 
 
@@ -42,7 +44,9 @@ class TaskRequest(BaseModel):
     objective: str = Field(min_length=1, max_length=5000)
     criteria:  str = Field(min_length=1, max_length=2000)
     kind: Literal["agent", "demo"] = "agent"
-    mode: Literal["auto", "direct", "batch", "research", "investigate", "monitor", "optimise"] = "auto"
+    mode: Literal["auto", "direct", "batch", "research", "investigate", "monitor", "optimise", "workspace"] = "auto"
+    source_path: str = Field(default="", max_length=1000)
+    reasoning: Literal["auto", "standard", "proposal", "investigation"] = "auto"
     deliverable: str = Field(default="", max_length=1000)
     notify: bool = False
     deadline: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -50,12 +54,21 @@ class TaskRequest(BaseModel):
     watch_feed: bool = False
     network_id: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,128}$")
     interval:   int = Field(default=5, ge=1, le=86400)
-    max_cycles: int = Field(default=500, ge=1, le=500)
+    max_cycles: int = Field(default=500, ge=1, le=100_000)
     minutes:    int = Field(default=1440, ge=1, le=10080)
     max_total_tokens: int = Field(default=2_000_000, ge=10_000, le=100_000_000)
 
     @model_validator(mode="after")
     def check_monitor(self):
+        if self.reasoning != "auto" and self.mode != "workspace":
+            raise ValueError("Choose workspace mode to select a reasoning strategy.")
+        if self.reasoning in ("proposal", "investigation") and self.deliverable.lower() not in (
+                "", "markdown report", "comparison report"):
+            raise ValueError("Structured investigations produce Markdown. Choose Markdown report or Automatic.")
+        if self.mode == "workspace" and self.kind != "agent":
+            raise ValueError("Workspaces require an agent task.")
+        if self.mode != "workspace" and (self.source_path or self.max_cycles > 500):
+            raise ValueError("Source paths and more than 500 initial cycles require workspace mode.")
         if self.watch_path and self.watch_feed:
             raise ValueError("Choose either a file or KoreFeed to monitor.")
         if (self.watch_path or self.watch_feed) and (self.mode != "monitor" or self.kind != "agent"):
@@ -424,12 +437,16 @@ class TaskStore:
             db.execute("CREATE TABLE IF NOT EXISTS events(task TEXT, at REAL, event TEXT, message TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS history ON events(task)")
             init_operations(db)
+            workspace.init(db)
             for body, in db.execute("SELECT body FROM tasks WHERE status IN ('pending','sleeping','running','pausing')").fetchall():
                 task = json.loads(body)
                 task["recoveries"] += 1
                 reason = "Restored saved checkpoint"
                 if task["status"] in ("running", "pausing"):
-                    if task["kind"] == "demo":
+                    if task.get("mode") == "workspace":
+                        workspace_worker.recover(db, task)
+                        task["status"] = "paused" if task["status"] == "pausing" else "pending"
+                    elif task["kind"] == "demo":
                         task["status"] = "paused" if task["status"] == "pausing" else "pending"
                         task["cycles"] -= 1
                     elif task.get("mode") and not any(
@@ -451,7 +468,7 @@ class TaskStore:
                    (task["id"], task["status"], task["due"], json.dumps(task)))
         db.execute("INSERT INTO events VALUES(?,?,?,?)", (task["id"], now, event, message))
 
-    def create(self, request):
+    def create(self, request, *, snapshot=None):
         now  = self.clock()
         if request.deadline is not None and request.deadline <= now:
             raise ValueError("Choose a future deadline.")
@@ -473,8 +490,14 @@ class TaskStore:
                         interval=30, max_cycles=10, folder=str(self.output / key), next_action="Create 01.txt")
         if request.network_id:
             task["network_result"] = network_summary(request.network_id)
+        if request.mode != "workspace":
+            task.pop("source_path", None)
+            task.pop("reasoning", None)
         task["initial_state"] = task_initial_state(task)
+        records = list(workspace.sources(self.data_root, request.source_path)) if snapshot is None else snapshot
         with self.connect(True) as db:
+            if request.mode == "workspace":
+                workspace.seed(db, task, records)
             self.save(db, task, "Created", "Waiting for the execution queue")
         return task
 
@@ -511,17 +534,31 @@ class TaskStore:
             watching = task["status"] == "sleeping" and (task.get("watch_feed") or task.get("watch_path"))
             if after and not watching and not db.execute("SELECT 1 FROM events WHERE task=? AND rowid>?", (key, after)).fetchone():
                 return None
+            limit = 200 if task.get("mode") == "workspace" else -1
             task["events"] = [dict(r) for r in db.execute(
-                "SELECT rowid AS seq,at,event,message FROM events WHERE task=? AND rowid>? ORDER BY rowid DESC", (key, after))]
-            attach_operations(db, task)
+                "SELECT rowid AS seq,at,event,message FROM events WHERE task=? AND rowid>? ORDER BY rowid DESC LIMIT ?",
+                (key, after, limit))]
+            if task.get("mode") == "workspace":
+                task["workspace"] = workspace.inspect(db, task)
+                task["operations"] = []
+            else:
+                attach_operations(db, task)
             if task.get("active_since") is not None:
                 task["active_seconds"] += max(0, self.clock() - task["active_since"])
             return task
 
     def preview(self, key, path):
+        expected = None
         with self.connect() as db:
             task = self.load(db, key)
-            attach_operations(db, task)
+            if task.get("mode") == "workspace":
+                record = db.execute("SELECT digest FROM work_editions WHERE task=? AND run=? AND path=?",
+                                    (*workspace.scope(task), path)).fetchone()
+                if not record:
+                    raise KeyError(path)
+                expected = record[0]
+            else:
+                attach_operations(db, task)
         if path not in task["outputs"]:
             raise KeyError(path)
         file = resolve_datauser_path(path, root_dir=self.data_root)
@@ -531,7 +568,41 @@ class TaskStore:
             content = stream.read(1_048_577)
         if len(content) > 1_048_576 or b"\x00" in content:
             raise ValueError("Preview requires a text file no larger than 1 MiB.")
+        if expected and workspace.digest(content.decode("utf-8")) != expected:
+            raise ValueError("Edition changed outside the workspace.")
         return content.decode("utf-8-sig")
+
+    def retry_item(self, key, item):
+        with self.connect(True) as db:
+            task = self.load(db, key)
+            if task.get("mode") != "workspace" or task["status"] not in ("paused", "blocked", "completed"):
+                raise ValueError("Pause the workspace before retrying a branch.")
+            if task.get("contract") and db.execute(
+                    "SELECT 1 FROM work_items WHERE id=? AND state='accepted' AND kind IN ('outline','source')",
+                    (item,)).fetchone():
+                raise ValueError("Use source refresh for inputs or a new run for a different plan.")
+            workspace.invalidate(db, task, item)
+            if task.get("contract"):
+                task["revision_counts"] = {}
+            task.update(status="paused", completion_evidence="")
+            self.save(db, task, "Branch reopened", task["next_action"])
+            return task
+
+    def refresh_sources(self, key):
+        with self.connect() as db:
+            snapshot = self.load(db, key)
+        if not snapshot.get("source_path") or snapshot["status"] not in ("paused", "blocked", "completed"):
+            raise ValueError("Pause a workspace with local input before checking for changes.")
+        records = dict(workspace.sources(self.data_root, snapshot["source_path"]))
+        with self.connect(True) as db:
+            task = self.load(db, key)
+            if task != snapshot:
+                raise ValueError("Task changed during source scan. Try again.")
+            count = workspace.refresh(db, task, records)
+            if count:
+                task.update(status="paused", completion_evidence="", revision_counts={})
+            self.save(db, task, "Sources checked", f"{count} changed records")
+            return task
 
     def delete(self, key, queue=None):
         with self._execution_lock:
@@ -554,6 +625,7 @@ class TaskStore:
                     raise ValueError("Pause or stop this task before deleting it.")
                 db.execute("DELETE FROM events WHERE task=?", (key,))
                 delete_operations(db, key)
+                workspace.delete(db, key)
                 db.execute("DELETE FROM tasks WHERE id=?", (key,))
 
     def control(self, key, action, note="", objective=None, criteria=None, *, extension=None):
@@ -583,6 +655,8 @@ class TaskStore:
                     raise ValueError("Enter instructions to steer the task.")
                 task["note"] = note.strip()
                 task["steering_revision"] = task.get("steering_revision", 0) + 1
+                if task.get("mode") == "workspace":
+                    db.execute("UPDATE work_items SET draft='' WHERE id=?", (task["root_item"],))
                 task["stalls"] = 0
                 task["force_check"] = True
                 if status == "sleeping":
@@ -649,6 +723,9 @@ class TaskStore:
                 if task["kind"] == "demo":
                     task["folder"] = str(self.output / key / f"run-{run_number:02}")
                 event = "Re-tried from start"
+                if task["mode"] == "workspace":
+                    task.pop("current_item", None)
+                    workspace.seed(db, task, workspace.sources(self.data_root, task["source_path"]))
                 message = f"Started run {run_number} from the saved setup"
             elif status in ("completed", "cancelled", "failed"):
                 raise ValueError("This task has ended")
@@ -671,6 +748,10 @@ class TaskStore:
                     )
                 task.update(status="pending", due=self.clock(), retries=0, stalls=0,
                             monitor_retries=0, force_check=True)
+                if task.get("mode") == "workspace" and status == "blocked":
+                    task["revision_counts"] = {}
+                    db.execute("""UPDATE work_items SET state='ready',failures=0
+                                  WHERE task=? AND run=? AND state='blocked'""", workspace.scope(task))
                 if note:
                     task["note"] = note
                 task["timeout_review_required"] = False
@@ -686,6 +767,7 @@ class TaskStore:
             return
         with self.connect() as db:
             row = db.execute("SELECT body FROM tasks WHERE status IN ('pending','sleeping') AND due<=? "
+                             "AND coalesce(json_extract(body,'$.mode'),'')!='workspace' "
                              "ORDER BY due,rowid LIMIT 1", (self.clock(),)).fetchone()
         if row:
             task = json.loads(row[0])
@@ -731,6 +813,13 @@ class TaskStore:
                 return
             self._executing.add(key)
         try:
+            with self.connect() as db:
+                try:
+                    task = self.load(db, key)
+                except KeyError:
+                    return
+            if task.get("mode") == "workspace":
+                return workspace_worker.execute(self, key, runner or workspace_worker.infer)
             return self._execute(key, runner)
         finally:
             with self._execution_lock:

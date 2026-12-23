@@ -43,6 +43,12 @@ Requests arriving during a model preload or unload wait for it to finish.
 There are at most 128 waiting calls. Configure 1–4 slots only after measuring
 the provider's real capacity. Two resident models do not imply two independent GPUs.
 
+### Spare capacity
+
+Priority 4 chat requests may opt in with `"opportunistic": true`. These requests receive HTTP 429 immediately if any call is waiting or running, background work is paused, model management is active or foreground work finished within the quiet period. They never join the ageing queue. Ordinary P4 requests retain their existing scheduling. Workspace calls are capped at 1,536 output tokens and request a timeout of at most 90 seconds. A running generation cannot be preempted. KoreAgent also checks the next scheduled KoreCron network when the scheduler is available.
+
+The hub samples demand every 15 seconds while online and keeps eight weeks of quarter-hour counts by model, independently of raw call logs. Missing observations remain unknown. The activity API exposes the current estimate in `capacity`. After at least three matching weekday and time intervals with 40 or more unpaused samples each, average ordinary demand of 50% or more increases the quiet period from 15 to 90 seconds. Spare-capacity work is counted separately. This is a conservative admission heuristic, not a guarantee of uninterrupted time.
+
 ## Local API
 
 Use the origin of the `korellm` suite URL, without its `/ui` suffix.

@@ -83,6 +83,10 @@ def _stream(url, payload, timeout, on_token):
     raise RuntimeError("KoreLLM stream ended without a result")
 
 
+class Deferred(RuntimeError):
+    """The hub did not start a background call."""
+
+
 def request(path, method="GET", payload=None, timeout=10, on_token=None):
     url = f"{_url}/api/{path}"
     try:
@@ -93,6 +97,8 @@ def request(path, method="GET", payload=None, timeout=10, on_token=None):
     except urllib.error.HTTPError as exc:
         with exc:
             detail = exc.read().decode("utf-8", errors="replace")
+        if exc.code == 429 and (payload or {}).get("opportunistic"):
+            raise Deferred("Waiting for spare KoreLLM capacity") from exc
         if path == "inference":
             try:
                 failure = json.loads(detail)

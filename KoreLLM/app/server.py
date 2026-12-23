@@ -2,7 +2,7 @@ import asyncio
 import json
 import sqlite3
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -31,6 +31,7 @@ class Inference(BaseModel):
     source: str = Field(default="API", min_length=1, max_length=80)
     job: str = Field(default="", max_length=200)
     priority: int = Field(default=2, ge=1, le=4)
+    opportunistic: bool = False
     kind: Literal["chat", "decision", "generate"] = "chat"
     model: str = Field(default="", max_length=512)
     messages: list[dict] = Field(default_factory=list)
@@ -49,6 +50,8 @@ class Inference(BaseModel):
 
     @model_validator(mode="after")
     def validate_input(self):
+        if self.opportunistic and (self.priority != 4 or self.kind != "chat"):
+            raise ValueError("Spare capacity is reserved for priority 4 chat calls.")
         if self.kind == "decision" and (self.state is None or not self.questions):
             raise ValueError("Decision requests require state and questions.")
         if self.kind == "generate" and not self.prompt:
@@ -76,7 +79,13 @@ def create_app(state_dir=None):
         settings, app.state.options = load_settings(root)
         app.state.settings_file = root / "settings.json"
         app.state.scheduler = Scheduler(Activity(root / "activity.sqlite3"), settings, providers.infer)
-        yield
+        sampler = asyncio.create_task(app.state.scheduler.sample_capacity())
+        try:
+            yield
+        finally:
+            sampler.cancel()
+            with suppress(asyncio.CancelledError):
+                await sampler
 
     app = FastAPI(title="KoreLLM", lifespan=lifespan)
     register_suite_shell_routes(app, service_key="korellm", service_label="KoreLLM",
@@ -172,7 +181,7 @@ def create_app(state_dir=None):
                 row["model"] = chat
         now = time.time()
         data["queue"].sort(key=lambda row: (max(1, row["priority"] - int((now - row["queued"]) / 120)), row["id"]))
-        return dict(**data, provider=settings.provider, paused=scheduler.paused, concurrency=settings.concurrency,
+        return dict(**data, capacity=scheduler.forecast, provider=settings.provider, paused=scheduler.paused, concurrency=settings.concurrency,
                     models={"chat": settings.chat_model, "decision": settings.decision_model,
                             "pending_chat": chat if chat != settings.chat_model else None})
 
@@ -194,6 +203,9 @@ def create_app(state_dir=None):
             payload["timeout"] = min(body.timeout or settings.generation_timeout, settings.generation_timeout)
             options = {**app.state.options, **body.options}
             limits = [settings.max_output_tokens]
+            if body.opportunistic:
+                payload["timeout"] = min(payload["timeout"], 90)
+                limits.append(1536)
             for key in ("num_predict", "max_tokens"):
                 if key in options:
                     limit = options.pop(key)

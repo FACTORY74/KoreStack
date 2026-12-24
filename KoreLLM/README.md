@@ -6,9 +6,9 @@ Open **LLM** in the shared navigation or **Activity & models** on KoreStack.
 The default URL is `http://127.0.0.1:29619/ui`. Run one hub process per data root.
 
 Choose **Provider & models → Chat model** to save the suite default immediately.
-The dropdown loads models from the saved provider. Use **List models** to
-refresh it after installing a model. No separate Save click is needed for
-this field. A running prompt finishes on its original model; if several
+Both model dropdowns load from the saved provider. Use **List models** to
+refresh them after installing a model. **Decision model** uses **Save changes**;
+only **Chat model** saves automatically. A running prompt finishes on its original model; if several
 slots are active, the scheduler waits for all of them. The latest selection
 then applies to waiting and new chat and generation requests, not decisions.
 Selecting a default does not force a preload or unload.

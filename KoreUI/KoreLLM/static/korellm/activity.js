@@ -351,6 +351,7 @@ refresh();
 
 const form = $('config');
 const chatModel = form.elements.chat_model;
+const decisionModel = form.elements.decision_model;
 let saved = {};
 
 async function manage(area, action) {
@@ -368,13 +369,25 @@ async function manage(area, action) {
   }
 }
 
+function modelOptions(select, names, value) {
+  const options = names.map(name => new Option(name, name));
+  if (value && !names.includes(value)) options.unshift(new Option(value, value));
+  if (!select.required || !value) {
+    const empty = new Option(select.required ? 'Select a model' : 'Not configured', '');
+    empty.disabled = select.required;
+    options.unshift(empty);
+  }
+  select.replaceChildren(...options);
+  select.value = value;
+}
+
 async function settings() {
   saved = await api('config');
-  chatModel.replaceChildren(new Option(saved.chat_model || 'Select a model', saved.chat_model));
+  modelOptions(chatModel, [], saved.chat_model);
+  modelOptions(decisionModel, [], saved.decision_model);
   for (const name of new FormData(form).keys()) form.elements[name].value = saved[name] ?? '';
   form.hidden = false;
   $('inventory').hidden = true;
-  $('models').replaceChildren();
   $('list').textContent = 'List models';
   message('models-message', '');
   await loadModels();
@@ -415,15 +428,8 @@ form.onsubmit = async event => {
 async function loadModels() {
   const { models, resident } = await api('models');
   const names = [...new Set([...models, ...resident])];
-  $('models').replaceChildren(...names.map(name => new Option(name, name)));
-  const options = names.map(name => new Option(name, name));
-  if (!names.includes(saved.chat_model)) {
-    const current = new Option(saved.chat_model || 'Select a model', saved.chat_model);
-    current.disabled = true;
-    options.unshift(current);
-  }
-  chatModel.replaceChildren(...options);
-  chatModel.value = saved.chat_model;
+  modelOptions(chatModel, names, saved.chat_model);
+  modelOptions(decisionModel, names, decisionModel.value);
   return { names, resident };
 }
 

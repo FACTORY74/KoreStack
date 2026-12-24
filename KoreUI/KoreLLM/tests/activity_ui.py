@@ -165,6 +165,9 @@ def run(page):
     chat = page.locator("select[name=chat_model]")
     expect(chat).to_have_value("local")
     expect(chat.locator("option")).to_have_count(2)
+    decision = page.locator("select[name=decision_model]")
+    expect(decision).to_have_value("tiny")
+    expect(decision.locator("option")).to_have_text(["Not configured", "tiny", "local", "small"])
     assert lists == ["/api/models"]
     page.click("#pause")
     page.click("#kcui-confirm-cancel")
@@ -199,10 +202,18 @@ def run(page):
     expect(page.locator("#config-message")).to_contain_text("Provider busy")
     expect(chat).to_have_value("small")
     reject_model = False
+    decision.select_option("local")
+    page.click("#list")
+    expect(page.locator("#inventory")).to_be_visible()
+    expect(decision).to_have_value("local")
+    expect(chat).to_have_value("small")
     page.select_option("[name=concurrency]", "3")
     page.fill("[name=max_output_tokens]", "16384")
     page.fill("[name=generation_timeout]", "600")
-    accept("#save", "PATCH", "/api/config", {"concurrency": 3, "max_output_tokens": 16384, "generation_timeout": 600})
+    accept("#save", "PATCH", "/api/config", {"decision_model": "local", "concurrency": 3,
+                                            "max_output_tokens": 16384, "generation_timeout": 600})
+    expect(page.locator("#config-message")).to_have_text("Settings saved.")
+    expect(decision).to_have_value("local")
     page.click("#list")
     for action in ["preload", "unload"]:
         accept("#inventory tbody tr:first-child button", "POST", "/api/models/" + action, {"model": "local"})

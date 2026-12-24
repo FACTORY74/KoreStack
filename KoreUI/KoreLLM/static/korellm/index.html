@@ -106,7 +106,7 @@
               </label>
               <label class="kcui-field"><span class="kcui-field__label">Local base URL</span><input name="base_url" type="url" required></label>
               <label class="kcui-field chat-model"><span class="kcui-field__label">Chat model · saves automatically</span><select name="chat_model" required></select></label>
-              <label class="kcui-field"><span class="kcui-field__label">Decision model</span><input type="text" name="decision_model" list="models"></label>
+              <label class="kcui-field"><span class="kcui-field__label">Decision model</span><select name="decision_model"></select></label>
               <label class="kcui-field"><span class="kcui-field__label">Concurrency</span>
                 <select name="concurrency"><option>1</option><option>2</option><option>3</option><option>4</option></select>
               </label>
@@ -129,7 +129,6 @@
             <button class="kcui-btn" id="list">List models</button>
             <span class="note">From the saved provider</span>
           </div>
-          <datalist id="models"></datalist>
           <div id="models-message" role="status" hidden></div>
           <div id="inventory" class="rows" hidden></div>
         </div>
@@ -147,6 +146,6 @@
     <div class="kcui-dialog-body" role="status" id="call-message"></div>
     <pre id="call-log" tabindex="0" aria-label="Full call log" hidden></pre>
   </dialog>
-  <script type="module" src="/static/korellm/activity.js?v=chat-select"></script>
+  <script type="module" src="/static/korellm/activity.js?v=model-selects"></script>
 </body>
 </html>

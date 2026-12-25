@@ -15,6 +15,9 @@ Selecting a default does not force a preload or unload.
 
 ## Reading the chart
 
+**Last** defaults to 24 hours. The browser remembers the selected range across
+visits, including after a browser restart, unless site storage is cleared.
+
 The default is **one inference slot**. A minute containing 45 seconds of model
 work and 30 seconds of queueing shows 0.75 active, 0.50 waiting and 1.25 demand.
 Demand above 1 means requests overlap beyond a single slot's capacity, not that

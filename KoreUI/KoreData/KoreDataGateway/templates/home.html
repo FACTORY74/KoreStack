@@ -71,6 +71,14 @@
   </div>
   <div class="panel-body kcui-panel-body">
     <div class="kcui-service-grid kcui-card-grid" id="svc-grid">
+      {% set metrics = {
+        "feeds": [("domains", "total_domains"), ("feeds", "total_feeds"), ("entries", "total_entries")],
+        "library": [("books", "total_books"), ("words", "total_words")],
+        "reference": [("articles", "total_articles"), ("db size", "db_size_bytes"), ("links", "total_links")],
+        "rag": [("databases", "databases"), ("chunks", "total_chunks"), ("db size", "db_size_bytes")],
+        "scrape": [("captures", "captures"), ("running", "running_jobs"), ("pages", "pages")],
+        "graph": [("vocab", "vocab_terms"), ("connections", "relations")]
+      } %}
       {% for svc in services %}
       {% set cls = "online" if svc.healthy else "offline" %}
       <div class="kcui-service-card kcui-card {{ cls }}" id="svc-{{ svc.slug }}">
@@ -96,28 +104,19 @@
           {{ "ONLINE" if svc.healthy else "OFFLINE" }}{% if svc.healthy %}<span class="kcui-service-host">{{ svc.url | replace("http://", "") }}</span>{% endif %}
         </div>
         <div class="kcui-service-stats">
-          {% if svc.slug == "feeds" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">domains</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_domains", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">feeds</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_feeds", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">entries</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_entries", "-") }}</span></div>
-          {% elif svc.slug == "library" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">books</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_books", "-") }}</span></div>
-          {% elif svc.slug == "reference" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">articles</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_articles", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">redirects</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_redirects", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">links</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_links", "-") }}</span></div>
-          {% elif svc.slug == "rag" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">databases</span><span class="kcui-service-stat-val">{{ svc.stats.get("databases", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">chunks</span><span class="kcui-service-stat-val">{{ svc.stats.get("total_chunks", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">db size</span><span class="kcui-service-stat-val">{{ "%.1f KB" | format(svc.stats.get("db_size_bytes", 0) / 1024) if svc.stats.get("db_size_bytes") else "-" }}</span></div>
-          {% elif svc.slug == "scrape" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">captures</span><span class="kcui-service-stat-val">{{ svc.stats.get("captures", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">running</span><span class="kcui-service-stat-val">{{ svc.stats.get("running_jobs", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">pages</span><span class="kcui-service-stat-val">{{ svc.stats.get("pages", "-") }}</span></div>
-          {% elif svc.slug == "graph" %}
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">vocab</span><span class="kcui-service-stat-val">{{ svc.stats.get("vocab_terms", "-") }}</span></div>
-            <div class="kcui-service-stat"><span class="kcui-service-stat-key">connections</span><span class="kcui-service-stat-val">{{ svc.stats.get("relations", "-") }}</span></div>
-          {% elif svc.slug == "tex" %}
+          {% for label, key in metrics.get(svc.slug, []) %}
+            {% set value = svc.stats.get(key) %}
+            <div class="kcui-service-stat">
+              <span class="kcui-service-stat-key">{{ label }}</span>
+              <span class="kcui-service-stat-val">
+                {%- if value is not number -%}-
+                {%- elif key == "db_size_bytes" -%}{{ "{:,.1f} KB".format(value / 1024) }}
+                {%- else -%}{{ "{:,}".format(value) }}
+                {%- endif -%}
+              </span>
+            </div>
+          {% endfor %}
+          {% if svc.slug == "tex" %}
             <div class="kcui-service-stat"><span class="kcui-service-stat-key">mode</span><span class="kcui-service-stat-val">preview only</span></div>
           {% endif %}
         </div>
@@ -746,38 +745,24 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSavedSearches();
 });
 
-const _SVC_STATS = {
-  feeds:     [['domains','total_domains'],['feeds','total_feeds'],['entries','total_entries']],
-  library:   [['books','total_books']],
-  reference: [['articles','total_articles'],['redirects','total_redirects'],['links','total_links']],
-  rag:       [['databases','databases'],['chunks','total_chunks']],
-  scrape:    [['captures','captures'],['running','running_jobs'],['pages','pages']],
-  graph:     [['vocab','vocab_terms'],['connections','relations']],
-};
-
 async function refreshHealth() {
   try {
-    const r    = await fetch('/status');
-    const data = await r.json();
-    for (const [slug, child] of Object.entries(data.children || {})) {
-      const card = document.getElementById('svc-' + slug);
+    const response = await fetch('/ui', {cache: 'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    for (const updated of page.querySelectorAll('#svc-grid .kcui-service-card')) {
+      const card = document.getElementById(updated.id);
       if (!card) continue;
-      const online = child.healthy;
-      card.classList.toggle('online',  online);
+      const online = updated.classList.contains('online');
+      card.classList.toggle('online', online);
       card.classList.toggle('offline', !online);
-      const badge = card.querySelector('.kcui-service-badge');
-      if (badge) {
-        badge.className = `kcui-service-badge ${online ? 'online' : 'offline'}`;
-        badge.innerHTML = `<span class="dot"></span> ${online ? 'ONLINE' : 'OFFLINE'}`;
-      }
-      const statsEl = card.querySelector('.kcui-service-stats');
-      if (statsEl && _SVC_STATS[slug]) {
-        statsEl.innerHTML = _SVC_STATS[slug].map(([lbl, key]) =>
-          `<div class="kcui-service-stat"><span class="kcui-service-stat-key">${lbl}</span><span class="kcui-service-stat-val">${child[key] ?? '-'}</span></div>`
-        ).join('');
+      for (const selector of ['.kcui-service-badge', '.kcui-service-stats']) {
+        card.querySelector(selector).replaceWith(updated.querySelector(selector));
       }
     }
-  } catch (_) {}
+  } catch (error) {
+    console.error('Could not refresh KoreData service metrics.', error);
+  }
 }
 setInterval(refreshHealth, 60000);
 </script>

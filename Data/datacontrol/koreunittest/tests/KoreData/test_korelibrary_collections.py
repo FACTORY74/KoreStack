@@ -34,6 +34,18 @@ def isolated_library(test):
 
 
 @isolated_library
+def test_status_word_totals_follow_catalog_selection(client):
+    client.post("/api/catalogs", data={"label": "Verse"}).raise_for_status()
+    assert client.get("/status?catalog=verse").json()["total_words"] == 0
+    db.add_book("One", "Two words")
+    db.add_book("Two", "Three more words", catalog="verse")
+    status = client.get("/status").json()
+    assert status["total_words"] == 5
+    assert {c["id"]: c["total_words"] for c in status["catalogs"]} == {"local": 2, "verse": 3}
+    assert client.get("/status?catalog=verse").json()["total_words"] == 3
+
+
+@isolated_library
 def test_round_trip_keeps_details_book_ids_and_search(client):
     response = client.post("/api/catalogs", data={"label": "Historic Works"})
     assert response.json() == {"id": "historic-works"}

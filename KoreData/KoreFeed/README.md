@@ -72,6 +72,12 @@ the next insert retries outstanding receipts without recreating pruned history.
 
 The page self-refreshes every 30 seconds (DOM swap only — no scroll jump).
 
+#### Entries panel
+
+Choose a source beside Search, or click its entry count in the Feeds table.
+The filter starts at the newest matching entries and stays active across pages.
+Choose **All sources** to clear it. Search still covers the whole domain.
+
 #### Manage Entries panel
 
 Choose an **Entry Age Category** from the dropdown to control which entries are accepted and kept:

@@ -249,15 +249,15 @@ def register_feed_ui(app: FastAPI) -> None:
         )
 
     @app.get("/ui/feeds/{domain}", response_class=HTMLResponse, include_in_schema=False)
-    def web_domain(request: Request, domain: str, limit: int = 50, offset: int = 0):
-        entries       = get_entries(domain, limit=limit, offset=offset)
+    def web_domain(request: Request, domain: str, limit: int = 50, offset: int = 0, feed_name: str = ""):
+        entries       = get_entries(domain, limit=limit, offset=offset, feed_name=feed_name)
         entries       = [_normalise_entry_for_display(entry) for entry in entries]
         all_domains   = [{"domain": item, "entry_count": get_entry_count(item)} for item in sorted(set(list_domains()) | set(list_feed_domains()))]
         all_feeds     = load_feeds()
         age_settings  = get_domain_age_settings(domain)
         feed_counts   = get_feed_counts(domain)
         domain_info   = next((item for item in all_domains if item["domain"] == domain), {})
-        total         = domain_info.get("entry_count", len(entries))
+        total         = feed_counts.get(feed_name, 0) if feed_name else domain_info.get("entry_count", len(entries))
         feeds         = [feed for feed in all_feeds if feed.get("domain") == domain]
         for feed in feeds:
             feed["quality_summary"] = _quality_summary(feed)
@@ -266,6 +266,9 @@ def register_feed_ui(app: FastAPI) -> None:
             for feed in feeds
             if str(feed.get("name") or "").strip()
         }
+        sources = configured_feed_names.union(feed_counts)
+        if feed_name:
+            sources.add(feed_name)
         feed_delete_options = [
             {
                 "name":       feed_name,
@@ -287,6 +290,8 @@ def register_feed_ui(app: FastAPI) -> None:
                 "limit":             limit,
                 "offset":            offset,
                 "feeds":             feeds,
+                "entry_sources":     sorted(sources, key=str.casefold),
+                "selected_source":   feed_name,
                 "feed_delete_options": feed_delete_options,
                 "age_settings":      age_settings,
                 "feed_counts":       feed_counts,

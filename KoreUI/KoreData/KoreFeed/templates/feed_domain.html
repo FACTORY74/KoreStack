@@ -48,7 +48,8 @@
               </td>
               <td data-col="entries" style="text-align:center;">
                 {% set cnt = feed_counts.get(f.name, 0) %}
-                {% if cnt > 0 %}<span class="badge badge-dim">{{ cnt }}</span>
+                {% if cnt > 0 %}<a href="?limit={{ limit }}&amp;feed_name={{ f.name|urlencode }}#entries"
+                  title="Show entries from {{ f.name }}" onclick="event.stopPropagation()">{{ cnt }}</a>
                 {% else %}<span class="meta" style="font-size:11px;">-</span>
                 {% endif %}
               </td>
@@ -256,14 +257,25 @@
   </div>
 
 </div>
-<div class="panel kcui-panel">
-  <div class="panel-header kcui-panel-header">
+<div class="panel kcui-panel" id="entries" style="scroll-margin-top:calc(var(--kcui-tab-h) + var(--kcui-appbar-h) + var(--kcui-gap-panel));">
+  <div class="panel-header kcui-panel-header kcui-toolbar">
     ENTRIES
-    <span class="badge" id="entry-count" style="margin-left:0.75rem;">{{ total }}</span>
-    <form action="/ui/feeds/search" method="get" style="flex-direction:row; display:flex; gap:0; margin-left:auto;">
-      <input type="search" name="q" placeholder="search {{ domain }}..." style="width:200px;">
-      <input type="hidden" name="domain" value="{{ domain }}">
-      <button class="btn btn-sm btn-yellow" type="submit">SEARCH</button>
+    <span class="kcui-tag" id="entry-count">{{ total }}</span>
+    <form class="kcui-row-end" action="#entries" method="get">
+      <input type="hidden" name="limit" value="{{ limit }}">
+      <select id="entry-source" name="feed_name" aria-label="Filter entries by source">
+        <option value="">All sources</option>
+        {% for source in entry_sources %}
+        <option value="{{ source }}"{% if source == selected_source %} selected{% endif %}>{{ source }} ({{ feed_counts.get(source, 0) }})</option>
+        {% endfor %}
+      </select>
+    </form>
+    <form action="/ui/feeds/search" method="get">
+      <div class="kcui-toolbar">
+        <input type="search" class="kcui-field-md" name="q" placeholder="search {{ domain }}..." aria-label="Search all {{ domain }} entries">
+        <input type="hidden" name="domain" value="{{ domain }}">
+        <button class="kcui-btn kcui-btn-yellow" type="submit">SEARCH</button>
+      </div>
     </form>
   </div>
   <div class="panel-body kcui-panel-body" style="padding:0;">
@@ -290,20 +302,21 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="5" class="meta" style="padding:var(--kcui-gap-panel);">no entries yet</td></tr>
+        <tr><td colspan="5" class="meta" style="padding:var(--kcui-gap-panel);">{{ 'No entries from this source' if selected_source else 'no entries yet' }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
 </div>
 
-<div class="pagination">
+<div class="pagination" id="entry-pagination">
+  {% set source_query = '&feed_name=' ~ (selected_source|urlencode) if selected_source else '' %}
   {% if offset > 0 %}
-  <a href="/ui/feeds/{{ domain }}?limit={{ limit }}&offset={{ offset - limit }}"><- PREV</a>
+  <a href="?limit={{ limit }}&amp;offset={{ offset - limit }}{{ source_query }}#entries"><- PREV</a>
   {% endif %}
-  <span class="pg-info">{{ offset + 1 }}-{{ offset + entries|length }} of {{ total }}</span>
+  <span class="pg-info">{{ offset + 1 if entries else 0 }}-{{ offset + entries|length if entries else 0 }} of {{ total }}</span>
   {% if offset + limit < total %}
-  <a href="/ui/feeds/{{ domain }}?limit={{ limit }}&offset={{ offset + limit }}">NEXT -></a>
+  <a href="?limit={{ limit }}&amp;offset={{ offset + limit }}{{ source_query }}#entries">NEXT -></a>
   {% endif %}
 </div>
 </div>
@@ -311,6 +324,10 @@
 
 {% block scripts %}
 <script>
+document.getElementById('entry-source').addEventListener('change', event => {
+  event.target.form.requestSubmit();
+});
+
 function syncTypeLabel(prefix) {
   const isWeb = document.getElementById(prefix + '-feed_type').value === 'web';
   document.getElementById(prefix + '-url_label').textContent = isWeb ? 'Homepage or news section URL' : 'RSS URL';
@@ -628,9 +645,11 @@ function cancelAgeGate() {
       var newEntries = doc.getElementById('entries-tbody');
       if (oldEntries && newEntries) oldEntries.innerHTML = newEntries.innerHTML;
 
-      var oldCount = document.getElementById('entry-count');
-      var newCount = doc.getElementById('entry-count');
-      if (oldCount && newCount) oldCount.textContent = newCount.textContent;
+      for (const id of ['entry-count', 'entry-source', 'entry-pagination']) {
+        const current = document.getElementById(id);
+        const updated = doc.getElementById(id);
+        if (current && updated) current.innerHTML = updated.innerHTML;
+      }
 
     } catch (_) {
       // keep current DOM on transient refresh errors

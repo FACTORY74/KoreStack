@@ -338,7 +338,23 @@ $('pause').onclick = () => {
   const paused = !snapshot.paused;
   changeQueue($('pause').textContent, paused ? 'Pause priority 3 and 4 requests? Active calls and priorities 1 and 2 will continue.' : 'Resume processing priority 3 and 4 requests?', 'queue/pause', 'POST', { paused });
 };
-$('range').onchange = () => { inspect(null); refresh(); };
+const rangeKey = 'korellm.activity.seconds';
+const rangeSelect = $('range');
+try {
+  const saved = localStorage.getItem(rangeKey);
+  if ([...rangeSelect.options].some(option => option.value === saved)) rangeSelect.value = saved;
+} catch (error) {
+  console.warn('Could not restore the KoreLLM time range.', error);
+}
+rangeSelect.onchange = () => {
+  try {
+    localStorage.setItem(rangeKey, rangeSelect.value);
+  } catch (error) {
+    console.warn('Could not save the KoreLLM time range.', error);
+  }
+  inspect(null);
+  refresh();
+};
 $('refresh').onclick = refresh;
 const poll = () => {
   if (document.hidden) return;

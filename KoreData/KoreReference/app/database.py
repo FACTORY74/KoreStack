@@ -612,6 +612,7 @@ def get_status() -> dict:
         """).fetchone()
     return {
         "total_articles":   row["total_articles"]   or 0,
+        "db_size_bytes":    get_db_path().stat().st_size,
         "total_redirects":  row["total_redirects"]  or 0,
         "total_links":      row["total_links"]       or 0,
         "unresolved_links": row["unresolved_links"]  or 0,

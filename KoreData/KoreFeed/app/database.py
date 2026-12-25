@@ -475,12 +475,15 @@ def get_incoming_entries(
     return [dict(row) for row in rows]
 
 
-def get_entries(domain: str, limit: int = 50, offset: int = 0) -> list[dict]:
+def get_entries(domain: str, limit: int = 50, offset: int = 0, *, feed_name: str = "") -> list[dict]:
+    query = "SELECT * FROM entries WHERE deleted = 0"
+    if feed_name:
+        query += " AND feed_name = ?"
     try:
         with db_connection(domain) as conn:
             rows = conn.execute(
-                "SELECT * FROM entries WHERE deleted = 0 ORDER BY published DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                query + " ORDER BY published DESC, id DESC LIMIT ? OFFSET ?",
+                (feed_name, limit, offset) if feed_name else (limit, offset),
             ).fetchall()
             return [dict(r) for r in rows]
     except Exception as exc:

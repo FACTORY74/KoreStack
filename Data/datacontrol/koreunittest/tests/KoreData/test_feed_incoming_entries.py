@@ -32,6 +32,18 @@ from app.database import get_incoming_entries, insert_entry, list_domains, relea
 
 
 class IncomingEntryLedgerTests(unittest.TestCase):
+    def test_source_filter_applies_before_pagination_and_excludes_deleted_entries(self):
+        domain = f"filtered-{uuid.uuid4().hex}"
+        source = "News & Reports + 100%"
+        for day, name in enumerate([source, source, "Other", source], 1):
+            insert_entry(domain, name, str(day), f"https://example.test/{day}", f"2026-12-0{day}", {}, "body")
+        latest = feed_database.get_entries(domain, limit=1)[0]
+        feed_database.delete_entry(domain, latest["id"])
+        rows = feed_database.get_entries(domain, limit=1, offset=1, feed_name=source)
+        self.assertEqual([row["headline"] for row in rows], ["1"])
+        self.assertEqual(feed_database.get_feed_counts(domain)[source], 2)
+        self.assertEqual(feed_database.get_entries(domain, feed_name="News"), [])
+
     def test_interrupted_receipt_is_replayed_once(self):
         domain = f"incoming-{uuid.uuid4().hex}"
         with patch.object(feed_database, "_record_incoming_entry", side_effect=OSError("interrupted")):

@@ -45,6 +45,10 @@ book navigation that would otherwise be stripped with site navigation.
 ## Collections
 
 Open **Manage collections** from the library, or visit `/ui/library/collections`.
+The KoreData landing page shows book and word totals across collections.
+`GET /status` reports `total_words` overall and per catalog.
+Choose **Rename** beside a writable collection to change its display name or
+description. The database filename, collection ID and book links stay the same.
 Each collection is its own SQLite catalog. Create one for an author, genre or
 theme, then select the source collection and filter by title, author or genre.
 Select individual books or all matching rows. Changing the filter keeps the

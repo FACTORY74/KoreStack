@@ -113,6 +113,8 @@ def run(page):
 
     page.route("**/*", fixture)
     page.goto(LLM)
+    expect(page.locator("#range")).to_have_value("86400")
+    expect(page.locator("#bars > div")).to_have_count(96)
     expect(page.locator("#sources")).to_contain_text("207")
     expect(page.locator("#calls .track .running")).to_have_count(1)
     expect(page.locator("#calls tbody tr").last).to_contain_text("1m 15s")
@@ -217,6 +219,11 @@ def run(page):
     page.click("#list")
     for action in ["preload", "unload"]:
         accept("#inventory tbody tr:first-child button", "POST", "/api/models/" + action, {"model": "local"})
+    page.goto("about:blank")
+    with page.expect_request("**/api/activity?seconds=604800"):
+        page.goto(LLM)
+    expect(page.locator("#range")).to_have_value("604800")
+    expect(page.locator("#bars > div")).to_have_count(168)
     offline = True
     page.click("#refresh")
     expect(page.locator("#error")).to_contain_text("Offline fixture")

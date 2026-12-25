@@ -870,28 +870,33 @@ def _build_meta_filters(
 
 def get_status(catalog: Optional[str] = None, catalogs: Optional[list[str]] = None) -> dict:
     total = 0
+    words = 0
     no_body = 0
     db_size = 0
     catalog_stats: list[dict] = []
     for catalog_id in _selected_catalog_ids(catalog=catalog, catalogs=catalogs):
         with db_connection(catalog_id) as conn:
-            cat_total = conn.execute("SELECT COUNT(*) FROM books").fetchone()[0]
-            cat_no_body = conn.execute(
-                "SELECT COUNT(*) FROM books WHERE body IS NULL OR body = ''"
-            ).fetchone()[0]
+            cat_total, cat_words, cat_no_body = conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(word_count), 0),
+                       COUNT(*) FILTER (WHERE body IS NULL OR body = '')
+                FROM books
+            """).fetchone()
         cat_path = get_db_path(catalog_id)
         cat_size = cat_path.stat().st_size if cat_path.exists() else 0
         catalog_stats.append({
             "id":                 catalog_id,
             "db_size_bytes":      cat_size,
             "total_books":        cat_total,
+            "total_words":        cat_words,
             "books_without_body": cat_no_body,
         })
         total   += cat_total
+        words   += cat_words
         no_body += cat_no_body
         db_size += cat_size
     return {
         "total_books":        total,
+        "total_words":        words,
         "books_without_body": no_body,
         "db_size_bytes":      db_size,
         "catalogs":           catalog_stats,

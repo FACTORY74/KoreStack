@@ -2,6 +2,13 @@
 {% block title %}Collections - KoreLibrary{% endblock %}
 {% block main_class %}kcui-main{% endblock %}
 {% block content %}
+{% macro rename_button(cat) %}
+  {% if not cat.read_only %}
+    <button type="button" class="kcui-btn kcui-btn-sm" data-open="edit"
+            data-catalog="{{ cat.id }}" data-label="{{ cat.label }}" data-description="{{ cat.description }}"
+            aria-label="Rename {{ cat.label }}">Rename</button>
+  {% endif %}
+{% endmacro %}
 <style>
   #collections { max-width: 1360px; margin: auto; }
   #collections :is(.kcui-panel, .kcui-field, input, select, textarea) { min-width: 0; max-width: 100%; }
@@ -40,10 +47,10 @@
     </label>
     <div class="kcui-toolbar">
       <label class="kcui-field">Name
-        <input name="label" maxlength="120" placeholder="Bram Stoker">
+        <input type="text" name="label" maxlength="120" placeholder="Bram Stoker">
       </label>
       <label class="kcui-field">Description
-        <input name="description" maxlength="1000" placeholder="Author, genre or theme">
+        <input type="text" name="description" maxlength="1000" placeholder="Author, genre or theme">
       </label>
       <button class="kcui-btn" type="button" id="cancel">Cancel</button>
       <button class="kcui-btn kcui-btn-yellow" id="submit"></button>
@@ -59,8 +66,12 @@
         <tbody>
         {% for cat in catalogs %}
           <tr {% if cat.id == current.id %}aria-current="true"{% endif %}>
-            <td class="summary"><a href="?catalog={{ cat.id }}">{{ cat.label }}</a>
-              {% if cat.read_only %}<span class="kcui-tag">Read only</span>{% endif %}
+            <td class="summary">
+              <div class="kcui-toolbar">
+                <a href="?catalog={{ cat.id }}">{{ cat.label }}</a>
+                {% if cat.read_only %}<span class="kcui-tag">Read only</span>{% endif %}
+                {{ rename_button(cat) }}
+              </div>
               <div class="kcui-meta">{{ cat.description }}</div>
               <div class="kcui-meta">{{ cat.filename }}</div>
             </td>
@@ -170,7 +181,7 @@
       <a class="kcui-btn kcui-btn-sm" href="?catalog={{ current.id }}&health=true#duplicates">Find duplicates</a>
       <a class="kcui-btn kcui-btn-sm" href="/ui/library/maintenance?catalog={{ current.id }}">Maintenance</a>
       {% if not current.read_only %}<a class="kcui-btn kcui-btn-sm" href="/ui/library/import?catalog={{ current.id }}">Import books</a>{% endif %}
-      {% if not current.read_only %}<button class="kcui-btn kcui-btn-sm" data-open="edit">Edit details</button>{% endif %}
+      {{ rename_button(current) }}
       <a class="kcui-btn kcui-btn-sm" href="/ui/library?catalog={{ current.id }}">Browse books</a>
     </div>
     <div class="kcui-panel-body kcui-toolbar">
@@ -266,6 +277,7 @@ let mode;
 for (const button of document.querySelectorAll('[data-open]')) {
   button.onclick = () => {
     mode = button.dataset.open;
+    form.dataset.catalog = button.dataset.catalog || '';
     form.reset();
     form.hidden = false;
     form.querySelector('h2').textContent = button.textContent;
@@ -273,8 +285,8 @@ for (const button of document.querySelectorAll('[data-open]')) {
     $('upload').hidden = fields.file.disabled = mode !== 'import';
     fields.file.required = mode === 'import';
     fields.label.required = mode !== 'import';
-    fields.label.value = mode === 'edit' ? name : '';
-    fields.description.value = mode === 'edit' ? {{ current.description|tojson }} : '';
+    fields.label.value = button.dataset.label || '';
+    fields.description.value = button.dataset.description || '';
     $('submit').textContent = {create:'Create', edit:'Save details', import:'Import'}[mode];
     $('hint').textContent = {
       create:'Creates a separate database. Its filename is derived from the name.',
@@ -304,7 +316,7 @@ async function save(path, options, feedback, noticeText) {
 form.onsubmit = event => {
   event.preventDefault();
   const edit = mode === 'edit';
-  save(edit ? '/' + source : '', {method: edit ? 'PATCH' : 'POST', body:new FormData(form)}, form.querySelector('[role=alert]'));
+  save(edit ? '/' + encodeURIComponent(form.dataset.catalog) : '', {method: edit ? 'PATCH' : 'POST', body:new FormData(form)}, form.querySelector('[role=alert]'));
 };
 const boxes = [...$('books').querySelectorAll('input')];
 const actions = document.querySelectorAll('[data-action]');

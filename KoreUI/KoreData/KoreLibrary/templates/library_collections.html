@@ -1,0 +1,353 @@
+{% extends "base.html" %}
+{% block title %}Collections - KoreLibrary{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+{% block content %}
+<style>
+  #collections { max-width: 1360px; margin: auto; }
+  #collections :is(.kcui-panel, .kcui-field, input, select, textarea) { min-width: 0; max-width: 100%; }
+  #collections .kcui-panel-toolbar { flex-wrap: wrap; }
+  #collections .kcui-table-scroll { max-height: 48vh; overflow: auto; }
+  #collections [aria-current], #collections tr:has(input:checked) { background: var(--surface-2); }
+  #collections [aria-current] { box-shadow: inset 3px 0 var(--accent); }
+  #collections .summary { white-space: normal; min-width: 14rem; overflow-wrap: anywhere; }
+  #collections .kcui-field { flex: 1 1 14rem; }
+  #collections .kcui-toolbar { align-items: end; }
+  #collections [hidden] { display: none; }
+  #collections [role=alert] { color: var(--danger); }
+  #collections :is(h1,h2,p) { margin: 0; overflow-wrap: anywhere; }
+  #collections h1 { font-size: 1.25rem; }
+  #collections h2 { font-size: 1rem; }
+  #collections .kcui-toolbar { flex-wrap: wrap; }
+  #health tr:target { background: var(--surface-2); }
+  #health [id] { scroll-margin-top: 6rem; }
+  #health .error { color: var(--danger); }
+</style>
+<div id="collections" class="kcui-page kcui-stack" inert>
+  <div class="kcui-toolbar">
+    <h1>Collections</h1>
+    <span class="kcui-toolbar__spacer"></span>
+    <a href="/ui/library" class="kcui-btn kcui-btn-sm">All books</a>
+    <button class="kcui-btn kcui-btn-sm" id="scan-all">Check all collections</button>
+    <a href="/ui/library/build{% if not current.read_only %}?catalog={{ current.id }}{% endif %}" class="kcui-btn kcui-btn-sm">Build collection</a>
+    <button class="kcui-btn kcui-btn-sm" data-open="import">Import database</button>
+    <button class="kcui-btn kcui-btn-sm kcui-btn-yellow" data-open="create">New collection</button>
+  </div>
+  <p id="notice" role="status" hidden></p>
+  <form id="details" class="kcui-panel kcui-stack kcui-panel-body" hidden>
+    <h2></h2>
+    <label class="kcui-field" id="upload">KoreLibrary database
+      <input name="file" type="file" accept=".db,.sqlite,.sqlite3">
+    </label>
+    <div class="kcui-toolbar">
+      <label class="kcui-field">Name
+        <input name="label" maxlength="120" placeholder="Bram Stoker">
+      </label>
+      <label class="kcui-field">Description
+        <input name="description" maxlength="1000" placeholder="Author, genre or theme">
+      </label>
+      <button class="kcui-btn" type="button" id="cancel">Cancel</button>
+      <button class="kcui-btn kcui-btn-yellow" id="submit"></button>
+    </div>
+    <p class="kcui-meta" id="hint"></p>
+    <p role="alert"></p>
+  </form>
+  <section class="kcui-panel">
+    <div class="kcui-panel-header">Databases <span class="kcui-tag">{{ catalogs|length }}</span></div>
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th>Collection</th><th>Books</th><th>Quality</th><th>Issues</th><th>Pairs</th><th>Checked (UTC)</th><th>Authors</th><th>Genres</th><th>Words</th><th>Size</th><th></th></tr></thead>
+        <tbody>
+        {% for cat in catalogs %}
+          <tr {% if cat.id == current.id %}aria-current="true"{% endif %}>
+            <td class="summary"><a href="?catalog={{ cat.id }}">{{ cat.label }}</a>
+              {% if cat.read_only %}<span class="kcui-tag">Read only</span>{% endif %}
+              <div class="kcui-meta">{{ cat.description }}</div>
+              <div class="kcui-meta">{{ cat.filename }}</div>
+            </td>
+            <td>{{ cat.books }}</td>
+            {% if cat.quality %}
+              <td><a href="?catalog={{ cat.id }}&health=true#health">{{ cat.quality.score ~ '%' if cat.quality.score is not none else 'Empty' }}</a></td>
+              <td>{{ cat.quality.issues }}</td>
+              <td><a href="?catalog={{ cat.id }}&health=true#duplicates">{{ cat.quality.pairs }}</a></td>
+              <td class="kcui-meta">{{ cat.quality.checked[:16]|replace('T',' ') }}</td>
+            {% else %}
+              <td colspan="4"><a href="?catalog={{ cat.id }}&health=true#health">Check quality</a></td>
+            {% endif %}
+            <td>{{ cat.authors }}</td><td>{{ cat.genres }}</td>
+            <td>{{ "{:,}".format(cat.words) }}</td><td>{{ cat.size|filesizeformat(true) }}</td>
+            <td><a class="kcui-btn kcui-btn-sm" href="/api/catalogs/{{ cat.id }}/export">Export</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% if report is not none %}
+  <section class="kcui-panel" id="health">
+    <div class="kcui-panel-header kcui-toolbar">
+      <h2>Collection health &middot; {{ current.label }}</h2>
+      <span class="kcui-toolbar__spacer"></span>
+      <a class="kcui-btn kcui-btn-sm" href="?catalog={{ current.id }}">Close report</a>
+    </div>
+    <p class="kcui-panel-body">{{ report.summary.issues }} of {{ current.books }} books with errors or warnings. Missing metadata is informational. Scores are estimates, not proof of completeness. No books were changed.</p>
+    <div class="kcui-panel-toolbar" id="duplicates">
+      <h2>Possible duplicates &amp; overlaps <span class="kcui-tag">{{ report.pairs|length }}</span></h2>
+      <span class="kcui-meta">Overlap estimates how much of the shorter text appears in the other. Review before removing any edition.</span>
+    </div>
+    {% if report.pairs %}
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th>Match</th><th>First book</th><th>Second book</th><th>Recommendation</th></tr></thead>
+        <tbody>
+        {% for pair in report.pairs %}
+          <tr>
+            <td>{{ pair.kind|capitalize }}<div class="kcui-meta">{{ (pair.overlap * 100)|round(1) }}% overlap</div></td>
+            {% for id in pair.ids %}
+              {% set entry = assessed[id] %}
+              {% set url = '/ui/library/' ~ current.id ~ ':' ~ id %}
+              <td class="summary"><a href="{{ url }}">#{{ id }} {{ entry.title }}</a>
+                <div>{{ entry.score }}% &middot; {{ "{:,}".format(entry.words) }} words &middot; {{ entry.links }} working targets</div>
+                {% if entry.translator %}<div>Translator: {{ entry.translator }}</div>{% endif %}
+                {% if entry.notes %}<span class="kcui-tag">Has notes</span>{% endif %}
+                <a href="#quality-{{ id }}">Details</a>
+                {% if not current.read_only %}<a href="{{ url }}/edit">Review edition</a>{% endif %}
+              </td>
+            {% endfor %}
+            <td class="summary">
+              {% if pair.kind in ('translation','adaptation','anthology') %}
+                Keep both pending review. They may contain unique material.
+              {% elif pair.kind == 'same source' %}
+                Check both versions. Same source, different text.
+              {% else %}
+                Prefer #{{ pair.ids[pair.keeper] }} &middot;
+                {{ 'more complete text' if pair.kind == 'partial' else 'quality score, then length' }}.
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if report.books %}
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th>Book</th><th>Quality</th><th>Findings</th><th></th></tr></thead>
+        <tbody>
+        {% for finding in report.books|sort(attribute='score') %}
+          {% set url = '/ui/library/' ~ current.id ~ ':' ~ finding.id %}
+          <tr id="quality-{{ finding.id }}">
+            <td class="summary"><a href="{{ url }}">{{ finding.title }}</a></td>
+            <td><details><summary>{{ finding.score }}%</summary>
+              {% for name, value in finding.points.items() %}<div>{{ name }}: {{ value }}</div>{% endfor %}
+              <div>{{ finding.headings }} headings, {{ finding.links }} targets</div>
+            </details></td>
+            <td class="summary">
+              {% for issue in finding.errors %}<div class="error">Error: {{ issue }}</div>{% endfor %}
+              {% for issue in finding.warnings %}<div>Warning: {{ issue }}</div>{% endfor %}
+              {% for issue in finding.info %}<div class="kcui-meta">Info: {{ issue }}</div>{% endfor %}
+              {% if not finding.issues and not finding.info %}No issues detected{% endif %}
+            </td>
+            <td>{% if not current.read_only %}
+              <a class="kcui-btn kcui-btn-sm" href="{{ url }}/edit">Edit</a>
+              {% if 'Broken links' in finding.warnings|join(' ') %}
+                <button class="kcui-btn kcui-btn-sm" data-repair="{{ current.id }}:{{ finding.id }}">Repair anchors</button>
+              {% endif %}
+            {% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="kcui-panel">
+    <div class="kcui-panel-header kcui-toolbar">
+      <h2>{{ current.label }}</h2>
+      <span class="kcui-toolbar__spacer"></span>
+      <a class="kcui-btn kcui-btn-sm" href="?catalog={{ current.id }}&health=true#health">Check health</a>
+      <a class="kcui-btn kcui-btn-sm" href="?catalog={{ current.id }}&health=true#duplicates">Find duplicates</a>
+      <a class="kcui-btn kcui-btn-sm" href="/ui/library/maintenance?catalog={{ current.id }}">Maintenance</a>
+      {% if not current.read_only %}<a class="kcui-btn kcui-btn-sm" href="/ui/library/import?catalog={{ current.id }}">Import books</a>{% endif %}
+      {% if not current.read_only %}<button class="kcui-btn kcui-btn-sm" data-open="edit">Edit details</button>{% endif %}
+      <a class="kcui-btn kcui-btn-sm" href="/ui/library?catalog={{ current.id }}">Browse books</a>
+    </div>
+    <div class="kcui-panel-body kcui-toolbar">
+      <label class="kcui-field">Filter by title, author or genre
+        <input type="search" id="filter" placeholder="e.g. Stoker" disabled>
+      </label>
+      <span class="kcui-meta" id="counts" aria-live="polite"></span>
+      <button class="kcui-btn kcui-btn-sm" id="clear">Clear selection</button>
+    </div>
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th><input id="all" type="checkbox" aria-label="Select all matching books" disabled></th><th>Title</th><th>Author</th><th>Genre</th><th>Year</th></tr></thead>
+        <tbody id="books">
+          {% for book in books %}
+          <tr>
+            <td><input type="checkbox" value="{{ book.id }}" aria-label="Select {{ book.title }}"></td>
+            <td class="summary"><a href="/ui/library/{{ current.id }}:{{ book.id }}">{{ book.title }}</a></td>
+            <td>{{ book.author or '-' }}</td><td>{{ book.genre or '-' }}</td><td>{{ book.year or '-' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <p id="empty" class="kcui-panel-body kcui-meta" hidden>{{ 'No matching books.' if books else 'No books yet. Select another collection above to copy or move books here.' }}</p>
+    </div>
+    <div class="kcui-panel-toolbar">
+      {% if targets %}
+        <label for="destination">Destination</label>
+        <select id="destination">
+          {% for target in targets %}<option value="{{ target.id }}">{{ target.label }} ({{ target.filename }})</option>{% endfor %}
+        </select>
+        <button class="kcui-btn kcui-btn-sm" data-action="copy">Copy selected</button>
+        {% if not current.read_only %}<button class="kcui-btn kcui-btn-sm" data-action="move">Move selected</button>{% endif %}
+      {% else %}
+        <span class="kcui-meta">Create or import another collection to copy or move books.</span>
+      {% endif %}
+    </div>
+    <p role="alert" id="failure"></p>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script type="module">
+const $ = id => document.getElementById(id);
+const source = {{ current.id|tojson }};
+const name = {{ current.label|tojson }};
+const form = $('details');
+const fields = form.elements;
+const controls = $('collections');
+const api = '/api/catalogs';
+const noticeBox = $('notice');
+async function runCheck(action) {
+  controls.inert = true;
+  noticeBox.hidden = false;
+  noticeBox.scrollIntoView({block:'nearest'});
+  try {
+    await action();
+  } catch (error) {
+    noticeBox.setAttribute('role', 'alert');
+    noticeBox.textContent = error.message;
+  } finally {
+    controls.inert = false;
+  }
+}
+$('scan-all').onclick = () => runCheck(async () => {
+  const catalogs = {{ catalogs|map(attribute='id')|list|tojson }};
+  for (const [i, id] of catalogs.entries()) {
+    noticeBox.textContent = `Checking ${id} (${i + 1} of ${catalogs.length})...`;
+    const response = await fetch(`${api}/${id}/quality`, {cache:'no-store'});
+    if (!response.ok) throw new Error(`Could not check ${id}: HTTP ${response.status}`);
+  }
+  location.href = `?catalog=${source}&health=true#health`;
+});
+for (const button of controls.querySelectorAll('[data-repair]')) {
+  button.onclick = async () => {
+    if (!await window.kcuiConfirm('Repair navigation', 'Restore matching anchor placeholders in this book? Missing illustrations cannot be recreated.', {confirmLabel:'Repair'})) return;
+    await runCheck(async () => {
+      noticeBox.textContent = 'Checking anchors...';
+      const response = await fetch(`/api/books/${button.dataset.repair}/repair-anchors`, {method:'POST'});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || response.statusText);
+      if (result.repaired) location.reload();
+      else noticeBox.textContent = 'No matching placeholders. Check the original edition for missing targets.';
+    });
+  };
+}
+const notice = sessionStorage.getItem('library-transfer');
+if (notice) {
+  sessionStorage.removeItem('library-transfer');
+  $('notice').textContent = notice;
+  $('notice').hidden = false;
+}
+let mode;
+for (const button of document.querySelectorAll('[data-open]')) {
+  button.onclick = () => {
+    mode = button.dataset.open;
+    form.reset();
+    form.hidden = false;
+    form.querySelector('h2').textContent = button.textContent;
+    form.querySelector('[role=alert]').textContent = '';
+    $('upload').hidden = fields.file.disabled = mode !== 'import';
+    fields.file.required = mode === 'import';
+    fields.label.required = mode !== 'import';
+    fields.label.value = mode === 'edit' ? name : '';
+    fields.description.value = mode === 'edit' ? {{ current.description|tojson }} : '';
+    $('submit').textContent = {create:'Create', edit:'Save details', import:'Import'}[mode];
+    $('hint').textContent = {
+      create:'Creates a separate database. Its filename is derived from the name.',
+      edit:'Changing the display name keeps the filename and book links intact.',
+      import:'Use a trusted KoreLibrary database. Leave fields blank to keep its details, or choose a new name to import a second copy.'
+    }[mode];
+    form.scrollIntoView({block:'nearest'});
+    (mode === 'import' ? fields.file : fields.label).focus();
+  };
+}
+$('cancel').onclick = () => { form.hidden = true; };
+
+async function save(path, options, feedback, noticeText) {
+  controls.inert = true;
+  feedback.textContent = 'Working…';
+  try {
+    const response = await fetch(api + path, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message || result.detail || response.statusText);
+    if (noticeText) sessionStorage.setItem('library-transfer', noticeText);
+    location.assign('?catalog=' + encodeURIComponent(result.id));
+  } catch (error) {
+    feedback.textContent = error.message;
+    controls.inert = false;
+  }
+}
+form.onsubmit = event => {
+  event.preventDefault();
+  const edit = mode === 'edit';
+  save(edit ? '/' + source : '', {method: edit ? 'PATCH' : 'POST', body:new FormData(form)}, form.querySelector('[role=alert]'));
+};
+const boxes = [...$('books').querySelectorAll('input')];
+const actions = document.querySelectorAll('[data-action]');
+const selected = () => boxes.filter(box => box.checked);
+function update() {
+  const visible = boxes.filter(box => !box.closest('tr').hidden);
+  const checked = visible.filter(box => box.checked).length;
+  const count = selected().length;
+  $('all').disabled = !visible.length;
+  $('all').checked = !!checked && checked === visible.length;
+  $('all').indeterminate = checked > 0 && checked < visible.length;
+  $('empty').hidden = !!visible.length;
+  $('counts').textContent = `${visible.length} shown · ${count} selected` + (count > checked ? ` (${count - checked} hidden)` : '');
+  $('clear').disabled = !count;
+  for (const button of actions) button.disabled = !count;
+}
+$('filter').oninput = () => {
+  const term = $('filter').value.trim().toLowerCase();
+  for (const row of $('books').rows) row.hidden = !row.textContent.toLowerCase().includes(term);
+  update();
+};
+$('all').onchange = () => {
+  for (const box of boxes) if (!box.closest('tr').hidden) box.checked = $('all').checked;
+  update();
+};
+$('clear').onclick = () => { for (const box of boxes) box.checked = false; update(); };
+$('books').onchange = update;
+for (const button of actions) {
+  button.onclick = async () => {
+    const action = button.dataset.action;
+    const ids = selected().map(box => Number(box.value));
+    const target = $('destination').selectedOptions[0];
+    const verb = action === 'move' ? 'Move' : 'Copy';
+    const message = `${verb} ${ids.length} selected from ${name} to ${target.textContent}? ` +
+      (action === 'move' ? 'This removes the originals from the source collection.' : 'The originals will remain in place.');
+    if (!await window.kcuiConfirm(`${verb} books`, message, {confirmLabel:verb})) return;
+    save(`/${source}/transfer`, {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action, ids, destination:target.value})}, $('failure'),
+      `${action === 'move' ? 'Moved' : 'Copied'} ${ids.length} to ${target.textContent}.`);
+  };
+}
+$('filter').disabled = false;
+$('filter').oninput();
+controls.inert = false;
+</script>
+{% endblock %}

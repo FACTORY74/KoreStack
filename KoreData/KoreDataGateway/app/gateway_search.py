@@ -154,7 +154,7 @@ def _result_match_score(item: dict, query: str, query_terms: list[str]) -> float
 
     raw_score = item.get("score")
     if isinstance(raw_score, (int, float)):
-        score += -float(raw_score)
+        score += float(raw_score) if item.get("domain") == "library" else -float(raw_score)
 
     if query_l and query_l in title_l:
         score += 18.0

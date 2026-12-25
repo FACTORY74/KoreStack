@@ -26,13 +26,22 @@ from KoreCommon.service_app import register_endpoint_manifest
 from KoreCommon.skill_registration import start_manifest_registration
 from KoreCommon.skill_service import register_skill_invocation_routes
 from app.config import cfg
+from app.builder import collection_review
+from app.discovery import book_passages
 from app.database import init_db, list_books, search_books
 from app.endpoint_api import register_library_api
 from app.endpoint_ui import register_library_ui
 
 
-def korelibrary_search(q: str, limit: int = 50, catalog: str | None = None) -> list[dict]:
-    return search_books(q=q, limit=limit, catalog=catalog or None)
+def korelibrary_search(q: str, limit: int = 50, catalog: str | None = None,
+                       catalogs: list[str] | None = None, book_id: str | None = None,
+                       author: str | None = None, genre: str | None = None,
+                       century: int | None = None, subject: str | None = None) -> list[dict]:
+    base = f"http://{cfg['host']}:{cfg['port']}"
+    if book_id:
+        return book_passages(book_id, q, limit, base)
+    return search_books(q=q, limit=limit, catalog=catalog or None, catalogs=catalogs, author=author,
+                        genre=genre, century=century, subject=subject, base_url=base)
 
 
 @asynccontextmanager
@@ -74,6 +83,7 @@ register_skill_invocation_routes(
     app,
     {
         "korelibrary_search": korelibrary_search,
+        "korelibrary_collection_review": collection_review,
         "korelibrary_books_list": list_books,
     },
 )

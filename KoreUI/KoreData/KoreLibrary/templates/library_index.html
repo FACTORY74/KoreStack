@@ -14,6 +14,7 @@
     <option value="/ui/library?catalog={{ cat.id }}"{% if catalog == cat.id %} selected{% endif %}>{{ cat.label|upper }}</option>
     {% endfor %}
   </select>
+  <a class="kcui-btn kcui-btn-sm" href="/ui/library/collections{% if catalog %}?catalog={{ catalog }}{% endif %}">Manage collections</a>
 </div>
 {% endif %}
 
@@ -21,8 +22,9 @@
   <div class="kcui-panel-header">
     <span>BOOKS <span class="kcui-tag kcui-tag--dim kcui-tag--sm">{{ total }}</span></span>
     <span class="kcui-inline-actions">
-      <a href="/ui/library/search{% if catalog %}?catalog={{ catalog }}{% endif %}" class="kcui-tag kcui-tag--sm kcui-tag--yellow">SEARCH</a>
-      <a href="/ui/library/import" class="kcui-tag kcui-tag--sm kcui-tag--info">IMPORT</a>
+      <a href="/ui/library/saved{% if catalog %}?catalog={{ catalog }}{% endif %}" class="kcui-btn kcui-btn-sm">Bookmarks &amp; annotations</a>
+      <a href="/ui/library/search{% if catalog %}?catalog={{ catalog }}{% endif %}" class="kcui-btn kcui-btn-sm kcui-btn-yellow">SEARCH</a>
+      <a href="/ui/library/import{% if catalog %}?catalog={{ catalog }}{% endif %}" class="kcui-btn kcui-btn-sm">IMPORT</a>
     </span>
   </div>
   <div class="kcui-panel-body kcui-panel-body--compact">
@@ -53,7 +55,7 @@
         <label class="kcui-filter-label">
           Year
           <div class="kcui-num-stepper">
-            <input type="number" name="year" min="1000" max="2100" class="kcui-field-xs">
+            <input type="number" name="year" max="2100" class="kcui-field-xs">
             <div class="kcui-stepper-btns">
               <button class="step-up" type="button" tabindex="-1" aria-label="Increase"><span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/chevron-up-svgrepo-com.svg)"></span></button>
               <button class="step-dn" type="button" tabindex="-1" aria-label="Decrease"><span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/chevron-down-svgrepo-com.svg)"></span></button>
@@ -117,13 +119,15 @@
   </div>
 </div>
 
-{% if offset + limit < total %}
+{% if offset or offset + limit < total %}
 <div class="kcui-pagination">
   {% if offset > 0 %}
-  <a href="/ui/library?limit={{ limit }}&offset={{ offset - limit }}"><- PREV</a>
+  <a href="/ui/library?limit={{ limit }}&offset={{ [0, offset - limit]|max }}{% if catalog %}&catalog={{ catalog }}{% endif %}"><- PREV</a>
   {% endif %}
   <span class="pg-info">{{ offset + 1 }}-{{ [offset + limit, total]|min }} of {{ total }}</span>
-  <a href="/ui/library?limit={{ limit }}&offset={{ offset + limit }}">NEXT -></a>
+  {% if offset + limit < total %}
+  <a href="/ui/library?limit={{ limit }}&offset={{ offset + limit }}{% if catalog %}&catalog={{ catalog }}{% endif %}">NEXT -></a>
+  {% endif %}
 </div>
 {% endif %}
 </div>

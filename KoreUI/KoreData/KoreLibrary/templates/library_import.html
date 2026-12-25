@@ -3,11 +3,6 @@
 {% block main_class %}kcui-main{% endblock %}
 
 {% block content %}
-<style>
-  .kg-batch-urls {
-    min-height: 160px;
-  }
-</style>
 <div class="kcui-page kcui-page--narrow kcui-stack">
 {% if error %}
 <div class="kcui-alert">
@@ -15,13 +10,29 @@
 </div>
 {% endif %}
 
+<div class="kcui-panel kcui-panel-body kcui-stack kcui-stack--sm">
+  <div class="kcui-grid-input-2action">
+    <div class="kcui-field">
+      <label for="m_catalog">Destination collection</label>
+      <select id="m_catalog" name="catalog" form="manual-import" required>
+        {% for cat in catalogs if not cat.read_only %}
+          <option value="{{ cat.id }}"{% if catalog == cat.id %} selected{% endif %}>{{ cat.label }} ({{ cat.id }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <a class="kcui-btn" href="/ui/library/collections">Manage collections</a>
+    <a class="kcui-btn" href="/ui/library/build?catalog={{ catalog|urlencode }}"
+       onclick="this.href='/ui/library/build?catalog='+encodeURIComponent(document.getElementById('m_catalog').value)">Build Collection</a>
+  </div>
+  <span class="kcui-meta">Applies to manual, Kiwix, URL and batch imports.</span>
+</div>
 <div class="kcui-grid-split">
 <div class="panel kcui-panel">
     <div class="panel-header kcui-panel-header">
       ADD BOOK MANUALLY
     </div>
     <div class="panel-body kcui-panel-body">
-      <form action="/ui/library/import/manual" method="post">
+      <form id="manual-import" action="/ui/library/import/manual" method="post">
         <div class="kcui-stack">
 
           <div>
@@ -37,7 +48,7 @@
           <div class="kcui-grid-form-2">
             <div>
               <label for="m_year">Year</label>
-              <input id="m_year" name="year" type="number" placeholder="e.g. 1837">
+              <input id="m_year" name="year" type="number" placeholder="1837 or -380 for BCE">
             </div>
             <div>
               <label for="m_language">Language</label>
@@ -55,28 +66,14 @@
             <input id="m_notes" name="notes" type="text" placeholder="optional editorial notes">
           </div>
 
-          <div>
-            <label for="m_catalog">Catalog</label>
-            <input id="m_catalog" name="catalog" type="text" placeholder="local (default)"
-              {% if catalogs and catalogs|length > 1 %}
-              list="catalog_list"
-              {% endif %}>
-            {% if catalogs and catalogs|length > 1 %}
-            <datalist id="catalog_list">
-              {% for cat in catalogs %}
-              <option value="{{ cat.id }}">{{ cat.label }}</option>
-              {% endfor %}
-            </datalist>
-            {% endif %}
-          </div>
-
+          {% include "library_metadata_fields.html" %}
           <div>
             <label for="m_body">Body text (optional - can add/edit later)</label>
             <textarea id="m_body" name="body" rows="8" class="kcui-code-input" placeholder="Paste full book text here..."></textarea>
           </div>
 
           <div>
-            <button type="submit" class="kcui-btn-block">ADD BOOK</button>
+            <button type="submit" class="kcui-btn kcui-btn-block">ADD BOOK</button>
           </div>
         </div>
       </form>
@@ -86,39 +83,39 @@
     <div class="panel-header kcui-panel-header">
       IMPORT FROM KIWIX
     </div>
-    <div class="panel-body kcui-panel-body">
-      <div class="kcui-grid-input-action kcui-mar-bottom-md">
+    <div class="panel-body kcui-panel-body kcui-stack">
+      <div class="kcui-grid-input-action">
         <div>
           <label for="k_url">Kiwix server URL</label>
-          <input id="k_url" type="text" value="" placeholder="http://host:port">
+          <input id="k_url" type="text" value="{{ kiwix_url }}" placeholder="http://host:port">
         </div>
-        <button type="button" onclick="kiwixLoadInventory()">RELOAD</button>
+        <button class="kcui-btn" type="button" onclick="kiwixLoadInventory()">RELOAD</button>
       </div>
 
       <!-- Paste a viewer URL directly -->
-      <div class="kcui-grid-input-action kcui-mar-bottom-lg">
+      <div class="kcui-grid-input-action">
         <div>
           <label for="k_viewer_url">Or paste viewer URL</label>
           <input id="k_viewer_url" type="text" placeholder="http://host/viewer#zim/Article%20Name.123"
             class="kcui-code-input"
             onkeydown="if(event.key==='Enter') kiwixImportViewerUrl()">
         </div>
-        <button class="btn btn-sm btn-primary" type="button" onclick="kiwixImportViewerUrl()">IMPORT</button>
+        <button class="kcui-btn kcui-btn-primary" type="button" onclick="kiwixImportViewerUrl()">IMPORT</button>
       </div>
 
-      <div class="kcui-mar-bottom-lg">
+      <div>
         <label for="k_zim">ZIM file</label>
         <select id="k_zim" onchange="kiwixZimSelected()">
           <option value="">- enter URL above and click Reload -</option>
         </select>
       </div>
 
-      <div class="kcui-grid-input-action kcui-mar-bottom-sm">
+      <div class="kcui-grid-input-action">
         <div>
           <label for="k_query">Search by title or author</label>
           <input id="k_query" type="text" placeholder="e.g. Charles Dickens, Bleak House, evolution..." onkeydown="if(event.key==='Enter') kiwixSearch()">
         </div>
-        <button class="btn btn-sm btn-yellow" type="button" onclick="kiwixSearch()">SEARCH</button>
+        <button class="kcui-btn kcui-btn-yellow" type="button" onclick="kiwixSearch()">SEARCH</button>
       </div>
 
       <!-- Search results -->
@@ -128,7 +125,7 @@
             <span class="meta" id="k_result_count"></span>
           </div>
           <div class="kcui-scroll-y-md">
-            <table>
+            <table class="kcui-table">
               <thead>
                 <tr>
                   <th>Title</th>
@@ -141,13 +138,13 @@
         </div>
       </div>
 
-      <div id="k_status" class="meta kcui-mar-top-md" style="min-height:1.2em;"></div>
+      <div id="k_status" class="kcui-meta" role="status"></div>
 
       <!-- Import log -->
       <div id="k_log_wrap" style="display:none; border-top:1px solid var(--border);" class="kcui-mar-top-lg kcui-pad-top-sm">
-        <div class="kcui-actions kcui-mar-bottom-sm">
-          <span class="meta" style="font-size:11px; letter-spacing:0.04em;">IMPORT LOG</span>
-          <button type="button" onclick="clearLog()" class="btn btn-sm kcui-btn-quiet kcui-row-end">CLEAR</button>
+        <div class="kcui-toolbar kcui-mar-bottom-sm">
+          <span class="kcui-meta">IMPORT LOG</span>
+          <button type="button" onclick="clearLog()" class="kcui-btn kcui-btn-quiet kcui-row-end">CLEAR</button>
         </div>
         <div id="k_log" class="kcui-log-pane"></div>
       </div>
@@ -156,40 +153,38 @@
   </div>
 
 </div>
-<div class="kcui-mar-top-lg">
   <div class="panel kcui-panel">
     <div class="panel-header kcui-panel-header">
       BATCH IMPORT FROM VIEWER URLS
     </div>
     <div class="panel-body kcui-panel-body">
-      <p class="meta" style="font-size:11px; margin-bottom:0.6rem;">
+      <p class="kcui-meta kcui-mar-bottom-md">
         Paste one Kiwix viewer URL per line (e.g. <code>http://host/viewer#zim/Article_Name.123</code>). Blank lines are ignored. Already-imported titles are skipped.
       </p>
       <div class="kcui-grid-input-action kcui-mar-bottom-md">
-        <textarea id="batch_urls" rows="8" class="kg-batch-urls kcui-code-input"
+        <textarea id="batch_urls" rows="8" class="kcui-code-input" aria-label="Kiwix viewer URLs"
           placeholder="http://host:port/viewer#zim/Article_Name.123&#10;http://host:port/viewer#zim/Another_Article.456&#10;...one URL per line"
           ></textarea>
         <div class="kcui-actions--stack">
-          <button class="btn btn-sm btn-primary" type="button" onclick="batchImport()" id="batch_btn">START IMPORT</button>
-          <button type="button" onclick="batchClear()" class="btn btn-sm kcui-btn-quiet">CLEAR LOG</button>
+          <button class="kcui-btn kcui-btn-yellow" type="button" onclick="batchImport(true)" title="Analyse in the background before choosing books to import">Analyse and review</button>
+          <button class="kcui-btn" type="button" onclick="batchImport()" id="batch_btn">Import directly</button>
+          <button type="button" onclick="batchClear()" class="kcui-btn kcui-btn-quiet">CLEAR LOG</button>
         </div>
       </div>
       <div id="batch_status" class="meta kcui-mar-bottom-sm" style="min-height:1.2em;"></div>
       <div id="batch_log_wrap" style="display:none;">
-        <div style="font-size:11px; letter-spacing:0.04em; color:var(--dim); margin-bottom:0.3rem;">IMPORT LOG</div>
+        <div class="kcui-meta kcui-mar-bottom-sm">IMPORT LOG</div>
         <div id="batch_log" class="kcui-log-pane kcui-log-pane--tall"></div>
       </div>
     </div>
   </div>
-</div>
-<div class="kcui-mar-top-lg">
   <div class="panel kcui-panel">
     <div class="panel-header kcui-panel-header">
       GUTENBERG CATALOG
-      <span id="cat_total" class="meta" style="margin-left:auto; font-size:11px;"></span>
+      <span id="cat_total" class="kcui-meta kcui-row-end"></span>
     </div>
     <div class="panel-body kcui-panel-body">
-      <p class="meta" style="font-size:11px; margin-bottom:0.6rem;">
+      <p class="kcui-meta kcui-mar-bottom-md">
         Parses the ZIM's full book index. Select a ZIM first (Reload above), then filter by author name. Leave blank to load all authors.
       </p>
       <div class="kcui-grid-input-2action kcui-mar-bottom-lg">
@@ -198,28 +193,27 @@
           <input id="cat_author" type="text" placeholder="e.g. Dickens, Nietzsche, Anonymous..."
             onkeydown="if(event.key==='Enter') catalogLoad()">
         </div>
-        <button class="btn btn-sm btn-yellow" type="button" onclick="catalogLoad()">SEARCH</button>
-        <button type="button" onclick="catalogAddAllToBatch()" class="btn btn-sm kcui-btn-quiet"
+        <button class="kcui-btn kcui-btn-yellow" type="button" onclick="catalogLoad()">SEARCH</button>
+        <button type="button" onclick="catalogAddAllToBatch()" class="kcui-btn kcui-btn-quiet"
           title="Copy all visible viewer URLs into the Batch Import textarea">ADD ALL TO BATCH</button>
       </div>
       <div id="cat_status" class="meta kcui-mar-bottom-sm" style="min-height:1.2em;"></div>
       <div id="cat_results" class="kcui-scroll-y-xl"></div>
     </div>
   </div>
-</div>
-<div class="kcui-grid-split">
+<div id="k_browse_panel" class="kcui-grid-split" style="display:none;">
 
     <!-- Title browse -->
     <div class="panel kcui-panel">
       <div class="panel-header kcui-panel-header">
         BROWSE BY TITLE
-        <span id="bt_count" class="meta" style="margin-left:auto; font-size:11px;"></span>
+        <span id="bt_count" class="kcui-meta kcui-row-end"></span>
       </div>
       <div class="panel-body kcui-panel-body">
-        <div id="bt_az" class="kcui-actions kcui-mar-bottom-lg"></div>
+        <div id="bt_az" class="kcui-toolbar kcui-mar-bottom-lg"></div>
         <div id="bt_status" class="meta kcui-mar-bottom-sm" style="min-height:1.2em;"></div>
         <div class="kcui-scroll-y-lg">
-          <table>
+          <table class="kcui-table">
             <thead><tr><th>Title</th><th class="kcui-cell-narrow"></th></tr></thead>
             <tbody id="bt_tbody"></tbody>
           </table>
@@ -231,14 +225,13 @@
     <div class="panel kcui-panel">
       <div class="panel-header kcui-panel-header">
         BROWSE BY AUTHOR
-        <span id="ba_count" class="meta" style="margin-left:auto; font-size:11px;"></span>
+        <span id="ba_count" class="kcui-meta kcui-row-end"></span>
       </div>
       <div class="panel-body kcui-panel-body">
-        <p class="meta kcui-mar-bottom-md" style="font-size:11px;">Shows ZIM articles whose title starts with that letter - author pages in Gutenberg are titled e.g. "Dickens, Charles".</p>
-        <div id="ba_az" class="kcui-actions kcui-mar-bottom-lg"></div>
+        <div id="ba_az" class="kcui-toolbar kcui-mar-bottom-lg"></div>
         <div id="ba_status" class="meta kcui-mar-bottom-sm" style="min-height:1.2em;"></div>
         <div class="kcui-scroll-y-lg">
-          <table>
+          <table class="kcui-table">
             <thead><tr><th>Title</th><th class="kcui-cell-narrow"></th></tr></thead>
             <tbody id="ba_tbody"></tbody>
           </table>
@@ -247,7 +240,6 @@
     </div>
 
   </div>
-</div>
 </div>
 {% endblock %}
 
@@ -310,7 +302,7 @@ function kiwixZimSelected() {
   if (zim) {
     panel.style.display = '';
     initBrowsePanel('bt', zim, 'Choose a letter to browse by title.');
-    initBrowsePanel('ba', zim, 'Choose a letter to browse by author.');
+    initBrowsePanel('ba', zim, 'Choose a surname initial, e.g. D for Dickens.');
   } else {
     panel.style.display = 'none';
   }
@@ -323,7 +315,7 @@ function initBrowsePanel(pfx, zim, hint) {
   document.getElementById(pfx + '_status').style.color = 'var(--dim)';
   document.getElementById(pfx + '_az').innerHTML =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map(l =>
-      `<button type="button" style="font-size:11px; padding:2px 6px; min-width:28px;"
+      `<button type="button" class="kcui-btn kcui-btn-sm"
         data-letter="${l}" data-zim="${escHtml(zim)}" data-pfx="${pfx}"
         onclick="kiwixBrowseLetter(this.dataset.letter, this.dataset.zim, this.dataset.pfx, this)">${l}</button>`
     ).join('');
@@ -412,7 +404,7 @@ function buildRows(items, zim, prefix, showSnippet) {
       <td style="font-size:12px;">${escHtml(displayTitle)}</td>
       ${snippetCell}
       <td style="text-align:center;">
-        <button class="btn btn-sm btn-primary" type="button"
+        <button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="button"
           data-title="${escHtml(importTitle)}"
           data-zim="${escHtml(zim)}"
           data-article-url="${escHtml(articleUrl)}"
@@ -445,7 +437,7 @@ async function kiwixImport(title, zimName, articleUrl, rowId) {
   const btn = row ? row.querySelector('button') : null;
   if (btn) { btn.disabled = true; btn.textContent = '...'; }
 
-  const payload = { zim_name: zimName, title: title, kiwix_url: kiwixUrl() };
+  const payload = { zim_name: zimName, title, kiwix_url: kiwixUrl(), catalog: document.getElementById('m_catalog').value };
   if (articleUrl) payload.article_url = articleUrl;
 
   logLine(`-> POST /api/kiwix/import`, 'var(--dim)');
@@ -466,12 +458,17 @@ async function kiwixImport(title, zimName, articleUrl, rowId) {
     try { body = await resp.json(); } catch(je) { body = null; logLine(`  (could not parse response JSON: ${je.message})`, 'var(--amber)'); }
 
     if (resp.ok) {
-      logLine(`  id: ${body && body.id} - "${body && body.title}"`, 'var(--green)');
+      logLine(`  id: ${body.route_id} - "${body.title}"`, 'var(--green)');
       if (btn) {
         btn.textContent = ' Done';
         btn.style.color = 'var(--green)';
         const td = row.querySelector('td:first-child');
-        if (td && body && body.id) td.innerHTML += ` <a href="/ui/library/${body.id}" style="font-size:11px; color:var(--blue);">-> view</a>`;
+        if (td && body.route_id) {
+          const link = document.createElement('a');
+          link.href = `/ui/library/${body.route_id}`;
+          link.textContent = ` View ${body.route_id}`;
+          td.append(link);
+        }
       }
     } else {
       const msg = (body && body.detail) || `Error ${resp.status}`;
@@ -509,14 +506,14 @@ async function kiwixImportViewerUrl() {
     const resp = await fetch(libraryApiUrl('/api/kiwix/import/viewer'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ viewer_url: raw }),
+      body: JSON.stringify({ viewer_url: raw, catalog: document.getElementById('m_catalog').value }),
     });
     logLine(`<- HTTP ${resp.status}`, resp.ok ? 'var(--green)' : 'var(--red)');
     let body;
     try { body = await resp.json(); } catch(je) { body = null; }
     if (resp.ok) {
-      logLine(`  id: ${body && body.id} - "${body && body.title}"`, 'var(--green)');
-      setStatus(` Imported: ${body && body.title}`, 'var(--green)');
+      logLine(`  id: ${body.route_id} - "${body.title}"`, 'var(--green)');
+      setStatus(` Imported: ${body.title} (${body.route_id})`, 'var(--green)');
       document.getElementById('k_viewer_url').value = '';
     } else {
       const msg = (body && body.detail) || `Error ${resp.status}`;
@@ -597,7 +594,7 @@ function catalogRender(data, zim) {
           <a href="${vu}" style="color:var(--text); text-decoration:none;" title="Open in Kiwix viewer">${t}</a>
         </td>
         <td style="text-align:center; width:70px; padding:3px;">
-          <button class="btn btn-sm btn-primary" type="button"
+          <button class="kcui-btn kcui-btn-sm kcui-btn-primary" type="button"
             data-title="${t}" data-zim="${escHtml(zim)}"
             data-article-url="${ap}" data-row="${rid}"
             onclick="kiwixImport(this.dataset.title, this.dataset.zim, this.dataset.articleUrl, this.dataset.row)">
@@ -611,7 +608,7 @@ function catalogRender(data, zim) {
         Author: ${authorHtml}
         <span class="meta" style="font-weight:normal; margin-left:0.5rem;">${g.books.length} work${g.books.length !== 1 ? 's' : ''}</span>
       </div>
-      <table style="width:100%;"><tbody>${rows}</tbody></table>
+      <table class="kcui-table"><tbody>${rows}</tbody></table>
     </div>`;
   }).join('');
   document.getElementById('cat_results').innerHTML = html;
@@ -651,7 +648,7 @@ function batchClear() {
   document.getElementById('batch_status').textContent = '';
 }
 
-async function batchImport() {
+async function batchImport(review = false) {
   const ta  = document.getElementById('batch_urls');
   const btn = document.getElementById('batch_btn');
   const stat = document.getElementById('batch_status');
@@ -666,10 +663,10 @@ async function batchImport() {
   batchLog(`-> Starting batch import of ${urls.length} URL(s)`, 'var(--dim)');
 
   try {
-    const resp = await fetch(libraryApiUrl('/api/kiwix/import/viewer/batch'), {
+    const resp = await fetch(libraryApiUrl(review ? '/api/kiwix/import/review' : '/api/kiwix/import/viewer/batch'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls }),
+      body: JSON.stringify({ urls, catalog: document.getElementById('m_catalog').value }),
     });
     let data;
     try { data = await resp.json(); } catch(je) { data = null; }
@@ -682,6 +679,10 @@ async function batchImport() {
       return;
     }
 
+    if (review) {
+      location.assign(data.url);
+      return;
+    }
     const results = data.results || [];
     for (const r of results) {
       if (r.status === 'ok') {
@@ -705,7 +706,7 @@ async function batchImport() {
     stat.style.color = 'var(--red)';
   } finally {
     btn.disabled = false;
-    btn.textContent = 'START IMPORT';
+    btn.textContent = 'Import directly';
   }
 }
 </script>

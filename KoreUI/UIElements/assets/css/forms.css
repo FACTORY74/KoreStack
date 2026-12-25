@@ -173,6 +173,13 @@ a.kcui-btn,
   min-height: var(--kcui-control-height);
 }
 
+/* Links inherit the page's text leading, unlike native buttons. */
+:is(.kcui-field-action-row, .kcui-grid-input-action, .kcui-grid-input-2action) .kcui-btn {
+  line-height: var(--kcui-leading-dense);
+  white-space: normal;
+  text-align: center;
+}
+
 :where(.kcui-shell-bg) button:where(:not(.kcui-tag):not(.kcui-icon-button):not(.kcui-btn-icon)):hover:where(:not(:disabled)),
 .kcui-shell-bg .btn:hover:where(:not(:disabled)),
 .kcui-btn:hover:where(:not(:disabled)) {

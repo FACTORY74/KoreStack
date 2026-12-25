@@ -440,14 +440,14 @@
   display: grid;
   gap: 0.5rem;
   align-items: end;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .kcui-grid-input-2action {
   display: grid;
   gap: 0.5rem;
   align-items: end;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 
 .kcui-row-end {

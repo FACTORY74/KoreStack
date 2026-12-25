@@ -9,25 +9,22 @@
     SEARCH BOOKS
   </div>
   <div class="panel-body kcui-panel-body">
-    <form action="/ui/library/search" method="get">
+    <form id="search-books" action="/ui/library/search" method="get">
       <p class="meta kcui-mar-bottom-sm">Bare terms use AND by default. Use quotes, OR or |, NOT, and parentheses for text search. Metadata fields can still be combined separately.</p>
       <div class="kcui-search-row">
         <input type="search" name="q" value="{{ q }}" placeholder="full-text search...">
         <button class="btn btn-sm btn-yellow" type="submit">SEARCH</button>
       </div>
       <div class="kcui-filter-row kcui-mar-top-md">
-        <label class="kcui-filter-label">
-          Catalog
-          <select name="catalog">
-            <option value=""{% if not catalog %} selected{% endif %}>all</option>
-            {% for cat in (catalogs or []) %}
-            <option value="{{ cat.id }}"{% if catalog == cat.id %} selected{% endif %}>{{ cat.label }}</option>
-            {% endfor %}
-          </select>
-        </label>
+        <span class="meta">Collections (none = all)</span>
+        {% for cat in catalogs %}
+        <label><input type="checkbox" name="catalogs" value="{{ cat.id }}" {% if cat.id in selected %}checked{% endif %}> {{ cat.label }}</label>
+        {% endfor %}
+      </div>
+      <div class="kcui-filter-row kcui-mar-top-md">
         <label class="kcui-filter-label">
           Author
-          <input type="text" name="author" value="{{ author }}" style="width:140px;">
+          <input name="author" list="authors" value="{{ author }}" style="width:140px;">
         </label>
         <label class="kcui-filter-label">
           Title
@@ -36,7 +33,7 @@
         <label class="kcui-filter-label">
           Year
           <div class="num-stepper">
-            <input type="number" name="year" value="{{ year }}" min="1000" max="2100" style="width:62px;">
+            <input type="number" name="year" value="{{ year }}" max="2100" style="width:62px;">
             <div class="stepper-btns">
               <button type="button" tabindex="-1" onmousedown="event.preventDefault()" onclick="stepNum(this,1)" aria-label="Increase"><span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/chevron-up-svgrepo-com.svg)"></span></button>
               <button type="button" tabindex="-1" onmousedown="event.preventDefault()" onclick="stepNum(this,-1)" aria-label="Decrease"><span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/chevron-down-svgrepo-com.svg)"></span></button>
@@ -49,8 +46,10 @@
         </label>
         <label class="kcui-filter-label">
           Genre
-          <input type="text" name="genre" value="{{ genre }}" style="width:120px;">
+          <input name="genre" list="genres" value="{{ genre }}" style="width:120px;">
         </label>
+        <label class="kcui-filter-label">Subject<input name="subject" list="subjects" value="{{ subject }}"></label>
+        <label class="kcui-filter-label">Century (− for BCE)<input type="number" name="century" list="centurys" value="{{ century }}" style="width:85px;"></label>
         <label class="kcui-filter-label">
           Limit
           <div class="num-stepper">
@@ -62,9 +61,34 @@
           </div>
         </label>
       </div>
+      <details class="kcui-mar-top-md">
+        <summary>Browse by subject, author, century or genre</summary>
+        {% for field, counts in facets.items() %}
+        <datalist id="{{ field }}s">
+          {% for value, count in counts.items() %}<option value="{{ value }}">{{ count }} works</option>{% endfor %}
+        </datalist>
+        <details><summary>{{ field|capitalize }} ({{ counts|length }})</summary>
+          <div style="max-height:14rem;overflow:auto;">
+          {% for value, count in counts.items() %}
+          <button type="button" class="btn btn-sm" data-field="{{ field }}" value="{{ value }}">{{ value }} ({{ count }})</button>
+          {% endfor %}
+          </div>
+        </details>
+        {% endfor %}
+      </details>
+      <button class="btn btn-sm kcui-mar-top-md" id="save-query" type="button">Save search</button>
+      <a href="/ui/library/search">Clear filters</a>
     </form>
+    {% for item in saved %}
+    <p><a href="?{{ item.query }}">{{ item.name }}</a> <button class="btn btn-sm" data-forget="{{ item.id }}">Delete search</button></p>
+    {% endfor %}
+    <p id="search-message" role="status"></p>
   </div>
 </div>
+<section id="comparison" hidden class="panel kcui-panel">
+  <h3 class="panel-header kcui-panel-header">Compare passages across searches</h3>
+  <div id="pinned" class="panel-body kcui-panel-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem"></div>
+</section>
 
 {% if searched %}
 <div class="panel kcui-panel">
@@ -98,7 +122,15 @@
           <td class="meta">{{ r.language or "-" }}</td>
           <td class="meta">{{ r.genre or "-" }}</td>
           <td class="meta" style="font-size:11px; font-style:italic;">
-            {{ r.snippet or "" }}
+            {% if r.quote %}
+            <p>{{ r.snippet }}</p>
+            <p>{{ r.citation }}</p>
+            {% if r.chapter_url %}<a href="{{ r.chapter_url }}">Chapter</a> · {% endif %}
+            <a href="{{ r.passage_url }}">Jump to passage</a>
+            <button class="btn btn-sm" data-pin="{{ loop.index0 }}">Compare</button>
+            <button class="btn btn-sm" data-copy="{{ loop.index0 }}">Copy citation</button>
+            <button class="btn btn-sm" data-more="{{ r.route_id }}">More passages</button>
+            {% else %}Metadata match{% endif %}
           </td>
         </tr>
         {% endfor %}
@@ -107,8 +139,90 @@
     {% else %}
     <p class="meta kcui-result-empty">no results found</p>
     {% endif %}
+    {% if offset %}<a href="?{{ prev_query }}">Previous</a>{% endif %}
+    {% if results|length == limit %}<a href="?{{ next_query }}">Next</a>{% endif %}
   </div>
 </div>
 {% endif %}
 </div>
+<script>
+(() => {
+  const form = document.querySelector('#search-books');
+  const message = document.querySelector('#search-message');
+  const hits = {{ results|tojson }};
+  const key = 'korelibrary.compare';
+  let pins = JSON.parse(sessionStorage.getItem(key) || '[]');
+  const element = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    return el;
+  };
+  function draw() {
+    const list = document.querySelector('#pinned');
+    list.replaceChildren();
+    document.querySelector('#comparison').hidden = !pins.length;
+    pins.forEach((hit,i) => {
+      const card = document.createElement('article');
+      const remove = element('button', 'Remove');
+      remove.className = 'btn btn-sm';
+      remove.dataset.remove = i;
+      const link = element('a', hit.citation);
+      if (hit.passage_url.startsWith('/ui/library/')) link.href = hit.passage_url;
+      card.append(link, element('p', hit.quote), remove);
+      list.append(card);
+    });
+    sessionStorage.setItem(key, JSON.stringify(pins));
+  }
+  draw();
+  document.addEventListener('click', async event => {
+    const btn = event.target.closest('button');
+    if (!btn) return;
+    const d = btn.dataset;
+    try {
+      if (d.field) {
+        form.elements.namedItem(d.field).value = btn.value;
+        form.requestSubmit();
+      } else if (btn.id === 'save-query' || d.forget) {
+        const name = d.forget ? null : prompt('Name this search (same name replaces existing search)');
+        if (!d.forget && !name) return;
+        const query = new URLSearchParams(new FormData(form)).toString();
+        const response = await fetch('/api/saved-searches' + (d.forget ? '/' + d.forget : ''), {
+          method: d.forget ? 'DELETE' : 'POST', headers:{'Content-Type':'application/json'},
+          body: d.forget ? undefined : JSON.stringify({name, query})
+        });
+        if (!response.ok) throw Error((await response.json()).detail);
+        location.search = query;
+      } else if (d.more) {
+        const response = await fetch('/api/passages?' + new URLSearchParams({book_id:d.more, q:{{ q|tojson }}}));
+        if (!response.ok) throw Error('Cannot load passages');
+        const more = await response.json();
+        for (const hit of more.slice(1)) {
+          const link = element('a', hit.citation);
+          link.href = hit.passage_url;
+          const compare = element('button', 'Compare');
+          compare.className = 'btn btn-sm';
+          compare.dataset.pin = hits.push(hit)-1;
+          btn.parentElement.append(element('p', hit.snippet), link, compare);
+        }
+        btn.textContent = more.length > 1 ? 'Loaded' : 'No more passages';
+        btn.disabled = true;
+      } else if (d.copy) {
+        const hit = hits[d.copy];
+        const text = `${hit.quote}\n— ${hit.citation}\n${location.origin}${hit.passage_url}`;
+        if (navigator.clipboard) await navigator.clipboard.writeText(text);
+        else prompt('Copy citation', text);
+        btn.textContent = 'Copied';
+      } else if (d.pin) {
+        const {citation,quote,passage_url} = hits[d.pin];
+        if (!pins.some(p => p.citation === citation)) pins.push({citation,quote,passage_url});
+        draw();
+        document.querySelector('#comparison').scrollIntoView();
+      } else if (d.remove) {
+        pins.splice(Number(d.remove),1);
+        draw();
+      }
+    } catch (error) {message.textContent = error.message;}
+  });
+})();
+</script>
 {% endblock %}

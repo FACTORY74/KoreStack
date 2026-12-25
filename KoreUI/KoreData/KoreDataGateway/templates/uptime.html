@@ -36,8 +36,8 @@
             <span class="kcui-field__label">URL to monitor hourly (UTC)</span>
             <input id="uptime-url" type="url" value="{{ target_url }}" placeholder="https://example.com/health" autocomplete="url" aria-describedby="uptime-status">
           </label>
-          <div class="kcui-field-action-row__actions">
-            <button id="uptime-save" type="submit">Save URL</button>
+          <div class="kcui-field-action-row__actions kcui-toolbar">
+            <button id="uptime-save" class="kcui-btn" type="submit">Save URL</button>
           </div>
         </div>
         <div class="uptime-status kcui-field__hint" id="uptime-status" role="status" aria-live="polite">{% if target_url %}One HTTP GET is recorded each UTC hour. HTTP 2xx and 3xx responses count as available.{% else %}Save an HTTP(S) URL to begin hourly uptime monitoring.{% endif %}</div>

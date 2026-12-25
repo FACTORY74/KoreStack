@@ -3,58 +3,123 @@
 {% block main_class %}kcui-main{% endblock %}
 
 {% block content %}
-<div class="kcui-page kcui-page--narrow kcui-stack">
-<div class="panel kcui-panel" style="margin-bottom:1rem;">
+<style>
+  .book-page { --reader-top: 94px; grid-template-columns: minmax(0, 1fr); }
+  #reading-tools { position: sticky; top: var(--bars-height,82px); z-index: 2; background: var(--surface); }
+  #reading-tools .kcui-panel-toolbar { flex-wrap: wrap; }
+  #reading-tools :is(select,input) { width: min(14rem,100%); min-width: 0; }
+  #reading-tools [hidden] { display:none; }
+  #reading-status.failed { color: var(--danger); }
+  #book-body { margin:auto; }
+  ::highlight(saved) { background:#ffd966; color:#231502; }
+  ::highlight(found) { background:#78e7ed; color:#042631; }
+  body.focus-reader :is(#topbar,#app-bar,.book-page > .panel,#contents,.book-reader .panel-header) { display:none; }
+  body.focus-reader .book-reader:has(#contents) { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
+  #mark-note { white-space:pre-wrap; max-height:5rem; overflow:auto; overflow-wrap:anywhere; }
+  #reader-options { max-height:35vh; overflow:auto; }
+  .book-reader { display: grid; gap: var(--kcui-gap-panel); grid-template-columns: minmax(0, 1fr); }
+  .book-reader:has(#contents:not([hidden])) { grid-template-columns: minmax(240px, 26%) minmax(0, 1fr); }
+  #contents { position: sticky; top: var(--reader-top); align-self: start; z-index: 1; }
+  #contents[hidden], #book-body [hidden] { display: none; }
+  #contents summary { cursor: pointer; justify-content: space-between; }
+  #contents summary::after { content: '+'; }
+  #contents[open] summary::after { content: '-'; }
+  #chapters { max-height: calc(100dvh - var(--reader-top) - 58px); overflow-y: auto; overscroll-behavior: contain; }
+  #chapters a { display: block; padding: 7px var(--kcui-gap-panel); line-height: 1.45;
+    font-size: var(--kcui-text-body-sm); overflow-wrap: anywhere; border-left: 3px solid transparent; color: var(--text); }
+  #chapters a:hover, #chapters a[aria-current] { background: var(--surface-2); color: var(--accent); }
+  #chapters a[aria-current] { border-color: var(--accent); }
+  #book-body [id] { scroll-margin-top: var(--reader-top); }
+  @media (max-width: 760px) {
+    #reading-tools { max-height:40dvh; overflow:auto; }
+    #reading-tools .kcui-panel-toolbar { padding:4px; gap:4px; }
+    .book-reader:has(#contents:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+    .book-reader:has(#contents:not([hidden])) { grid-template-rows: auto 1fr; }
+    #chapters { max-height: 42dvh; }
+    #book-body [id] { scroll-margin-top: calc(var(--reader-top) + 50px); }
+  }
+</style>
+<div class="kcui-page kcui-page--narrow kcui-stack book-page">
+<div class="panel kcui-panel">
   <div class="panel-header kcui-panel-header">
     BOOK {{ book.route_id or book.id }}
+    <a href="/ui/library/collections?catalog={{ book.catalog }}&amp;health=true#quality-{{ book.id }}">Quality</a>
     <a href="/ui/library/{{ book.route_id or book.id }}/edit" style="margin-left:auto; font-size:11px; color:var(--dim);">EDIT</a>
   </div>
   <div class="panel-body kcui-panel-body">
-    <p style="font-size:1.1rem; color:var(--text); margin-bottom:1rem; line-height:1.4; font-weight:600;">{{ book.title }}</p>
-
-    <div style="display:flex; flex-direction:column; gap:0.35rem;">
-      <div class="kv">
-        <span class="kv-key">author</span>
-        <span class="kv-val {% if not book.author %}meta{% endif %}">{{ book.author or "-" }}</span>
-      </div>
-      <div class="kv">
-        <span class="kv-key">year</span>
-        <span class="kv-val {% if not book.year %}meta{% endif %}">{{ book.year or "-" }}</span>
-      </div>
-      <div class="kv">
-        <span class="kv-key">language</span>
-        <span class="kv-val {% if not book.language %}meta{% endif %}">{{ book.language or "-" }}</span>
-      </div>
-      <div class="kv">
-        <span class="kv-key">genre</span>
-        <span class="kv-val {% if not book.genre %}meta{% endif %}">{{ book.genre or "-" }}</span>
-      </div>
-      <div class="kv">
-        <span class="kv-key">catalog</span>
-        <span class="kv-val meta">{{ book.catalog or "local" }}</span>
-      </div>
-      {% if book.source %}
-      <div class="kv">
-        <span class="kv-key">source</span>
-        <span class="kv-val meta">{{ book.source }}</span>
-      </div>
-      {% endif %}
-      {% if book.word_count %}
-      <div class="kv">
-        <span class="kv-key">word count</span>
-        <span class="kv-val meta">{{ "{:,}".format(book.word_count) }}</span>
-      </div>
-      {% endif %}
-      {% if book.notes %}
-      <div class="kv" style="align-items:flex-start;">
-        <span class="kv-key">notes</span>
-        <span class="kv-val meta" style="font-style:italic;">{{ book.notes }}</span>
-      </div>
-      {% endif %}
-    </div>
+    <p style="margin:0; line-height:1.6; overflow-wrap:anywhere;">
+      <strong style="font-size:1.1rem;">{{ book.title }}</strong>
+      {% for label, value in [('author', book.author), ('year', book.year), ('language', book.language),
+                              ('genre', book.genre), ('catalog', book.catalog or 'local'), ('source', book.source)] if value %}
+        <span class="kcui-meta">&middot; {{ label }}:</span>&nbsp;{{ value }}
+      {% endfor %}
+      {% if book.word_count %}&middot; {{ "{:,}".format(book.word_count) }}&nbsp;words{% endif %}
+      {% if book.notes %}<span class="kcui-meta">&middot; notes:</span> <em>{{ book.notes }}</em>{% endif %}
+      {% for key, value in (book.metadata or {}).items() if value %}
+        <span class="kcui-meta"> · {{ key|replace('_',' ') }}:</span> {{ value|join(', ') if value is sequence and value is not string else value }}
+      {% endfor %}
+    </p>
   </div>
 </div>
 
+{% if book.body %}
+<section id="reading-tools" class="kcui-panel" aria-label="Reading tools">
+  <div class="kcui-panel-toolbar">
+    <button type="button" class="kcui-btn kcui-btn-sm" id="book-start">Start</button>
+    {% if chapter %}
+    <a class="kcui-btn kcui-btn-sm" href="{{ request.url.path }}">Full book</a>
+    <select aria-label="Chapter" data-kcui-navigate style="max-width:16rem">
+      {% for offset,title,anchor in sections %}
+      <option value="?chapter={{ loop.index }}" {% if chapter == loop.index %}selected{% endif %}>{{ title }}</option>
+      {% endfor %}
+    </select>
+    {% if chapter > 1 %}<a class="kcui-btn kcui-btn-sm" href="?chapter={{ chapter - 1 }}">Previous chapter</a>{% endif %}
+    {% if chapter < sections|length %}<a class="kcui-btn kcui-btn-sm" href="?chapter={{ chapter + 1 }}">Next chapter</a>{% endif %}
+    {% else %}
+    {% if sections %}<a class="kcui-btn kcui-btn-sm" href="?chapter=1">Chapter mode</a>{% endif %}
+    <button class="kcui-btn kcui-btn-sm" id="prev-chapter" disabled>Previous chapter</button>
+    <button class="kcui-btn kcui-btn-sm" id="next-chapter" disabled>Next chapter</button>
+    {% endif %}
+    <button class="kcui-btn kcui-btn-sm" id="show-options" aria-expanded="false">Find / Aa</button>
+    <button class="kcui-btn kcui-btn-sm" id="focus-mode" aria-pressed="false">Focus</button>
+  </div>
+  <div id="reader-options" hidden>
+    <form class="kcui-panel-toolbar" id="find">
+      <input type="search" placeholder="Find in {{ 'chapter' if chapter else 'book' }}" aria-label="Find in {{ 'chapter' if chapter else 'book' }}">
+      <button class="kcui-btn kcui-btn-sm">Next match</button>
+      <button type="button" class="kcui-btn kcui-btn-sm" id="prev-match">Previous match</button>
+      <output></output>
+    </form>
+    <form class="kcui-panel-toolbar" id="prefs">
+      <label>Size <select name="fontSize"><option value="">Default (12px)</option>{% for n in (14,16,18,20,24,28,32) %}<option>{{ n }}px</option>{% endfor %}</select></label>
+      <label>Spacing <select name="lineHeight"><option value="">Default (1.8)</option><option>1.3</option><option>1.6</option><option>2</option></select></label>
+      <label>Width <select name="maxWidth"><option value="">Full width</option><option>50ch</option><option>70ch</option></select></label>
+    </form>
+  </div>
+  <div class="kcui-panel-toolbar">
+    <button type="button" class="kcui-btn kcui-btn-sm" id="mark-here">Bookmark</button>
+    <button class="kcui-btn kcui-btn-sm" id="annotate">Highlight / note</button>
+    <select id="bookmarks" aria-label="Go to saved passage" disabled><option value="">Saved passages</option></select>
+    <a class="kcui-btn kcui-btn-sm" href="/ui/library/saved">All books’ marks</a>
+    <button type="button" class="kcui-btn kcui-btn-sm" id="go-mark" disabled>Go</button>
+    <button type="button" class="kcui-btn kcui-btn-sm" id="remove-mark" disabled>Remove</button>
+    <span class="kcui-toolbar__spacer"></span>
+    <span id="reading-status" class="kcui-meta" role="status"></span>
+  </div>
+  <div id="mark-note"></div>
+  <form class="kcui-panel-toolbar" id="mark-form" hidden>
+    <input aria-label="Bookmark name" required maxlength="120" pattern=".*\S.*" placeholder="Bookmark name">
+    <textarea aria-label="Note" placeholder="Optional note" maxlength="4000" hidden></textarea>
+    <button class="kcui-btn kcui-btn-sm">Save</button>
+    <button type="button" class="kcui-btn kcui-btn-sm" id="cancel-mark">Cancel</button>
+  </form>
+</section>
+{% endif %}
+<div class="book-reader">
+<details id="contents" class="kcui-panel" hidden>
+  <summary class="kcui-panel-header">Contents <span class="kcui-tag kcui-tag--dim" id="chapter-count"></span></summary>
+  <nav id="chapters" aria-label="Book contents"></nav>
+</details>
 <div class="panel kcui-panel">
   <div class="panel-header kcui-panel-header">
     BODY TEXT
@@ -69,46 +134,428 @@
   </div>
   <div class="panel-body kcui-panel-body" style="padding:0;">
     {% if book.body %}
-    <div id="book-body" class="scrollable-body book-md"></div>
-    <script>const _bookRaw = {{ book.body | tojson }};</script>
+    <div id="book-body" class="scrollable-body book-md">{{ rendered }}</div>
     {% else %}
     <p class="meta" style="padding:var(--kcui-gap-panel);">no body text</p>
     {% endif %}
   </div>
 </div>
+</div>
 
 {% if book.body %}
-<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <script>
-  marked.use({ breaks: false, gfm: true });
   const container = document.getElementById('book-body');
-  container.innerHTML = marked.parse(_bookRaw);
+  const chapterMode = {{ (chapter is not none)|tojson }};
 
-  function scrollToId(id) {
-    const target = document.getElementById(id);
-    if (!target) return;
-    const bar = document.querySelector('.kcui-topbar') || document.querySelector('header');
-    const offset = bar ? bar.getBoundingClientRect().height + 12 : 12;
-    const y = target.getBoundingClientRect().top + window.scrollY - offset;
-    window.scrollTo({ top: y, behavior: 'smooth' });
+  const contents = document.getElementById('contents');
+  const chapters = document.getElementById('chapters');
+  const narrow = matchMedia('(max-width: 760px)');
+  const targets = new Map([...container.querySelectorAll('[id]')].map(node => [node.id, node]));
+  const entries = new Map();
+
+  function fragment(hash) {
+    try { return decodeURIComponent(hash.slice(1)); }
+    catch (error) {
+      if (!(error instanceof URIError)) throw error;
+      return hash.slice(1);
+    }
   }
 
-  // Handle page-load fragment - defer until after browser layout
-  if (window.location.hash) {
-    requestAnimationFrame(function() {
-      scrollToId(decodeURIComponent(window.location.hash.slice(1)));
+  function addChapter(id, label, target) {
+    if (!target || !label || entries.has(id)) return;
+    const link = document.createElement('a');
+    link.href = '#' + encodeURIComponent(id);
+    link.textContent = label;
+    chapters.append(link);
+    entries.set(id, {link, target});
+  }
+
+  // Gutenberg editions use quoted paragraphs, tables (sometimes with a separate title cell), or lists.
+  const caption = [...container.querySelectorAll('h1,h2,h3,h4,h5,h6,p')].find(
+    node => /^(table of )?contents[.:]?$/i.test(node.textContent.trim())
+  );
+  if (caption) {
+    const blocks = [];
+    let block = caption.closest('blockquote') || caption.nextElementSibling;
+    while (block?.matches('table,blockquote,ol,ul,p') && block.querySelector('a[href^="#"]')) {
+      blocks.push(block);
+      if (!block.matches('p')) break;
+      block = block.nextElementSibling;
+    }
+    for (const part of blocks) {
+      const links = [...part.querySelectorAll('a[href^="#"]')];
+      for (const link of links) {
+        const id = fragment(link.hash);
+        const row = link.closest('tr');
+        const label = row && row.querySelectorAll('a').length === 1
+          ? [...row.cells].map(cell => cell.textContent.trim()).filter(Boolean).join(' ')
+          : link.textContent.trim();
+        if (!part.contains(targets.get(id))) addChapter(id, label, targets.get(id));
+      }
+    }
+    // Leave mixed prose or incomplete navigation intact in the reading copy.
+    function navigationOnly(part) {
+      if (part.querySelector('[id]') || [...part.querySelectorAll('a')].some(a => !entries.has(fragment(a.hash)))) return false;
+      if (part.matches('table')) return [...part.rows].every(row => !row.textContent.trim() || row.querySelector('a'));
+      const copy = part.cloneNode(true);
+      copy.querySelectorAll('a').forEach(a => a.remove());
+      const remainder = copy.textContent.trim();
+      return !remainder || remainder === caption.textContent.trim();
+    }
+    if (entries.size && blocks.every(navigationOnly)) {
+      caption.hidden = true;
+      blocks.forEach(part => { part.hidden = true; });
+    }
+  }
+  if (!entries.size) {
+    const headings = [...container.querySelectorAll('h1,h2,h3')].filter(h => h !== caption && h.textContent.trim());
+    if (headings.length > 1) headings.forEach((heading, index) => {
+      const anchor = heading.querySelector('[id]') || heading;
+      if (!anchor.id) {
+        let id = `book-section-${index + 1}`;
+        while (targets.has(id)) id += '-';
+        anchor.id = id;
+      }
+      targets.set(anchor.id, anchor);
+      addChapter(anchor.id, heading.textContent.trim(), anchor);
     });
   }
 
-  // Intercept TOC #fragment link clicks and scroll inside the container
-  container.addEventListener('click', function(e) {
-    const a = e.target.closest('a[href^="#"]');
-    if (!a) return;
-    const id = decodeURIComponent(a.getAttribute('href').slice(1));
-    if (!document.getElementById(id)) return;
-    e.preventDefault();
-    scrollToId(id);
+  const page = container.closest('.book-page');
+  const bars = ['topbar', 'app-bar'].map(id => document.getElementById(id));
+  const tools = document.getElementById('reading-tools');
+  function measureBars() {
+    const height = bars.reduce((sum, bar) => sum + bar.offsetHeight, 0);
+    page.style.setProperty('--bars-height', `${height}px`);
+    page.style.setProperty('--reader-top', `${height + tools.offsetHeight + 12}px`);
+  }
+  measureBars();
+  const resize = new ResizeObserver(measureBars);
+  bars.forEach(bar => resize.observe(bar));
+  resize.observe(tools);
+  function readingTop() {
+    return bars[1].getBoundingClientRect().bottom + tools.offsetHeight + 12 +
+      (narrow.matches && contents.offsetHeight ? 50 : 0);
+  }
+
+  if (entries.size && !chapterMode) {
+    contents.hidden = false;
+    contents.open = !narrow.matches;
+    narrow.addEventListener('change', () => { contents.open = !narrow.matches; });
+    document.getElementById('chapter-count').textContent = entries.size;
+    chapters.addEventListener('click', event => {
+      if (narrow.matches && event.target.closest('a')) contents.open = false;
+    });
+    const ordered = [...entries.values()].sort((a, b) =>
+      a.target.compareDocumentPosition(b.target) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    let active;
+    function trackChapter(event) {
+      const top = readingTop() + 20;
+      let low = 0, high = ordered.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (ordered[mid].target.getBoundingClientRect().top <= top) low = mid + 1;
+        else high = mid;
+      }
+      const link = ordered[low - 1]?.link;
+      const previous = document.getElementById('prev-chapter');
+      const next = document.getElementById('next-chapter');
+      previous.disabled = low < 2;
+      next.disabled = low === ordered.length;
+      previous.onclick = () => ordered[low - 2].link.click();
+      next.onclick = () => ordered[low].link.click();
+      if (active === link && event?.type !== 'toggle') return;
+      active?.removeAttribute('aria-current');
+      active = link;
+      if (!active) return;
+      active.setAttribute('aria-current', 'location');
+      if (!contents.open) return;
+      const offset = active.getBoundingClientRect().top - chapters.getBoundingClientRect().top;
+      if (offset < 0 || offset + active.offsetHeight > chapters.clientHeight) {
+        chapters.scrollTop += offset - chapters.clientHeight / 2;
+      }
+    }
+    window.addEventListener('scroll', trackChapter, {passive:true});
+    contents.addEventListener('toggle', trackChapter);
+    trackChapter();
+  }
+  const readingURL = '/api/reading/' + encodeURIComponent({{ book.route_id|tojson }});
+  const statusText = document.getElementById('reading-status');
+  const marks = document.getElementById('bookmarks');
+  const go = document.getElementById('go-mark');
+  const remove = document.getElementById('remove-mark');
+  const markForm = document.getElementById('mark-form');
+  const markName = markForm.querySelector('input');
+  const blocks = [...container.firstElementChild.children].filter(node => node.getClientRects().length);
+  const locations = new Map();
+  let pendingMark;
+  const byId = id => document.getElementById(id);
+  const note = markForm.querySelector('textarea');
+  const params = new URLSearchParams(location.search);
+  const options = byId('reader-options');
+  byId('show-options').onclick = () => {
+    options.hidden = !options.hidden;
+    byId('show-options').setAttribute('aria-expanded', String(!options.hidden));
+    measureBars();
+  };
+  const prefs = byId('prefs');
+  function applyPrefs() {
+    for (const field of prefs.elements) container.style[field.name] = field.value;
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem('library.preferences') || '{}');
+    for (const field of prefs.elements) if (saved[field.name]) field.value = saved[field.name];
+  } catch {}
+  applyPrefs();
+  prefs.onchange = () => {
+    const here = position();
+    applyPrefs();
+    jump(here);
+    try { localStorage.setItem('library.preferences', JSON.stringify(Object.fromEntries(new FormData(prefs)))); }
+    catch { feedback('Preferences apply to this page only.'); }
+  };
+  byId('focus-mode').onclick = () => {
+    const here = position();
+    const focus = document.body.classList.toggle('focus-reader');
+    byId('focus-mode').setAttribute('aria-pressed', String(focus));
+    byId('focus-mode').textContent = focus ? 'Exit focus' : 'Focus';
+    measureBars();
+    jump(here);
+  };
+
+  // Keep a text-to-DOM map so searches and highlights can cross inline markup
+  // without rewriting the book or invalidating its navigation targets.
+  let text = '';
+  const pieces = [], starts = [];
+  blocks.forEach((block, index) => {
+    starts.push(text.length);
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.previousSibling?.nodeName === 'BR') text += '\n';
+      pieces.push({node, index, start:text.length});
+      text += node.data;
+    }
+    text += '\n';
   });
+  function pieceAt(offset) {
+    let lo = 0, hi = pieces.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pieces[mid].start <= offset) lo = mid + 1;
+      else hi = mid;
+    }
+    return pieces[lo - 1];
+  }
+  function rangeAt(start, length) {
+    const first = pieceAt(start), last = pieceAt(start + length - 1);
+    const range = document.createRange();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, start + length - last.start);
+    return range;
+  }
+  function matches(query) {
+    const literal = query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    return literal ? text.matchAll(new RegExp(literal, 'gi')) : [];
+  }
+  function relocate(mark) {
+    if (!mark.quote) return;
+    const at = mark.text_offset ?? starts[mark.block] ?? 0;
+    if (text.startsWith(mark.quote, at)) return rangeAt(at, mark.quote.length);
+    let best;
+    for (const match of matches(mark.quote)) {
+      if (!best || Math.abs(match.index - at) < Math.abs(best.index - at)) best = match;
+    }
+    if (best) return rangeAt(best.index, best[0].length);
+  }
+  function showRange(range, highlight) {
+    if (narrow.matches) contents.open = false;
+    if (highlight) {
+      if (CSS.highlights) CSS.highlights.set('found', new Highlight(range));
+      else {
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      }
+    }
+    window.scrollBy(0, range.getBoundingClientRect().top - readingTop() - 4);
+  }
+  const find = byId('find'), query = find.querySelector('input');
+  let hits = [], current = -1;
+  function search(step) {
+    if (current === -1) {
+      hits = [];
+      for (const hit of matches(query.value)) hits.push([hit.index, hit[0].length]);
+    }
+    if (hits.length) {
+      current = current < 0 ? (step > 0 ? 0 : hits.length - 1) : (current + step + hits.length) % hits.length;
+      showRange(rangeAt(...hits[current]), true);
+    }
+    find.querySelector('output').textContent = hits.length ? `${current + 1} / ${hits.length}` : 'No matches';
+  }
+  query.oninput = () => {
+    current = -1;
+    CSS.highlights?.delete('found');
+    find.querySelector('output').textContent = '';
+  };
+  find.onsubmit = event => { event.preventDefault(); search(1); };
+  byId('prev-match').onclick = () => search(-1);
+
+  function feedback(message, failed = false) {
+    statusText.classList.toggle('failed', failed);
+    statusText.textContent = message;
+  }
+  async function readingRequest(path = '', method = 'GET', data) {
+    const response = await fetch(readingURL + path, {
+      method, cache: 'no-store',
+      headers: {'Content-Type':'application/json'}, body: JSON.stringify(data)
+    });
+    if (!response.ok) throw new Error(`Reading data: HTTP ${response.status}`);
+    if (response.status !== 204) return response.json();
+  }
+  function position() {
+    const top = readingTop();
+    if (!blocks.length || (!chapterMode && window.scrollY === 0)) return {block:0, fraction:0};
+    let lo = 0, hi = blocks.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (blocks[mid].getBoundingClientRect().top <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    const block = Math.max(0, lo - 1);
+    const rect = blocks[block].getBoundingClientRect();
+    const quote = text.slice(starts[block], starts[block] + 100).replace(/[\uD800-\uDBFF]$/, '').trim();
+    return {block, quote, text_offset: text.indexOf(quote, starts[block]),
+      fraction: Math.min(1, Math.max(0, (top - rect.top) / Math.max(1, rect.height)))};
+  }
+  function jump(location) {
+    if (narrow.matches) contents.open = false;
+    const range = relocate(location);
+    if (chapterMode && !range && location.label) {
+      window.location.assign(`?mark=${location.id}`);
+      return;
+    }
+    if (range && location.annotation) return showRange(range, true);
+    if (!range && location.quote) feedback('Text changed; using approximate position.', true);
+    if (!range && !location.block && !location.fraction) return window.scrollTo(0, 0);
+    const node = range ? blocks[pieces.find(p => p.node === range.startContainer).index] : blocks[location.block];
+    if (!node) return feedback('This position no longer exists in the edited book.', true);
+    const rect = node.getBoundingClientRect();
+    window.scrollBy(0, rect.top + location.fraction * rect.height - readingTop());
+  }
+  function addMark(mark) {
+    locations.set(String(mark.id), mark);
+    marks.add(new Option((mark.annotation ? '★ ' : '') + mark.label, mark.id));
+    if (mark.annotation && CSS.highlights) {
+      mark.range = relocate(mark);
+      if (mark.range) {
+        if (!CSS.highlights.has('saved')) CSS.highlights.set('saved', new Highlight());
+        CSS.highlights.get('saved').add(mark.range);
+      }
+    }
+    marks.disabled = false;
+  }
+  window.addEventListener('load', async () => {
+    measureBars();
+    const target = targets.get(fragment(location.hash));
+    if (target) target.scrollIntoView();
+    else if (params.get('passage')) {
+      byId('show-options').click();
+      query.value = params.get('passage').replace(/\s+/g, ' ');
+      search(1);
+    }
+    const initial = window.scrollY;
+    try {
+      const state = await readingRequest();
+      state.bookmarks.forEach(addMark);
+      state.annotations.forEach(addMark);
+      if (!target && !params.get('passage') && window.scrollY === initial && params.get('mark')) {
+        marks.value = params.get('mark');
+        if (marks.value) marks.onchange();
+        else feedback('Saved passage not found.', true);
+      }
+    } catch (error) {
+      feedback(error.message, true);
+    }
+  });
+  document.getElementById('book-start').onclick = () => {
+    if (chapterMode) return window.location.assign('?chapter=1');
+    history.replaceState(null, '', location.pathname);
+    window.scrollTo(0, 0);
+  };
+  document.getElementById('mark-here').onclick = () => {
+    pendingMark = position();
+    note.hidden = true;
+    markName.value = (chapters.querySelector('[aria-current]')?.textContent ||
+      blocks[pendingMark.block]?.textContent || 'Bookmark').trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
+    markForm.hidden = false;
+    markName.select();
+  };
+  byId('annotate').onmousedown = event => event.preventDefault();
+  byId('annotate').onclick = () => {
+    const selection = getSelection();
+    if (!selection.rangeCount || !container.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      return feedback('Select book text first.', true);
+    }
+    const range = selection.getRangeAt(0);
+    const first = pieces.find(p => p.node === range.startContainer);
+    const last = pieces.find(p => p.node === range.endContainer);
+    if (!first || !last) return feedback('Start and end the selection inside the text.', true);
+    const start = first.start + range.startOffset;
+    const quote = text.slice(start, last.start + range.endOffset).trim();
+    if (!quote || quote.length > 4000) return feedback('Select 1–4000 characters.', true);
+    pendingMark = {block:first.index, fraction:0, quote, text_offset:text.indexOf(quote, start)};
+    markName.value = quote.slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
+    note.value = '';
+    note.hidden = markForm.hidden = false;
+    note.focus();
+  };
+  document.getElementById('cancel-mark').onclick = () => { markForm.hidden = true; };
+  markForm.onsubmit = async event => {
+    event.preventDefault();
+    markForm.inert = true;
+    try {
+      const mark = await readingRequest(note.hidden ? '/bookmarks' : '/annotations', 'POST',
+        {...pendingMark, label:markName.value.trim(), note:note.value});
+      addMark(mark);
+      marks.value = String(mark.id);
+      go.disabled = remove.disabled = false;
+      markForm.hidden = true;
+      byId('mark-note').textContent = mark.note || '';
+      feedback('Saved');
+    } catch (error) {
+      feedback(error.message, true);
+    } finally {
+      markForm.inert = false;
+    }
+  };
+  marks.onchange = go.onclick = () => {
+    go.disabled = remove.disabled = !marks.value;
+    byId('mark-note').textContent = locations.get(marks.value)?.note || '';
+    CSS.highlights?.delete('found');
+    if (marks.value) {
+      history.replaceState(null, '', location.pathname);
+      jump(locations.get(marks.value));
+    }
+  };
+  remove.onclick = async () => {
+    const id = marks.value;
+    const mark = locations.get(id);
+    if (!await window.kcuiConfirm('Remove saved passage', mark.label, {confirmLabel:'Remove'})) return;
+    try {
+      await readingRequest((mark.annotation ? '/annotations/' : '/bookmarks/') + id, 'DELETE');
+      CSS.highlights?.delete('found');
+      if (mark.range) CSS.highlights.get('saved').delete(mark.range);
+      byId('mark-note').textContent = '';
+      locations.delete(id);
+      marks.selectedOptions[0].remove();
+      marks.value = '';
+      marks.disabled = !locations.size;
+      go.disabled = remove.disabled = true;
+      feedback('Removed');
+    } catch (error) {
+      feedback(error.message, true);
+    }
+  };
 </script>
 {% endif %}
 </div>

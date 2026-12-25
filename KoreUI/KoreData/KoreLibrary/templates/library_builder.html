@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Build Collection - KoreLibrary{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+{% block content %}
+<div class="kcui-page kcui-stack">
+  <div class="kcui-toolbar">
+    <h2>Build Collection</h2>
+    <a href="/ui/library/collections?catalog={{ job.options.catalog if job else catalog }}">Manage collections</a>
+    <a href="/ui/library/import?catalog={{ job.options.catalog if job else catalog }}">Import</a>
+    {% if job %}<a href="/ui/library/build?catalog={{ job.options.catalog }}">All builds / New build</a>{% endif %}
+  </div>
+  {% if not job %}
+  <form class="kcui-panel kcui-panel-body kcui-stack" action="/ui/library/build" method="post">
+    <strong>1. Discover Gutenberg books in Kiwix</strong>
+    <label>Destination
+      <select name="catalog" required>
+        {% for cat in catalogs if not cat.read_only %}
+        <option value="{{ cat.id }}" {% if cat.id == catalog %}selected{% endif %}>{{ cat.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="kcui-grid-form-2">
+      <label>Kiwix server <input name="host" id="host" type="url" required value="{{ host }}" placeholder="http://host:port"></label>
+      <label>ZIM name <input name="zim" id="zim" value="{{ zim }}" required placeholder="gutenberg_en_all_..."></label>
+      <select id="zims" aria-label="Available Gutenberg archives" hidden></select>
+    </div>
+    <div class="kcui-toolbar">
+      <button class="kcui-btn kcui-btn-sm" type="button" id="inventory">Load ZIM names</button>
+      <span id="notice" role="status"></span>
+    </div>
+    <p>Use at least one filter. Only full HTML editions not already in the destination are offered.</p>
+    <label>Exact authors, one per line (as listed in the Kiwix catalogue)
+      <textarea name="author" rows="3" placeholder="Charles Dickens">{{ author }}</textarea>
+    </label>
+    <div class="kcui-grid-form-2">
+      <label>Language index (blank for all) <input name="language" value="{{ language }}" pattern="[A-Za-z]{2,3}" placeholder="en"></label>
+      <label>Title contains <input name="title"></label>
+      <label>Maximum candidates, popularity order <input name="limit" type="number" min="1" max="500" value="100" required></label>
+      <label>Minimum recommended score <input name="min_score" type="number" min="0" max="100" value="70" required></label>
+    </div>
+    <label><input type="checkbox" name="include_editions" value="true"> Recommend alternate editions too (not identical text)</label>
+    <label><input type="checkbox" name="preserve_translations" value="true" checked> Preserve distinct translations in recommendations</label>
+    <label><input type="checkbox" name="review_anthologies" value="true" checked> Leave overlapping anthologies unchecked for review</label>
+    <label><input type="checkbox" name="refresh" value="true"> Refresh index and books instead of using the 24-hour cache</label>
+    <button class="kcui-btn kcui-btn-yellow">Discover books</button>
+  </form>
+  {% if history %}
+  <div class="kcui-panel kcui-panel-body kcui-stack">
+    <strong>Saved builds</strong>
+    {% for h in history %}
+      <a href="?job={{ h.id }}">{{ h.created }} · {{ h.options.catalog }} · {{ h.options.author or h.options.title or h.options.language }} · {{ h.phase }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% else %}
+  {% set phase = job.phase %}
+  {% set opt = job.options %}
+  <div class="kcui-panel kcui-panel-body kcui-stack">
+    <strong>{{ opt.catalog }} · {{ phase|capitalize }} {% if running %}(working){% endif %}</strong>
+    <span>{{ opt.zim }} · {{ opt.author or 'All authors' }} · {{ opt.language or 'All languages' }} · {{ opt.title or 'All titles' }}</span>
+    {% if job.index %}<span>Index: {{ job.index }} · First {{ opt.limit }} candidates</span>{% endif %}
+    {% if job.counts is defined %}<span>Discovery: {% for label,n in job.counts.items() %}{{ n }} {{ label }} · {% else %}No matches{% endfor %}</span>{% endif %}
+    <span>{% for label,n in states.items() %}{{ n }} {{ label }} · {% endfor %}</span>
+    {% if job.error %}<div class="kcui-alert">{{ job.error }}</div>{% endif %}
+    <form method="post" action="/ui/library/build/{{ job.id }}" class="kcui-stack">
+      {% if running %}
+        <p>You can leave this page and return from Saved builds. Progress is saved after each book.</p>
+        <button class="kcui-btn" name="action" value="pause">Pause after current operation</button>
+      {% elif phase in ('discovery','analysis','import') %}
+        <button class="kcui-btn" name="action" value="resume">Resume {{ phase }}</button>
+      {% elif phase == 'choose' %}
+        <strong>2. Choose books to download and analyse. No books will be added yet.</strong>
+      {% elif phase == 'approval' %}
+        <strong>3. Approve imports</strong>
+        <p>Recommendations start at {{ opt.min_score }}/100. Compare related editions by group. Review partial matches manually.
+          Existing books are never replaced. Unchecked books are skipped.</p>
+      {% else %}
+        <strong>4. Import report</strong>
+        <a href="/ui/library?catalog={{ opt.catalog }}">Open destination</a>
+      {% endif %}
+      {% if not running and phase in ('choose','approval') %}
+      <div class="kcui-toolbar">
+        <button class="kcui-btn kcui-btn-sm" type="button" onclick="selectBooks('all')">All available</button>
+        <button class="kcui-btn kcui-btn-sm" type="button" onclick="selectBooks('none')">None</button>
+        {% if phase == 'approval' %}<button class="kcui-btn kcui-btn-sm" type="button" onclick="selectBooks('recommended')">Recommended</button>{% endif %}
+      </div>
+      {% endif %}
+      {% if job['items'] %}
+      <div style="overflow:auto">
+        <table class="kcui-table">
+          <thead><tr><th>Select</th><th>Book</th><th>Status</th><th>Quality</th><th>Review</th></tr></thead>
+          <tbody>
+          {% for i in job['items'] %}
+            <tr>
+              <td>
+                {% if not running and ((phase == 'choose' and i.state == 'pending') or
+                    (phase == 'approval' and i.state in ('ready','failed')) or (phase == 'report' and i.state == 'import error')) %}
+                  <input type="checkbox" name="selected" value="{{ i.number }}" aria-label="{{ i.title }}"
+                    {% if i.state in ('failed','import error') %}class="retry"{% else %}class="available"{% endif %}
+                    {% if phase == 'choose' or i.recommended %}checked{% endif %}>
+                {% endif %}
+              </td>
+              <td style="white-space:normal"><a href="{{ i.url }}" target="_blank" rel="noopener">#{{ i.number }} {{ i.title }}</a><br>{{ i.author }} {{ i.language or '' }}
+                {% if i.book %}<br><a href="/ui/library/{{ i.book }}">Read</a>{% endif %}
+              </td>
+              <td>{{ i.status }}<br>{{ i.state }}{% if i.recommended %}<br>Recommended{% endif %}</td>
+              <td>{% if i.score is defined %}{{ i.score }}/100 · {{ i.words }} words{% endif %}
+                {% for text in i.issues %}<div>{{ text }}</div>{% endfor %}
+                {% for text in i.info %}<div class="kcui-meta">{{ text }}</div>{% endfor %}
+              </td>
+              <td style="white-space:normal">
+                {% if i.group %}Group #{{ i.group }}{% endif %}
+                {% for text in i.matches %}<div>{{ text }}</div>{% endfor %}
+                {% if i.error %}<div class="kcui-alert">{{ i.error }}</div>{% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+      {% if not running %}
+      <div class="kcui-toolbar">
+        {% if phase == 'choose' %}<button class="kcui-btn kcui-btn-yellow" name="action" value="analyse">Analyse selected</button>{% endif %}
+        {% if (phase == 'approval' and states.failed) or (phase == 'report' and states['import error']) %}
+          <button class="kcui-btn" name="action" value="retry">Retry checked failures</button>
+          {% if phase == 'report' %}<button class="kcui-btn" name="action" value="skip">Skip checked failures</button>{% endif %}
+        {% endif %}
+        {% if phase == 'approval' %}<button class="kcui-btn kcui-btn-yellow" name="action" value="approve">Import checked ready books and skip the rest</button>{% endif %}
+      </div>
+      {% endif %}
+    </form>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+function selectBooks(mode) {
+  document.querySelectorAll('.available').forEach(box => {
+    box.checked = mode === 'recommended' ? box.defaultChecked : mode === 'all';
+  });
+}
+{% if running %}
+setTimeout(() => location.reload(), 3000);
+{% elif not job %}
+document.getElementById('inventory').onclick = async () => {
+  const notice = document.getElementById('notice');
+  notice.textContent = 'Loading...';
+  try {
+    const query = new URLSearchParams({kiwix_url: document.getElementById('host').value.replace(/\/+$/, '')});
+    const response = await fetch('/api/kiwix/inventory?' + query);
+    const data = await response.json();
+    if (!response.ok) throw Error(data.detail);
+    const names = data.books.filter(b => /gutenberg/i.test(b.name)).map(b => new Option(b.name, b.name));
+    const choices = document.getElementById('zims');
+    choices.replaceChildren(...names);
+    choices.hidden = !names.length;
+    choices.onchange = () => { document.getElementById('zim').value = choices.value; };
+    choices.onchange();
+    notice.textContent = names.length ? 'Choose an archive or enter a name manually.' : 'No Gutenberg ZIM found.';
+  } catch (err) { notice.textContent = err.message; }
+};
+{% endif %}
+</script>
+{% endblock %}

@@ -1,0 +1,17 @@
+<details style="grid-column:1 / -1">
+  <summary>Work and edition details</summary>
+  <p class="kcui-meta">Enter dates as a year, c. 380 BCE or YYYY-MM-DD. Separate multiple contributors with semicolons.</p>
+  <div class="kcui-grid-form-2">
+    {% for key, label in metadata_fields.items() %}
+    {% set value = book.metadata.get(key) if book is defined else none %}
+    <div>
+      <label for="meta_{{ key }}">{{ label }}</label>
+      {% if key == 'subjects' %}
+      <textarea rows="3" id="meta_subjects" name="subjects">{{ (value or [])|join('\n') }}</textarea>
+      {% else %}
+      <input type="text" id="meta_{{ key }}" name="{{ key }}" value="{{ value or '' }}">
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</details>

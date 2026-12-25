@@ -42,7 +42,7 @@
           </div>
 
           <div>
-            <label for="e_author">Author</label>
+            <label for="e_author">Authors (semicolon separated)</label>
             <input id="e_author" name="author" type="text" value="{{ book.author or '' }}">
           </div>
 
@@ -80,27 +80,34 @@
             <label for="e_source">Source</label>
             <input id="e_source" name="source" type="text" value="{{ book.source or '' }}">
           </div>
+          <div style="grid-column:1 / -1;">
+            <label for="e_source_id">Source URL or ID</label>
+            <input id="e_source_id" name="source_id" value="{{ book.source_id or '' }}">
+            {% if book.source in ('kiwix', 'web') and book.source_id %}
+            <button type="button" id="refresh">Preview metadata from saved source</button>
+            <span role="status" id="refresh-status"></span>
+            {% endif %}
+          </div>
+          {% include "library_metadata_fields.html" %}
 
         </div>
 
-        {% if catalogs %}
-        <div style="border-top:1px solid var(--border); padding:0.6rem 0.25rem var(--kcui-gap-panel); margin-bottom:var(--kcui-gap-panel); display:flex; align-items:center; gap:var(--kcui-gap-panel);">
-          <span style="font-size:11px; color:var(--dim); white-space:nowrap;">Move to catalog</span>
-          <div style="display:inline-flex; gap:0.35rem; align-items:center;">
-            <input name="catalog" form="move-form" type="text" placeholder="catalog name…"
-                   list="move_catalog_list" autocomplete="off"
-                   style="font-size:11px; width:140px; padding:2px 6px; border-radius:2px;"
-                   required>
-            <datalist id="move_catalog_list">
-              {% for cat in catalogs %}
-              {% if cat.id != (book.catalog or "local") %}
-              <option value="{{ cat.id }}">{{ cat.label }}</option>
-              {% endif %}
-              {% endfor %}
-            </datalist>
-            <button type="submit" form="move-form" style="font-size:11px; padding:2px 8px; background:transparent; border-color:var(--border); color:var(--dim); border-radius:2px; white-space:nowrap;">MOVE</button>
-          </div>
-          <span class="meta" style="font-size:11px;">current: {{ book.catalog or "local" }}</span>
+        {% set current = book.catalog or "local" %}
+        {% set writable = catalogs | rejectattr("read_only") | list %}
+        {% set targets = writable | rejectattr("id", "equalto", current) | list %}
+        {% set can_move = current in writable | map(attribute="id") %}
+        {% if can_move %}
+        <div class="kcui-toolbar" style="border-top:1px solid var(--border); padding:0.6rem 0.25rem var(--kcui-gap-panel); margin-bottom:var(--kcui-gap-panel);">
+          <label for="move-catalog" class="kcui-meta">Move to catalog</label>
+          <select id="move-catalog" name="catalog" form="move-form" required {% if not targets %}disabled{% endif %}>
+            <option value="" disabled selected>{{ "Choose a catalog" if targets else "No other writable catalogs" }}</option>
+            {% for cat in targets %}
+            <option value="{{ cat.id }}">{{ cat.label }} ({{ cat.id }})</option>
+            {% endfor %}
+          </select>
+          <button type="submit" form="move-form" class="kcui-btn kcui-btn-sm" {% if not targets %}disabled{% endif %}>Move</button>
+          <span class="kcui-meta">Current: {{ current }}</span>
+          {% if not targets %}<a href="/ui/library/collections">Manage collections</a>{% endif %}
         </div>
         {% endif %}
 
@@ -116,8 +123,7 @@
         </div>
 
       </form>
-      {# Move form anchor — outside edit-form to avoid nesting, wired via form= on input/button above #}
-      {% if catalogs %}
+      {% if can_move %}
       <form id="move-form" method="post"
             action="/ui/library/{{ book.route_id or book.id }}/move"></form>
       {% endif %}
@@ -137,6 +143,29 @@
   const era        = document.getElementById('e_era');
   const hidden     = document.getElementById('e_year');
 
+  document.getElementById('refresh')?.addEventListener('click', async () => {
+    const status = document.getElementById('refresh-status');
+    status.textContent = 'Checking source…';
+    try {
+      const response = await fetch('/api/books/{{ book.route_id }}/refresh-metadata', {method:'POST'});
+      const {detail, changes} = await response.json();
+      if (!response.ok) throw new Error(detail);
+      const {metadata, ...fields} = changes;
+      const entries = Object.entries({...fields, ...metadata});
+      status.textContent = entries.length ? '' : 'No metadata changes.';
+      if (!entries.length || !await window.kcuiConfirm('Replace these fields in the form?',
+        entries.map(([key, value]) => `${key}: ${value}`).join('\n'), {confirmLabel:'Use changes'})) return;
+      for (const [key, value] of entries) {
+        if (key === 'year') {
+          absInput.value = Math.abs(value);
+          era.value = value < 0 ? 'BC' : 'AD';
+        } else form.elements.namedItem(key).value = Array.isArray(value) ? value.join('\n') : value;
+      }
+      form.querySelector('details').open = true;
+      status.textContent = 'Review changes and save to apply.';
+    } catch (error) { status.textContent = error.message; }
+  });
+
   form.addEventListener('submit', function () {
     const v = parseInt(absInput.value, 10);
     hidden.value = (!isNaN(v) && v > 0) ? (era.value === 'BC' ? -v : v) : '';
@@ -145,9 +174,9 @@
   deleteForm?.addEventListener('submit', async function (event) {
     event.preventDefault();
     const confirmed = await window.kcuiConfirm(
-      'Delete Book',
-      {{ ('Permanently delete ' ~ book.title ~ '?') | tojson }},
-      { confirmLabel: 'Delete' },
+      'Move to recycle bin',
+      {{ ('Move ' ~ book.title ~ ' to the recycle bin?') | tojson }},
+      { confirmLabel: 'Move to recycle bin' },
     );
     if (confirmed) deleteForm.submit();
   });

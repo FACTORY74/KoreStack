@@ -220,7 +220,12 @@ async def search_library(
                 "title":        book.get("title", ""),
                 "author":       book.get("author", ""),
                 "snippet":      book.get("snippet") or (book.get("notes") or "")[:300],
-                "url":          f"{cfg['korelibrary_url']}/ui/library/{book.get('route_id') or book.get('id')}",
+                "url":          cfg["korelibrary_url"].rstrip("/") + (
+                    book.get("passage_url") or f"/ui/library/{book.get('route_id') or book.get('id')}"),
+                **{key: cfg["korelibrary_url"].rstrip("/") + book[key]
+                   for key in ("book_url", "chapter_url", "passage_url") if book.get(key)},
+                **{key: book[key] for key in ("chapter", "citation", "quote", "offset_chars", "length_chars", "year")
+                   if key in book},
                 "score":        book.get("score"),
             }
             for book in payload[:limit]

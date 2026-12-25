@@ -47,10 +47,13 @@
 # - get_status: Returns status for this module.
 # - title_exists: Implements the title exists operation for this module.
 # ====================================================================================================
+import codecs
+import json
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+import zlib
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -58,7 +61,10 @@ from typing import Optional
 from KoreCommon.compress import compress as _compress, decompress as _decompress
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 from app.config import cfg
+from app.books import edition_key, import_problem
+from app.metadata import normalize_language, normalize_metadata, publication_year, validate_year
 from dbutil import fts_build_query, compute_word_count as _compute_word_count
+from app import passages
 
 
 DATA_DIR = Path(cfg["data_dir"])
@@ -155,11 +161,21 @@ def list_catalogs() -> list[dict]:
             "source": "bundled",
             "enabled": True,
         })
+    for item in catalogs:
+        item["description"] = ""
+        if Path(item["path"]).is_file():
+            with db_connection(item["id"]) as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_info'").fetchone():
+                    row = conn.execute("SELECT label, description FROM collection_info WHERE id=1").fetchone()
+                    if row:
+                        item.update(label=row[0], description=row[1])
     return catalogs
 
 
 def _catalog_info(catalog: Optional[str], create: bool = False) -> dict:
     catalog_id = _normalize_catalog_id(catalog)
+    if catalog_id == _DB_PATH.stem.lower() and catalog_id != _DEFAULT_CATALOG:
+        raise ValueError("The library database name is reserved")
     if catalog_id == _DEFAULT_CATALOG:
         return {
             "id": catalog_id,
@@ -225,8 +241,8 @@ def get_db_path(catalog: Optional[str] = None, create: bool = False) -> Path:
 
 @contextmanager
 def db_connection(catalog: Optional[str] = None, create: bool = False):
-    db_path = get_db_path(catalog, create=create)
     with _connections_lock:
+        db_path = get_db_path(catalog, create=create)
         conn = _connections.get(db_path)
         if conn is None:
             conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -287,13 +303,7 @@ def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
 
         # FTS: contentless â€” body stored compressed so triggers can't index it.
         # Python CRUD code manages FTS explicitly with plain text.
-        conn.execute("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
-                title, author, body,
-                tokenize='unicode61 remove_diacritics 1',
-                content=''
-            )
-        """)
+        create_fts(conn)
 
         if _has_old_triggers:
             # Compress all text bodies and populate FTS with plain text
@@ -315,15 +325,49 @@ def _migrate_legacy_schema(conn: sqlite3.Connection) -> None:
             """)
 
 
+def edition_id(source, source_id):
+    key = edition_key(source, source_id)
+    return json.dumps(key) if key else None
+
+
+def create_fts(conn):
+    conn.execute("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
+            title, author, body,
+            tokenize='unicode61 remove_diacritics 1',
+            content=''
+        )
+    """)
+
+
+def _migrate_metadata(conn):
+    conn.execute("ALTER TABLE books ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+    conn.execute("ALTER TABLE books ADD COLUMN edition_id TEXT")
+    for key, source, source_id in conn.execute("SELECT id, source, source_id FROM books WHERE source_id IS NOT NULL"):
+        conn.execute("UPDATE books SET edition_id=? WHERE id=?", (edition_id(source, source_id), key))
+    # Old catalogs can already contain multiple URLs for one edition. Keep every copy.
+    conn.execute("CREATE INDEX idx_books_edition ON books(edition_id)")
+
+
+def metadata_column(conn):
+    if any(row[1] == "metadata" for row in conn.execute("PRAGMA table_info(books)")):
+        return "metadata"
+    return "'{}' AS metadata"
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     apply_sqlite_migrations(
         conn,
-        (SQLiteMigration(1, "adopt current library catalog schema", _migrate_legacy_schema),),
+        (SQLiteMigration(1, "adopt current library catalog schema", _migrate_legacy_schema),
+         SQLiteMigration(2, "store publication metadata and index editions", _migrate_metadata)),
         database_label="KoreLibrary catalog",
     )
 
 
 def init_db() -> None:
+    if (DATA_DIR / "reading.sqlite3").exists():
+        with reading_db():
+            pass
     initialized: set[str] = set()
     for catalog in _selected_catalog_ids():
         info = _catalog_info(catalog, create=(catalog == _DEFAULT_CATALOG))
@@ -332,7 +376,8 @@ def init_db() -> None:
         if catalog in initialized:
             continue
         with db_connection(catalog, create=True) as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
+            # ATTACH transactions need rollback journals for atomic multi-file commits.
+            conn.execute("PRAGMA journal_mode = DELETE")
             _ensure_schema(conn)
         initialized.add(catalog)
 
@@ -346,32 +391,27 @@ def _strip_page_markers(text: str) -> str:
     return re.sub(r"\{[ivxlcdmIVXLCDM\d]+\}", "", text)
 
 
-def _make_body_snippet(body: str, q: str, context_chars: int = 300) -> Optional[str]:
-    """Find first occurrence of any query word in *body* and return context around it.
+def _body_blocks(blob):
+    if isinstance(blob, str):
+        yield blob, True
+        return
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    stream = zlib.decompressobj()
+    for start in range(0, len(blob), 8192):
+        data = blob[start:start + 8192]
+        while data:
+            chunk = stream.decompress(data, 32768)
+            yield decoder.decode(chunk, final=stream.eof), stream.eof
+            if stream.eof:
+                return
+            data = stream.unconsumed_tail
+    raise zlib.error("Incomplete book body")
 
-    Used when FTS5 contentless snippet() returns NULL.  Marks the matched word
-    with square brackets, e.g. ``...some text [AT&T] more text...``.
-    """
-    # Extract bare words from the raw query string (strip FTS quote wrappers)
-    words = [w.strip('"').strip() for w in q.split() if w.strip('"').strip()]
-    body_lower = body.lower()
-    best_pos = -1
-    best_word = ""
-    for word in words:
-        pos = body_lower.find(word.lower())
-        if pos != -1 and (best_pos == -1 or pos < best_pos):
-            best_pos = pos
-            best_word = word
-    if best_pos == -1:
-        return None
-    half = context_chars // 2
-    start = max(0, best_pos - half)
-    end   = min(len(body), best_pos + len(best_word) + half)
-    text  = body[start:end].strip()
-    # Bracket the first match for visibility
-    if best_word:
-        text = re.sub(re.escape(best_word), f"[{best_word}]", text, count=1, flags=re.IGNORECASE)
-    return ("..." if start > 0 else "") + text + ("..." if end < len(body) else "")
+
+def _make_body_snippet(blob, q: str, context_chars: int = 300) -> Optional[str]:
+    """Stop inflating the contentless FTS match once there is enough surrounding text."""
+    hit = next(passages.matches(_body_blocks(blob), q, context_chars, whole_words=False), None)
+    return hit["snippet"] if hit else None
 
 
 def _fts_delete(conn: sqlite3.Connection, book_id: int, title: str, author: str, body: str) -> None:
@@ -401,6 +441,7 @@ _BOOK_COLS_WITH_BODY = _BOOK_COLS + ("body",)
 def _row_to_dict(row: sqlite3.Row, include_body: bool = False, catalog: Optional[str] = None) -> dict:
     cols = _BOOK_COLS_WITH_BODY if include_body else _BOOK_COLS
     d = {c: row[c] for c in cols}
+    d["metadata"] = json.loads(row["metadata"]) if "metadata" in row.keys() else {}
     if include_body:
         d["body"] = _decompress(d.get("body"))
     if catalog is not None:
@@ -421,23 +462,37 @@ def _assert_catalog_writable(catalog: Optional[str]) -> str:
 
 
 def _merge_catalog_rows(row_sets: list[list[dict]], limit: int, offset: int) -> list[dict]:
-    merged: list[dict] = []
-    index = 0
-    while True:
-        added = False
-        for rows in row_sets:
-            if index < len(rows):
-                merged.append(rows[index])
-                added = True
-        if not added:
-            break
-        index += 1
+    merged = [book for rows in row_sets for book in rows]
+    merged.sort(key=lambda b: (-b["score"], b["title"], b["catalog"], b["id"]))
     return merged[offset: offset + limit]
 
 
 # ---------------------------------------------------------------------------
 # CRUD
 # ---------------------------------------------------------------------------
+
+class DuplicateEdition(ValueError):
+    pass
+
+
+def check_edition(conn, key, excluding=None):
+    if key:
+        existing = conn.execute("SELECT title FROM books WHERE edition_id=? AND id IS NOT ? LIMIT 1",
+                                (key, excluding)).fetchone()
+        if existing:
+            raise DuplicateEdition(f"Edition already present: {existing[0]}")
+
+
+def add_imported_book(*, title, body, source, source_id, catalog, **metadata):
+    from app.quality import cached_assessment
+
+    problem = import_problem(title, body, source_id)
+    if problem:
+        raise ValueError(problem)
+    _catalog_info(catalog)
+    cached_assessment(dict(metadata, title=title, body=_strip_page_markers(body), source=source, source_id=source_id))
+    return add_book(title, body, source=source, source_id=source_id, catalog=catalog, **metadata)
+
 
 def add_book(
     title: str,
@@ -450,28 +505,40 @@ def add_book(
     source: Optional[str] = None,
     source_id: Optional[str] = None,
     catalog: Optional[str] = None,
+    metadata: Optional[dict] = None,
     **_ignored,
 ) -> dict:
     catalog_id = _assert_catalog_writable(catalog)
+    if not title.strip():
+        raise ValueError("A book title is required.")
+    language = normalize_language(language)
+    normalized = normalize_metadata(metadata)
+    if year is None and normalized.get("original_date"):
+        year = publication_year(normalized["original_date"])
+    validate_year(year)
+    details = json.dumps(normalized)
+    key = edition_id(source, source_id)
     cleaned_body = _strip_page_markers(body) if body else None
     word_count = _compute_word_count(cleaned_body)
     compressed = _compress(cleaned_body)
     now = _now()
     with db_connection(catalog_id, create=True) as conn:
         _ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        check_edition(conn, key)
         cur = conn.execute("""
             INSERT INTO books (title, author, year, language, genre, notes, source, source_id,
-                               word_count, body, added_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               word_count, body, added_at, updated_at, metadata, edition_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (title, author, year, language, genre, notes, source, source_id,
-              word_count, compressed, now, now))
+              word_count, compressed, now, now, details, key))
         book_id = cur.lastrowid
         conn.execute(
             "INSERT INTO books_fts(rowid, title, author, body) VALUES (?, ?, ?, ?)",
             (book_id, title or "", author or "", cleaned_body or ""),
         )
         cols = ", ".join(_BOOK_COLS)
-        row = conn.execute(f"SELECT {cols} FROM books WHERE id = ?", (book_id,)).fetchone()
+        row = conn.execute(f"SELECT {cols},metadata FROM books WHERE id = ?", (book_id,)).fetchone()
     return _row_to_dict(row, include_body=False, catalog=catalog_id)
 
 
@@ -480,7 +547,7 @@ def get_book(book_id: str | int, include_body: bool = True, catalog: Optional[st
     cols = ", ".join(_BOOK_COLS_WITH_BODY if include_body else _BOOK_COLS)
     with db_connection(catalog_id) as conn:
         row = conn.execute(
-            f"SELECT {cols} FROM books WHERE id = ?", (local_id,)
+            f"SELECT {cols},{metadata_column(conn)} FROM books WHERE id = ?", (local_id,)
         ).fetchone()
     return _row_to_dict(row, include_body=include_body, catalog=catalog_id) if row else None
 
@@ -554,7 +621,7 @@ def list_books(
     for catalog_id in _selected_catalog_ids(catalog=catalog, catalogs=catalogs):
         with db_connection(catalog_id) as conn:
             rows = conn.execute(
-                f"SELECT {cols} FROM books ORDER BY title LIMIT ? OFFSET 0",
+                f"SELECT {cols},{metadata_column(conn)} FROM books ORDER BY title LIMIT ? OFFSET 0",
                 (limit + offset,),
             ).fetchall()
         result_sets.append([_row_to_dict(r, catalog=catalog_id) for r in rows])
@@ -571,7 +638,7 @@ def update_book(book_id: str | int, fields: dict, catalog: Optional[str] = None)
     _assert_catalog_writable(catalog_id)
     allowed = {
         "title", "author", "year", "language", "genre",
-        "notes", "body", "source", "source_id",
+        "notes", "body", "source", "source_id", "metadata",
     }
     to_set = {k: v for k, v in fields.items() if k in allowed}
     if not to_set:
@@ -584,12 +651,31 @@ def update_book(book_id: str | int, fields: dict, catalog: Optional[str] = None)
 
     fts_affected = bool({"title", "author", "body"} & to_set.keys())
     to_set["updated_at"] = _now()
-    assignments = ", ".join(f"{k} = ?" for k in to_set)
-    values = list(to_set.values())
-    values.append(local_id)
+    if "language" in to_set:
+        to_set["language"] = normalize_language(to_set["language"])
+    if "year" in to_set:
+        validate_year(to_set["year"])
 
     with db_connection(catalog_id, create=True) as conn:
         _ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT source,source_id,edition_id,metadata FROM books WHERE id=?", (local_id,)).fetchone()
+        if not old:
+            return None
+        if "metadata" in to_set:
+            patch = to_set["metadata"]
+            merged = {} if patch is None else json.loads(old["metadata"]) | patch
+            normalized = normalize_metadata(merged)
+            if patch and patch.get("original_date") and normalized.get("original_date") and not to_set.get("year"):
+                to_set["year"] = publication_year(normalized["original_date"])
+            to_set["metadata"] = json.dumps(normalized)
+        if {"source", "source_id"} & to_set.keys():
+            key = edition_id(to_set.get("source", old["source"]), to_set.get("source_id", old["source_id"]))
+            if key != old["edition_id"]:
+                check_edition(conn, key, local_id)
+                to_set["edition_id"] = key
+        assignments = ", ".join(f"{k} = ?" for k in to_set)
+        values = [*to_set.values(), local_id]
         if fts_affected:
             cur_row = conn.execute(
                 "SELECT title, author, body FROM books WHERE id = ?", (local_id,)
@@ -608,56 +694,80 @@ def update_book(book_id: str | int, fields: dict, catalog: Optional[str] = None)
     return get_book(local_id, include_body=False, catalog=catalog_id)
 
 
-def delete_book(book_id: str | int, catalog: Optional[str] = None) -> bool:
-    catalog_id, local_id = parse_book_ref(book_id, catalog=catalog)
-    _assert_catalog_writable(catalog_id)
-    with db_connection(catalog_id, create=True) as conn:
-        _ensure_schema(conn)
-        row = conn.execute(
-            "SELECT title, author, body FROM books WHERE id = ?", (local_id,)
-        ).fetchone()
-        if not row:
-            return False
-        _fts_delete(conn, local_id, row["title"] or "", row["author"] or "",
-                    _decompress(row["body"]) or "")
-        conn.execute("DELETE FROM books WHERE id = ?", (local_id,))
+@contextmanager
+def reading_db(book_ref=None):
+    """Reading data belongs to this installation, not exported collection files."""
+    with _connections_lock:
+        book = get_book(book_ref, include_body=False) if book_ref is not None else None
+        if book_ref is not None and book is None:
+            raise ValueError("Book not found.")
+        with closing(sqlite3.connect(DATA_DIR / "reading.sqlite3")) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            columns = {row["name"]: row for row in conn.execute("PRAGMA table_info(locations)")}
+            legacy = bool(columns) and not columns["label"]["notnull"]
+            if legacy:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("ALTER TABLE locations RENAME TO legacy_locations")
+            if legacy or not columns:
+                conn.execute("""CREATE TABLE locations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, book TEXT NOT NULL, label TEXT NOT NULL,
+                    block INTEGER NOT NULL, fraction REAL NOT NULL, quote TEXT, text_offset INTEGER,
+                    note TEXT, annotation INTEGER NOT NULL DEFAULT 0, updated INTEGER)""")
+            if legacy:
+                # Only automatic reading positions had a null label.
+                names = ",".join(r["name"] for r in conn.execute("PRAGMA table_info(locations)")
+                                 if r["name"] in columns)
+                conn.execute(f"INSERT INTO locations({names}) SELECT {names} FROM legacy_locations WHERE label IS NOT NULL")
+                conn.execute("DROP TABLE legacy_locations")
+            yield conn, book["route_id"] if book else None
+
+
+def attach_reading(conn):
+    path = DATA_DIR / "reading.sqlite3"
+    if not path.exists():
+        return False
+    conn.execute("ATTACH DATABASE ? AS reader", (str(path),))
     return True
 
 
+def delete_book(book_id: str | int, catalog: Optional[str] = None) -> bool:
+    """Reserve the original AUTOINCREMENT id and its reading locations until purge."""
+    catalog_id, local_id = parse_book_ref(book_id, catalog=catalog)
+    with _connections_lock:
+        _assert_catalog_writable(catalog_id)
+        with db_connection(catalog_id) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT title,author,body FROM books WHERE id=?", (local_id,)).fetchone()
+            if not row:
+                return False
+            cols = ", ".join((*_BOOK_COLS_WITH_BODY, "metadata"))
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS recycle_bin AS
+                             SELECT {cols}, '' AS deleted_at FROM books WHERE 0""")
+            conn.execute(f"""INSERT INTO recycle_bin ({cols},deleted_at)
+                             SELECT {cols},? FROM books WHERE id=?""", (_now(), local_id))
+            _fts_delete(conn, local_id, row["title"] or "", row["author"] or "",
+                        _decompress(row["body"]) or "")
+            conn.execute("DELETE FROM books WHERE id=?", (local_id,))
+            return True
+
+
 def move_book(book_id: str | int, dest_catalog: str, src_catalog: Optional[str] = None) -> Optional[dict]:
-    """Copy a book to dest_catalog, then delete from src_catalog.
-    Returns the new book dict with updated catalog/id, or None if source not found."""
+    """Use the same atomic transfer as multi-select, retaining the single-book API."""
+    from app.catalogs import transfer_books
+
     src_catalog_id, local_id = parse_book_ref(book_id, catalog=src_catalog)
     dest_catalog_id = _normalize_catalog_id(dest_catalog)
     if src_catalog_id == dest_catalog_id:
         return get_book(local_id, include_body=False, catalog=src_catalog_id)
 
-    _assert_catalog_writable(src_catalog_id)
-    _assert_catalog_writable(dest_catalog_id)
-
-    cols = ", ".join(_BOOK_COLS_WITH_BODY)
-    with db_connection(src_catalog_id) as conn:
-        row = conn.execute(
-            f"SELECT {cols} FROM books WHERE id = ?", (local_id,)
-        ).fetchone()
-    if not row:
-        return None
-
-    # Re-use add_book so FTS, compression, schema creation all go through the same path
-    new_book = add_book(
-        title=row["title"],
-        body=_decompress(row["body"]) if row["body"] else None,
-        author=row["author"],
-        year=row["year"],
-        language=row["language"],
-        genre=row["genre"],
-        notes=row["notes"],
-        source=row["source"],
-        source_id=row["source_id"],
-        catalog=dest_catalog_id,
-    )
-    delete_book(local_id, catalog=src_catalog_id)
-    return new_book
+    with _connections_lock:
+        try:
+            new_id, = transfer_books(src_catalog_id, dest_catalog_id, [local_id], move=True)
+        except LookupError:
+            return None
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateEdition("Duplicate source or invalid book. No changes were made.") from exc
+        return get_book(new_id, include_body=False, catalog=dest_catalog_id)
 
 
 # ---------------------------------------------------------------------------
@@ -676,77 +786,62 @@ def search_books(
     catalog: Optional[str] = None,
     catalogs: Optional[list[str]] = None,
     fts_scope: str = "all",  # "all": title+author+body; "metadata": title+author only
+    subject: Optional[str] = None,
+    century: Optional[int] = None,
+    base_url: str = "",
 ) -> list[dict]:
+    if limit < 1 or offset < 0 or century == 0:
+        raise ValueError("Use a positive limit, non-negative offset and non-zero century.")
     cols = ", ".join(f"b.{c}" for c in _BOOK_COLS)
     result_sets: list[list[dict]] = []
-
-    for catalog_id in _selected_catalog_ids(catalog=catalog, catalogs=catalogs):
-        params: list = []
-        if q:
-            # metadata scope: restrict FTS5 to title/author columns to avoid body false-positives
-            if fts_scope == "metadata":
-                snippet_col = "NULL AS snippet"
-            else:
-                snippet_col = "snippet(books_fts, 2, '[', ']', '...', 32) AS snippet"
-            sql = f"""
-                SELECT {cols}, {snippet_col}
-                FROM books_fts
-                JOIN books b ON b.id = books_fts.rowid
-                WHERE books_fts MATCH ?
-            """
-            fts_q = fts_build_query(q)
-            if not fts_q:
-                continue
-            if fts_scope == "metadata":
-                fts_q = "{title author}: " + fts_q
-            params.append(fts_q)
-            filters, filter_params = _build_meta_filters(
-                author, title, year, language, genre, table_prefix="b"
-            )
-            if filters:
-                sql += " AND " + " AND ".join(filters)
-                params.extend(filter_params)
-            sql += " ORDER BY rank LIMIT ? OFFSET 0"
-            params += [limit + offset]
-        else:
-            snippet_col = "NULL AS snippet"
-            sql = f"SELECT {cols}, {snippet_col} FROM books b WHERE 1=1"
-            filters, filter_params = _build_meta_filters(
-                author, title, year, language, genre, table_prefix="b"
-            )
-            if filters:
-                sql += " AND " + " AND ".join(filters)
-                params.extend(filter_params)
-            sql += " ORDER BY b.title LIMIT ? OFFSET 0"
-            params += [limit + offset]
-
-        result: list[dict] = []
-        with db_connection(catalog_id) as conn:
-            rows = conn.execute(sql, params).fetchall()
-            for row in rows:
-                d = _row_to_dict(row, include_body=False, catalog=catalog_id)
-                snippet = row["snippet"]
-                if q and snippet is None:
-                    # Contentless FTS5: snippet() returns NULL; extract manually
-                    body_row = conn.execute(
-                        "SELECT body FROM books WHERE id = ?", (d["id"],)
-                    ).fetchone()
-                    if body_row and body_row[0]:
-                        body_text = _decompress(body_row[0]) or ""
-                        snippet = _make_body_snippet(body_text, q)
-                d["snippet"] = snippet
-                result.append(d)
-        result_sets.append(result)
-
-    if not result_sets:
+    fts_q = fts_build_query(q) if q else ""
+    if q and not fts_q:
         return []
-    if len(result_sets) == 1:
-        return result_sets[0][offset: offset + limit]
-    if q:
-        return _merge_catalog_rows(result_sets, limit=limit, offset=offset)
-    merged = [item for rows in result_sets for item in rows]
-    merged.sort(key=lambda item: ((item.get("title") or "").lower(), item.get("catalog") or "", item.get("id") or 0))
-    return merged[offset: offset + limit]
+    if fts_scope == "metadata":
+        fts_q = "{title author}: (" + fts_q + ")"
+    for catalog_id in _selected_catalog_ids(catalog=catalog, catalogs=catalogs):
+        filters, params = _build_meta_filters(author, title, year, language, genre, table_prefix="b")
+        if century:
+            start, end = (century * 100 - 99, century * 100) if century > 0 else (century * 100, century * 100 + 99)
+            filters.append("b.year BETWEEN ? AND ?")
+            params.extend([start, end])
+        with db_connection(catalog_id) as conn:
+            metadata = metadata_column(conn)
+            if subject:
+                if metadata != "metadata":
+                    continue
+                filters.append("EXISTS (SELECT 1 FROM json_each(b.metadata, '$.subjects') WHERE value = ? COLLATE NOCASE)")
+                params.append(subject)
+            sql = f"SELECT {cols}, {metadata}, "
+            if q:
+                # Bound collection-specific BM25 so rare terms in large collections cannot
+                # outrank exact titles purely because their local IDF is much larger.
+                sql += """CASE WHEN b.title = ? COLLATE NOCASE THEN 3
+                               WHEN instr(lower(b.title), lower(?)) THEN 2
+                               WHEN instr(lower(b.author), lower(?)) THEN 1 ELSE 0 END
+                          + (-bm25(books_fts, 8, 4, 1)) / (1 - bm25(books_fts, 8, 4, 1)) AS score
+                          FROM books_fts JOIN books b ON b.id = books_fts.rowid WHERE books_fts MATCH ?"""
+                params = [q.strip().strip('"')] * 3 + [fts_q] + params
+            else:
+                sql += "0 AS score FROM books b WHERE 1=1"
+            if filters:
+                sql += " AND " + " AND ".join(filters)
+            sql += " ORDER BY score DESC, b.title, b.id LIMIT ?"
+            rows = conn.execute(sql, [*params, limit + offset])
+            result_sets.append([dict(_row_to_dict(row, catalog=catalog_id), score=row["score"], snippet=None)
+                                for row in rows])
+
+    page = _merge_catalog_rows(result_sets, limit=limit, offset=offset)
+    for book in page:
+        book["book_url"] = base_url.rstrip("/") + passages.book_path(book["route_id"])
+        if q and fts_scope != "metadata":
+            with db_connection(book["catalog"]) as conn:
+                row = conn.execute("SELECT body FROM books WHERE id=?", (book["id"],)).fetchone()
+            if row and row[0]:
+                evidence = next(passages.matches(_body_blocks(row[0]), q), None)
+                if evidence:
+                    book.update(passages.cite(book, evidence, base_url))
+    return page
 
 
 def _build_meta_filters(

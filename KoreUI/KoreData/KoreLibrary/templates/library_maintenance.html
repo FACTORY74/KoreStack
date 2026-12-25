@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Maintenance - KoreLibrary{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+{% block content %}
+<style>
+  #maintenance {max-width: 1100px; margin: auto; overflow-wrap: anywhere}
+  #maintenance h1 {font-size: 1.25rem}
+  #maintenance :is(p,h1) {margin: 0}
+  #maintenance .kcui-table-scroll {overflow: auto; max-height: 50vh}
+  #maintenance [role=alert] {color: var(--danger)}
+</style>
+<div id="maintenance" class="kcui-page kcui-stack">
+  <div class="kcui-toolbar">
+    <h1>Maintenance · {{ current.label }} ({{ current.id }})</h1>
+    <span class="kcui-toolbar__spacer"></span>
+    <a class="kcui-btn" href="/ui/library/collections?catalog={{ current.id }}">Collections</a>
+  </div>
+  <p role="status" id="result"></p>
+  {% if current.read_only %}
+  <p>This collection is read only.</p>
+  {% else %}
+  <section class="kcui-panel kcui-panel-body kcui-stack">
+    <p>Backups include the recycle bin, bookmarks and annotations. Rebuild missing search results from book text or optimise the database to reclaim space.</p>
+    <div class="kcui-toolbar">
+      <button class="kcui-btn kcui-btn-yellow" data-action="backup">Back up now</button>
+      <button class="kcui-btn" data-action="rebuild">Rebuild search index</button>
+      <button class="kcui-btn" data-action="optimise">Optimise database</button>
+    </div>
+    {% if current.source == "user" %}
+    <p>Archive removes this collection from the library and keeps a restorable archive. Delete removes the database and retains a safety backup until you delete it below.</p>
+    <div class="kcui-toolbar">
+      <button class="kcui-btn" data-action="archive">Archive collection</button>
+      <button class="kcui-btn" data-action="delete">Delete collection</button>
+    </div>
+    {% endif %}
+  </section>
+  <section class="kcui-panel">
+    <div class="kcui-panel-header">Recycle bin · {{ deleted|length }}</div>
+    {% if deleted %}
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th>Book</th><th>Deleted (UTC)</th><th>Actions</th></tr></thead>
+        <tbody>
+          {% for book in deleted %}
+          <tr data-book="{{ book.id }}">
+            <td>{{ book.title }} · {{ book.author or 'Unknown author' }}</td>
+            <td>{{ book.deleted_at[:16]|replace('T',' ') }}</td>
+            <td>
+              <button class="kcui-btn kcui-btn-sm" data-action="restore">Restore book</button>
+              <button class="kcui-btn kcui-btn-sm" data-action="purge">Delete forever</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="kcui-panel-body kcui-meta">No deleted books.</p>{% endif %}
+  </section>
+  {% endif %}
+  <section class="kcui-panel">
+    <div class="kcui-panel-header">Local backups and archives · All collections</div>
+    <p class="kcui-panel-body">Restore into an unused collection ID. Existing collections are never overwritten.</p>
+    {% if snapshots %}
+    <div class="kcui-table-scroll">
+      <table class="kcui-table">
+        <thead><tr><th>Collection</th><th>Created (UTC)</th><th>Size</th><th>Restore as</th><th></th></tr></thead>
+        <tbody>
+        {% for item in snapshots %}
+          <tr data-name="{{ item.name }}">
+            <td>{{ item.catalog }} · {{ 'safety backup' if item.kind == 'delete' else item.kind }}</td>
+            <td>{{ item.date }}</td>
+            <td>{{ item.size|filesizeformat(true) }}</td>
+            <td><input aria-label="New collection ID" maxlength="120" value="{{ item.catalog }}{{ '-restored' if item.kind == 'backup' else '' }}"></td>
+            <td>
+              <button class="kcui-btn kcui-btn-sm" data-action="recover">Restore collection</button>
+              <button class="kcui-btn kcui-btn-sm" data-action="forget">Delete snapshot</button>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="kcui-panel-body kcui-meta">No snapshots yet.</p>{% endif %}
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script type="module">
+const key = {{ current.id|tojson }};
+const panel = document.getElementById('maintenance');
+const result = document.getElementById('result');
+result.textContent = sessionStorage.getItem('maintenance-result') || '';
+sessionStorage.removeItem('maintenance-result');
+for (const button of panel.querySelectorAll('[data-action]')) {
+  button.onclick = async () => {
+    const action = button.dataset.action;
+    const row = button.closest('tr');
+    const target = row?.querySelector('input')?.value.trim();
+    const label = row ? row.cells[0].textContent : key;
+    const detail = {
+      purge: 'Permanently delete this book and all its bookmarks and annotations?',
+      restore: 'Restore this book and its bookmarks and annotations?',
+      delete: 'Delete the active collection after making a safety backup?',
+      archive: 'Archive this collection and remove it from the library?',
+      forget: `Permanently delete the snapshot dated ${row?.cells[1].textContent} UTC?`,
+      recover: `Restore the snapshot as "${target}"?`,
+      rebuild: 'Recreate the full-text index? Other operations may need to wait.',
+      optimise: 'Compact the database? Other operations may need to wait.'
+    }[action];
+    if (detail && !await window.kcuiConfirm(button.textContent, `${label}: ${detail}`, {confirmLabel:button.textContent})) return;
+    panel.inert = true;
+    result.setAttribute('role','status');
+    result.textContent = 'Working…';
+    result.scrollIntoView({block:'nearest'});
+    try {
+      const snapshot = row?.dataset.name;
+      const path = snapshot ? `/api/snapshots/${snapshot}` + (action === 'recover' ? '/restore' : '') :
+        `/api/catalogs/${key}/maintenance`;
+      const body = snapshot ? {destination: target} : {action, confirm:key, book:Number(row?.dataset.book) || null};
+      const response = await fetch(path, {method:action === 'forget' ? 'DELETE' : 'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || data.detail || response.statusText);
+      sessionStorage.setItem('maintenance-result', `${button.textContent}: completed for ${label}.`);
+      location.assign('?catalog=' + encodeURIComponent(data.id || key));
+    } catch (error) {
+      panel.inert = false;
+      result.setAttribute('role','alert');
+      result.textContent = error.message;
+    }
+  };
+}
+</script>
+{% endblock %}

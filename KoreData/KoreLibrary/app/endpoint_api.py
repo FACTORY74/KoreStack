@@ -33,7 +33,6 @@
 # ====================================================================================================
 
 import html as _html
-import json as _json
 import re as _re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -42,13 +41,19 @@ from urllib.parse import quote as _urlquote, urlparse as _urlparse, unquote as _
 
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from app import builder, reading
 
+from app import catalogs as collections
+from app import discovery
 from app.config import cfg
+from app.metadata import normalize_language, parse_metadata
 from app.database import (
+    DuplicateEdition,
     add_book,
+    add_imported_book,
     delete_book,
     get_book,
     get_book_chunk,
@@ -56,8 +61,8 @@ from app.database import (
     list_catalogs,
     list_books,
     move_book,
+    reading_db,
     search_books,
-    title_exists,
     update_book,
     update_book_body,
 )
@@ -65,6 +70,7 @@ from app.endpoint_ui import repair_kore_anchors
 
 
 class BookCreate(BaseModel):
+    metadata: Optional[dict] = None
     title: str
     body: Optional[str]      = None
     author: Optional[str]    = None
@@ -78,6 +84,7 @@ class BookCreate(BaseModel):
 
 
 class BookUpdate(BaseModel):
+    metadata: Optional[dict] = None
     title: Optional[str]     = None
     body: Optional[str]      = None
     author: Optional[str]    = None
@@ -126,27 +133,8 @@ def _parse_gutenberg_html(html: str) -> dict:
 
     soup = BeautifulSoup(html, "html.parser")
 
-    author: Optional[str] = None
-    year: Optional[int]   = None
-    title: Optional[str]  = None
-    genre: Optional[str]  = None
-
-    for meta in soup.find_all("meta"):
-        name    = (meta.get("name") or meta.get("property") or "").lower()
-        content = meta.get("content", "")
-        if not content:
-            continue
-        if name in ("author", "dc.creator", "citation_author"):
-            author = content
-        elif name in ("dc.date", "date", "citation_date") and not year:
-            try:
-                year = int(content[:4])
-            except ValueError:
-                pass
-        elif name in ("dc.title", "title", "citation_title"):
-            title = content
-        elif name == "dc.subject" and not genre:
-            genre = content
+    fields = parse_metadata(soup)
+    title = fields["title"]
 
     if not title:
         tag = soup.find("title")
@@ -161,19 +149,57 @@ def _parse_gutenberg_html(html: str) -> dict:
         if h1:
             title = h1.get_text(strip=True) or None
 
+    content = soup.find(id="mw-content-text") or soup.find("article") or soup.find("body") or soup
+    # Keep chapter navigation even when the source puts it inside site chrome.
+    for toc in soup.select('nav, #table_of_contents, [role="doc-toc"]'):
+        if not toc.select_one('a[href^="#"]'):
+            continue
+        heading = toc.find(["h1", "h2", "h3", "h4", "h5", "h6"])
+        if toc.name == "nav" and not (
+            toc.get("role") == "doc-toc" or toc.get("id") in ("toc", "table_of_contents")
+            or _re.search(r"\bcontents\b", toc.get_text(" ", strip=True), _re.I)
+        ):
+            continue
+        if toc.name == "nav":
+            toc.name = "div"
+        if not heading and not _re.match(r"^(table of )?contents\b", toc.get_text(" ", strip=True), _re.I):
+            heading = soup.new_tag("h2")
+            heading.string = "Contents"
+            toc.insert(0, heading)
+        if content not in toc.parents and toc not in content.parents and toc is not content:
+            content.insert(0, toc.extract())
+        else:
+            wrapper = toc.find_parent(["header", "footer", "nav"])
+            if wrapper:
+                wrapper.insert_before(toc.extract())
+
     for tag in soup.select(
-        "nav, header, footer, .noprint, #table_of_contents, "
+        "nav, header, footer, .noprint, "
         ".mw-editsection, script, style, noscript, img, figure, .thumbinner"
     ):
         tag.decompose()
 
+    targets = {_urlunquote(a["href"][1:]) for a in content.select('a[href^="#"]')}
     anchor_map = {}
-    for a in soup.find_all("a"):
-        anchor_id = a.get("id") or a.get("name")
-        if anchor_id and not a.get("href") and not a.get_text(strip=True):
-            key = f"KANCHORX{len(anchor_map)}X"
-            anchor_map[key] = anchor_id
-            a.replace_with(key)
+    seen = set()
+    for tag in content.select("[id], a[name]"):
+        anchor_id = tag.get("id") or tag.get("name")
+        if not anchor_id or anchor_id in seen:
+            continue
+        empty_anchor = tag.name == "a" and not tag.get("href") and not tag.get_text(strip=True)
+        if anchor_id not in targets and not empty_anchor:
+            continue
+        seen.add(anchor_id)
+        key = f"KANCHORX{len(anchor_map)}X"
+        anchor_map[key] = _html.escape(anchor_id, quote=True)
+        if empty_anchor:
+            tag.replace_with(key)
+        elif tag.name == "a" and tag.parent.name in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            tag.insert_before(key)
+        elif tag.name in ("a", "div", "section", "table", "ul", "ol"):
+            tag.insert_before(key + "\n\n")
+        else:
+            tag.insert(0, key)
 
     for a in soup.find_all("a", href=True):
         href = a["href"]
@@ -181,14 +207,16 @@ def _parse_gutenberg_html(html: str) -> dict:
             continue
         a.unwrap()
 
-    content = soup.find(id="mw-content-text") or soup.find("article") or soup.find("body") or soup
     body_md = _md(str(content), heading_style="ATX", bullets="-", strip=["img"])
 
-    for key, anchor_id in anchor_map.items():
-        body_md = body_md.replace(key, f'<span id="{anchor_id}"></span>')
+    def restore_anchor(match):
+        key = match.group()
+        return f'<span id="{anchor_map[key]}"></span>' if key in anchor_map else key
+
+    body_md = _re.sub(r"KANCHORX\d+X", restore_anchor, body_md)
 
     body_md = _re.sub(r'\n{3,}', '\n\n', body_md).strip()
-    return {"body": body_md, "author": author, "year": year, "title": title, "genre": genre}
+    return {**fields, "body": body_md, "title": title}
 
 
 def _extract_link(el) -> str:
@@ -240,9 +268,10 @@ def _fallback_title_from_url(url: str) -> str:
 async def _fetch_and_import_viewer_url(viewer_url: str, language: str, kiwix_url: Optional[str], catalog: Optional[str]) -> dict:
     result: dict = {"url": viewer_url, "status": "error", "title": None, "id": None, "detail": None}
     try:
+        normalize_language(language)
         up       = _urlparse(viewer_url)
         fragment = up.fragment
-        if fragment and "/" in fragment:
+        if fragment and "/" in fragment and up.path.rstrip("/").endswith("/viewer"):
             host         = kiwix_url or f"{up.scheme}://{up.netloc}"
             slash        = fragment.index("/")
             zim          = fragment[:slash]
@@ -252,7 +281,7 @@ async def _fetch_and_import_viewer_url(viewer_url: str, language: str, kiwix_url
             title_hint   = _urlunquote(article_path.rsplit(".", 1)[0].replace("_", " "))
         elif up.scheme in ("http", "https") and up.netloc:
             content_url = viewer_url
-            source      = "web"
+            source      = "kiwix" if up.path.startswith("/content/") else "web"
             title_hint  = _fallback_title_from_url(viewer_url)
         else:
             result["detail"] = "URL must be either a Kiwix viewer URL or a direct http(s) page URL"
@@ -273,17 +302,13 @@ async def _fetch_and_import_viewer_url(viewer_url: str, language: str, kiwix_url
         title           = parsed["title"] or title_hint
         result["title"] = title
 
-        if title_exists(title, catalog=catalog):
-            result["status"] = "exists"
-            result["detail"] = f"Already imported: {title!r}"
-            return result
-
-        book = add_book(
+        book = add_imported_book(
             title     = title,
             body      = parsed["body"],
             author    = parsed["author"],
             year      = parsed["year"],
-            language  = language,
+            language  = parsed["language"] or language,
+            metadata  = parsed["metadata"],
             genre     = parsed["genre"],
             source    = source,
             source_id = viewer_url,
@@ -291,12 +316,50 @@ async def _fetch_and_import_viewer_url(viewer_url: str, language: str, kiwix_url
         )
         result["status"] = "ok"
         result["id"]     = book.get("route_id") or book["id"]
+    except DuplicateEdition as exc:
+        result.update(status="exists", detail=str(exc))
+    except ValueError as exc:
+        result.update(detail=str(exc), status_code=422)
     except Exception as exc:
         result["detail"] = str(exc)
     return result
 
 
 def register_library_api(app: FastAPI) -> None:
+    app.include_router(collections.router)
+    app.include_router(discovery.router)
+
+    app.include_router(reading.router)
+
+    @app.get("/api/reading/{book_ref}")
+    def reading_state(book_ref: str):
+        try:
+            with reading_db(book_ref) as (conn, ref):
+                rows = conn.execute(f"SELECT {reading.FIELDS} FROM locations WHERE book=? ORDER BY block,fraction", (ref,))
+                marks = [dict(row) for row in rows]
+                return {"bookmarks": [m for m in marks if not m["annotation"]],
+                        "annotations": [m for m in marks if m["annotation"]]}
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/api/reading/{book_ref}/bookmarks", status_code=201)
+    def add_bookmark(book_ref: str, mark: reading.Bookmark):
+        try:
+            with reading_db(book_ref) as (conn, ref):
+                return reading.save(conn, ref, mark)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.delete("/api/reading/{book_ref}/bookmarks/{mark_id}", status_code=204)
+    def remove_bookmark(book_ref: str, mark_id: int):
+        try:
+            with reading_db(book_ref) as (conn, ref):
+                if not conn.execute("DELETE FROM locations WHERE book=? AND id=? AND label IS NOT NULL AND annotation=0",
+                                    (ref, mark_id)).rowcount:
+                    raise HTTPException(404, "Bookmark not found.")
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
     @app.get("/api/catalogs", summary="List available catalogs")
     @app.get("/catalogs", include_in_schema=False)
     def route_list_catalogs():
@@ -337,6 +400,7 @@ def register_library_api(app: FastAPI) -> None:
     def route_add_book(data: BookCreate):
         try:
             return add_book(
+                metadata  = data.metadata,
                 title     = data.title,
                 body      = data.body,
                 author    = data.author,
@@ -348,6 +412,8 @@ def register_library_api(app: FastAPI) -> None:
                 source_id = data.source_id,
                 catalog   = data.catalog,
             )
+        except DuplicateEdition as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -357,9 +423,44 @@ def register_library_api(app: FastAPI) -> None:
         if get_book(book_id, include_body=False) is None:
             raise HTTPException(status_code=404, detail="Book not found")
         try:
-            return update_book(book_id, data.model_dump(exclude_none=True))
+            changes = data.model_dump(exclude_unset=True)
+            if "title" in changes and not (changes["title"] or "").strip():
+                raise HTTPException(422, "A book title is required.")
+            return update_book(book_id, changes)
+        except DuplicateEdition as exc:
+            raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/books/{book_id}/refresh-metadata")
+    async def refresh_metadata(book_id: str, apply: bool = False):
+        with collections._errors():
+            book = get_book(book_id, include_body=False)
+            if not book:
+                raise HTTPException(404, "Book not found.")
+            url = book["source_id"] or ""
+            parsed = _urlparse(url)
+            if book["source"] not in ("web", "kiwix") or parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise HTTPException(422, "An absolute web or Kiwix source URL is required.")
+            if parsed.path.rstrip("/").endswith("/viewer") and "/" in parsed.fragment:
+                url = f"{parsed.scheme}://{parsed.netloc}/content/{parsed.fragment}"
+            try:
+                async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                    response = await client.get(url)
+                    response.raise_for_status()
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "Could not fetch source metadata.") from exc
+            fields = parse_metadata(BeautifulSoup(response.text, "html.parser"))
+            details = fields.pop("metadata")
+            changes = {k: v for k, v in fields.items() if v and book[k] != v}
+            extra = {k: v for k, v in details.items() if book["metadata"].get(k) != v}
+            if extra:
+                changes["metadata"] = extra
+            if apply and changes:
+                if get_book(book_id, include_body=False) != book:
+                    raise HTTPException(409, "Book changed. Preview again.")
+                update_book(book_id, changes)
+            return {"changes": changes, "applied": bool(apply and changes)}
 
     @app.post("/api/books/{book_id:path}/repair-anchors", summary="Repair broken anchor spans in stored body")
     @app.post("/books/{book_id:path}/repair-anchors", include_in_schema=False)
@@ -403,6 +504,8 @@ def register_library_api(app: FastAPI) -> None:
     @app.get("/search", include_in_schema=False)
     def route_search(
         q: Optional[str]         = None,
+        subject: Optional[str]   = None,
+        century: Optional[int]   = None,
         author: Optional[str]    = None,
         title: Optional[str]     = None,
         year: Optional[int]      = None,
@@ -411,18 +514,19 @@ def register_library_api(app: FastAPI) -> None:
         limit: int               = 50,
         offset: int              = 0,
         catalog: Optional[str]   = None,
-        catalogs: Optional[str]  = None,
+        catalogs: list[str]      = Query(default=[]),
         scope: Optional[str]     = None,
         mode: str                = "keyword",
     ):
-        if not any([q, author, title, year, language, genre]):
+        if not any([q, author, title, year is not None, language, genre, subject, century is not None, catalog, catalogs]):
             raise HTTPException(
                 status_code=400,
-                detail="Provide at least one search parameter: q, author, title, year, language, or genre",
+                detail="Provide a text query, metadata filter or collection.",
             )
-        parsed_catalogs = [value.strip() for value in (catalogs or "").split(",") if value.strip()] or None
         try:
             return search_books(
+                subject   = subject,
+                century   = century,
                 q         = q,
                 author    = author,
                 title     = title,
@@ -432,7 +536,7 @@ def register_library_api(app: FastAPI) -> None:
                 limit     = limit,
                 offset    = offset,
                 catalog   = catalog,
-                catalogs  = parsed_catalogs,
+                catalogs  = discovery.selection(catalogs),
                 fts_scope = scope if scope in ("all", "metadata") else "all",
             )
         except ValueError as exc:
@@ -549,23 +653,17 @@ def register_library_api(app: FastAPI) -> None:
 
     @app.get("/api/kiwix/catalog", summary="Return full Gutenberg ZIM catalog grouped by author")
     @app.get("/kiwix/catalog", include_in_schema=False)
-    async def kiwix_catalog(zim: str, author: Optional[str] = None, kiwix_url: Optional[str] = None):
+    def kiwix_catalog(zim: str, author: Optional[str] = None, kiwix_url: Optional[str] = None,
+                      language: str = Query("", pattern="^([a-z]{2,3})?$"), refresh: bool = False):
         url = kiwix_url or cfg.get("kiwix_url", "")
         if not url:
             raise HTTPException(status_code=503, detail="kiwix_url not configured")
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r = await client.get(f"{url}/content/{zim}/full_by_popularity.js")
-            r.raise_for_status()
+            raw = builder.catalog_rows(f"{url.rstrip('/')}/content/{zim}/", language, refresh)
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Kiwix unreachable: {exc}") from exc
 
-        m = _re.search(r"var\s+json_data\s*=\s*(\[.*?\])\s*;?\s*$", r.text, _re.DOTALL)
-        if not m:
-            raise HTTPException(status_code=502, detail="Could not locate json_data in catalog JS file")
-        try:
-            raw = _json.loads(m.group(1))
-        except _json.JSONDecodeError as exc:
+        except ValueError as exc:
             raise HTTPException(status_code=502, detail=f"Catalog JSON parse error: {exc}") from exc
 
         author_lower = author.lower() if author else None
@@ -604,9 +702,6 @@ def register_library_api(app: FastAPI) -> None:
         url = data.kiwix_url or cfg.get("kiwix_url", "")
         if not url:
             raise HTTPException(status_code=503, detail="kiwix_url not configured")
-        if title_exists(data.title, catalog=data.catalog):
-            raise HTTPException(status_code=409, detail=f"Already imported: {data.title!r}")
-
         kiwix_path_id = data.title.replace(" ", "_")
         if data.article_url:
             article_url = url.rstrip("/") + data.article_url
@@ -644,19 +739,23 @@ def register_library_api(app: FastAPI) -> None:
 
         parsed = _parse_gutenberg_html(r.text)
         try:
-            return add_book(
+            normalize_language(data.language)
+            return add_imported_book(
                 title     = data.title,
                 body      = parsed["body"],
                 author    = data.author or parsed["author"],
                 year      = data.year or parsed["year"],
-                language  = data.language,
+                language  = parsed["language"] or data.language,
+                metadata  = parsed["metadata"],
                 genre     = parsed["genre"],
                 source    = "kiwix",
-                source_id = data.article_url,
+                source_id = str(r.url),
                 catalog   = data.catalog,
             )
+        except DuplicateEdition as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/kiwix/import/viewer", status_code=201, summary="Import a Kiwix article by its viewer URL")
     @app.post("/api/import/kiwix/viewer", status_code=201, include_in_schema=False)
@@ -664,10 +763,14 @@ def register_library_api(app: FastAPI) -> None:
     async def import_kiwix_viewer(data: KiwixViewerImportRequest):
         r = await _fetch_and_import_viewer_url(data.viewer_url, data.language, data.kiwix_url, data.catalog)
         if r["status"] == "error":
-            raise HTTPException(status_code=502, detail=r["detail"])
+            raise HTTPException(status_code=r.get("status_code", 502), detail=r["detail"])
         if r["status"] == "exists":
             raise HTTPException(status_code=409, detail=r["detail"])
         return get_book(r["id"], include_body=False)
+
+    @app.post("/api/kiwix/import/review", status_code=202)
+    def review_urls(data: KiwixViewerBatchRequest):
+        return {"url": builder.stage_urls(data.urls, data.catalog)}
 
     @app.post("/api/kiwix/import/viewer/batch", summary="Batch-import Kiwix articles from a list of viewer URLs")
     @app.post("/api/import/kiwix/viewer/batch", include_in_schema=False)

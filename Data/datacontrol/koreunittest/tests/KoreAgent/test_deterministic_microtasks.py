@@ -17,6 +17,13 @@ from system_skills.CodeExecute.code_execute_skill import python_execute
 
 
 class DeterministicMicrotaskTests(unittest.TestCase):
+    def test_library_review_and_quotation_tools(self) -> None:
+        review = _requested_koredata_tools("Check my KoreLibrary collection for missing editions")
+        self.assertIn("korelibrary_collection_review", review)
+        research = _requested_koredata_tools("Find a quotation about justice in my local library")
+        self.assertIn("korelibrary_search", research)
+        self.assertIn("koredata_get_library_book_chunk", research)
+
     def test_named_saved_search_activates_saved_search_tools_not_content_search(self) -> None:
         tools = _requested_koredata_tools(
             'Use the KoreData Saved Search "AINews" as a starting point.'

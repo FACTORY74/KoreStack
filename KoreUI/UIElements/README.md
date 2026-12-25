@@ -51,6 +51,8 @@ KoreUI/UIElements/assets/
     appbar.css        ← application bar shell
     app-menu.css      ← slide-out or dropdown app menu
     panels.css        ← kcui-panel / kcui-panel-header / kcui-panel-body
+    forms.css         ← fields, buttons and inline toolbars
+    content.css       ← responsive form grids, tables and feedback
     tabs.css          ← kcui-tab bar
     workspace.css     ← kcui-workspace split-pane layout
     tags.css          ← kcui-tag component
@@ -218,7 +220,30 @@ Use `.kcui-field` with `.kcui-field__label`, `.kcui-field__hint`, and `.kcui-fie
 controls. Use `.kcui-toolbar`, `.kcui-toolbar__group`, and `.kcui-toolbar__spacer` for action rows rather
 than local flexbox rules.
 Use `.kcui-field-action-row` with a `.kcui-field` and a `kcui-field-action-row__actions kcui-toolbar`
-container when a text control has adjacent actions. This keeps the actions aligned to the control, not its label.
+container for a grouped toolbar beside one or more fields.
+
+For a field with one or two actions that should stack on narrow screens, use
+`.kcui-grid-input-action` or `.kcui-grid-input-2action` from `content.css`.
+Keep the label and control together in the first grid cell. Put hints below the row.
+
+```html
+<div class="kcui-grid-input-2action">
+  <label class="kcui-field">
+    <span class="kcui-field__label">Collection</span>
+    <select name="collection"><option>Local</option></select>
+  </label>
+  <button type="submit" class="kcui-btn kcui-btn-primary">Search</button>
+  <a class="kcui-btn" href="/ui/library/collections">Manage collections</a>
+</div>
+```
+
+Both buttons and action links need the base `.kcui-btn` class. It uses the same
+`--kcui-control-height` as inputs and selects. Reserve `.kcui-btn-sm` for
+uniformly compact groups such as table rows, not actions beside regular fields.
+Use `.kcui-stack` for matching vertical spacing across parallel forms.
+Specify `type="text"` on text inputs. The shell styles match explicit input
+types; omitting the attribute leaves a browser-sized field.
+
 Use `.kcui-panel-toolbar` only for a full-width panel chrome row; it intentionally has a background, border, and
 minimum height, unlike the inline `.kcui-toolbar` action layout.
 Use `.kcui-btn-muted` for light-grey button text and borders, based on the shared

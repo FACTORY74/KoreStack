@@ -168,6 +168,10 @@ def _should_activate_python_for_tabular_task(user_prompt: str) -> bool:
 
 
 def _requested_koredata_tools(user_prompt: str) -> list[str]:
+    if re.search(r"\bkorelibrary\b|\b(?:local|koredata)\s+(?:books|library)\b", user_prompt, re.IGNORECASE):
+        if re.search(r"\b(?:collections?|duplicates?|missing|editions?|import|quality)\b", user_prompt, re.IGNORECASE):
+            return ["korelibrary_collection_review", "korelibrary_search", "korelibrary_books_list"]
+        return ["korelibrary_search", "koredata_search", "koredata_get_library_book_chunk"]
     if re.search(r"\bsaved[\s-]*search(?:es)?\b", user_prompt, re.IGNORECASE):
         return ["koredata_savedsearch_run", "koredata_savedsearch_list"]
     if not re.search(r"\bkoredata\b", user_prompt, re.IGNORECASE):

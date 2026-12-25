@@ -6,11 +6,11 @@
                    {
                        "name":  "korelibrary",
                        "purpose":  "KoreLibrary tools.",
-                       "selection_description":  "Use KoreLibrary capabilities.",
+                       "selection_description":  "Research books, compare passages and cite exact quotations from local library collections.",
                        "tools":  [
                                      {
                                          "name":  "korelibrary_search",
-                                         "purpose":  "Search KoreLibrary books by full text.",
+                                         "purpose":  "Rank books by text and filters. Supply book_id instead of filters to retrieve multiple passages containing query terms in one work. Cite the returned quote, citation and passage_url, not the highlighted snippet.",
                                          "parameters":  {
                                                             "type":  "object",
                                                             "properties":  {
@@ -23,14 +23,35 @@
                                                                                          },
                                                                                "catalog":  {
                                                                                                "type":  "string"
-                                                                                           }
+                                                                                           },
+                                                                               "catalogs": {"type":"array","items":{"type":"string"}},
+                                                                               "author": {"type":"string"},
+                                                                               "genre": {"type":"string"},
+                                                                               "subject": {"type":"string"},
+                                                                               "century": {"type":"integer"},
+                                                                               "book_id": {"type":"string","description":"Collection-qualified route_id, e.g. local:1"}
                                                                            },
                                                             "required":  [
                                                                              "q"
                                                                          ]
                                                         },
-                                         "returns":  "Matching book records.",
+                                         "returns":  "Books or passages with book_url, chapter_url where known, passage_url, exact quote and chunk offsets for verification. Metadata-only matches are not evidence.",
                                          "invoke_path":  "/api/skills/korelibrary_search/invoke"
+                                     },
+                                     {
+                                         "name": "korelibrary_collection_review",
+                                         "purpose": "List library collections, or give a catalog ID for quality issues and overlaps. Supply exact author name and language to check the local Gutenberg catalogue for missing editions. Offer the returned build_url for review; never claim a book was imported.",
+                                         "parameters": {
+                                             "type": "object",
+                                             "properties": {
+                                                 "catalog": {"type":"string"},
+                                                 "author": {"type":"string","description":"Exact Gutenberg name, e.g. Charles Dickens"},
+                                                 "language": {"type":"string","default":"en"},
+                                                 "limit": {"type":"integer","default":30}
+                                             }
+                                         },
+                                         "returns": "Collections or an advisory quality report with possible overlaps, edition candidates and review links. Not a write operation.",
+                                         "invoke_path": "/api/skills/korelibrary_collection_review/invoke"
                                      },
                                      {
                                          "name":  "korelibrary_books_list",

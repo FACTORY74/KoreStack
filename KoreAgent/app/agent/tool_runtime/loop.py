@@ -59,6 +59,9 @@ _DATA_TOOL_SOURCE: dict[str, str] = {
     "koredata_get_reference_article": "KoreReference",
     "koredata_get_feed_entry": "KoreFeed",
     "koredata_get_library_book": "KoreLibrary",
+    "koredata_get_library_book_chunk": "KoreLibrary",
+    "korelibrary_search": "KoreLibrary",
+    "korelibrary_collection_review": "KoreLibrary",
     "koredata_get_rag_chunk": "KoreRAG",
     "lookup_wikipedia": "Wikipedia",
     "fetch_page_text": "WebFetch",
@@ -87,6 +90,7 @@ def _build_data_envelope(func_name: str, arguments: dict, result_content: str) -
 
     query = (
         arguments.get("query")
+        or arguments.get("q")
         or arguments.get("topic")
         or arguments.get("title")
         or arguments.get("url")

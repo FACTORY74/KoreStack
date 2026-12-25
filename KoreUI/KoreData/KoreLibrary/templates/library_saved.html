@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Saved passages - KoreLibrary{% endblock %}
+{% block main_class %}kcui-main{% endblock %}
+{% block content %}
+<div class="kcui-page kcui-page--narrow kcui-stack">
+  <div class="kcui-inline-actions">
+    <a class="kcui-btn kcui-btn-sm" href="/ui/library">Library</a>
+    <strong>Bookmarks &amp; annotations</strong>
+    <input type="search" aria-label="Filter saved passages" placeholder="Filter by book, text or note" id="filter">
+  </div>
+  {% for entry in entries %}
+  <article class="kcui-panel" style="overflow-wrap:anywhere">
+    <div class="kcui-panel-header">
+      <a href="/ui/library/{{ entry.book }}?mark={{ entry.id }}">{{ entry.title }} · {{ entry.book }}</a>
+      {{ 'Highlight' if entry.annotation else 'Bookmark' }}
+    </div>
+    <div class="kcui-panel-body">
+      <strong>{{ entry.label }}</strong>
+      {% if entry.quote %}<blockquote>{{ entry.quote }}</blockquote>{% endif %}
+      {% if entry.note %}<p style="white-space:pre-wrap">{{ entry.note }}</p>{% endif %}
+    </div>
+  </article>
+  {% else %}<p>No saved passages yet.</p>{% endfor %}
+</div>
+<script>
+  document.getElementById('filter').oninput = event => {
+    for (const item of document.querySelectorAll('article')) {
+      item.hidden = !item.textContent.toLowerCase().includes(event.target.value.toLowerCase());
+    }
+  };
+</script>
+{% endblock %}

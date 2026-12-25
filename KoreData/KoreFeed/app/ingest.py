@@ -8,7 +8,7 @@ import feedparser
 import httpx
 import trafilatura
 from KoreCommon.article_text import article_quality, best_text, embedded_text, extract_article
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import islice
 from bs4 import BeautifulSoup
 from pathlib import Path
@@ -26,7 +26,7 @@ from app.database import (
     recent_web_articles,
 )
 from app.web_articles import article_info, discover, publication_time, site_url, story_url
-from app.feed_manager import get_domain_enabled, load_feeds, get_feed, update_feed_last_fetched, update_feed_status
+from app.feed_manager import get_domain_enabled, load_feeds, get_feed, next_feed_due, update_feed_last_fetched, update_feed_status
 
 scheduler = BackgroundScheduler(
     daemon=True,
@@ -526,7 +526,7 @@ def ingest_web_feed(feed: dict) -> None:
     status, stats = _content_stats(scores, 0, accepted - saved)
     stats.update(candidates=len(links), rejected=rejected, outside_window=expired, reused=reused, failed=failed)
     duration = (_utc_now() - started).total_seconds()
-    update_feed_last_fetched(feed["id"])
+    update_feed_last_fetched(feed["id"], feed.get("next_due_at"))
     update_feed_status(feed["id"], "ok", duration_s=duration, new_entries=saved,
                        content_status=status, diagnostics=stats)
     _log(f"  {feed['name']}: +{saved} stories, {reused} cached, {rejected} rejected, "
@@ -603,7 +603,7 @@ def ingest_json_listing_feed(feed: dict) -> None:
 
     content_status, stats = _content_stats(scores, 0, pages_with_content - new_entries)
     duration = (datetime.utcnow() - t_start).total_seconds()
-    update_feed_last_fetched(feed["id"])
+    update_feed_last_fetched(feed["id"], feed.get("next_due_at"))
     update_feed_status(feed["id"], "ok", error=None, duration_s=duration,
                        new_entries=new_entries, content_status=content_status, diagnostics=stats)
     _log(f"  {feed['name']}: +{new_entries} articles from {pages_assessed} pages in {duration:.1f}s [{content_status}]")
@@ -701,7 +701,7 @@ def ingest_feed(feed: dict) -> None:
     content_status, stats = _content_stats(scores, summaries_with_content, entries_processed - new_entries)
 
     duration = (datetime.utcnow() - t_start).total_seconds()
-    update_feed_last_fetched(feed["id"])
+    update_feed_last_fetched(feed["id"], feed.get("next_due_at"))
     update_feed_status(feed["id"], "ok", error=None, duration_s=duration, new_entries=new_entries,
                        content_status=content_status, diagnostics=stats)
     _apply_entry_limit(feed["domain"])
@@ -724,19 +724,13 @@ def _enqueue(feed: dict, *, quiet_skip: bool = False) -> bool:
         if not quiet_skip:
             _log(f"  Skipping {current['name']} - domain {current.get('domain', '?')} disabled")
         return False
-    last = current.get("last_fetched_at")
-    if last:
-        try:
-            last_dt = datetime.fromisoformat(last)
-            next_due = last_dt + timedelta(minutes=current["update_rate"])
-            now = datetime.utcnow()
-            if now < next_due:
-                mins = int((next_due - now).total_seconds() / 60)
-                if not quiet_skip:
-                    _log(f"  Skipping {current['name']} — next fetch in ~{mins}m")
-                return False
-        except ValueError:
-            pass  # malformed timestamp, fetch anyway
+    next_due = next_feed_due(current)
+    now = _utc_now()
+    if next_due and now < next_due:
+        if not quiet_skip:
+            mins = int((next_due - now).total_seconds() / 60)
+            _log(f"  Skipping {current['name']} — next fetch in ~{mins}m")
+        return False
 
     fid = str(current.get("id", ""))
     if not fid:
@@ -796,6 +790,8 @@ def _worker() -> None:
             current = get_feed(fid) if fid else None
             if current is None:
                 _log(f"  Skipping removed feed {feed.get('name', fid or '?')}")
+            elif not feed.get("_manual") and current.get("next_due_at") != feed.get("next_due_at"):
+                _log(f"  Skipping rescheduled feed {current['name']}")
             else:
                 ingest_feed(current)
         except Exception as exc:
@@ -837,26 +833,20 @@ def _watchdog() -> None:
             break
 
 
-def schedule_feeds() -> None:
+def schedule_feeds(*, domain: str | None = None) -> None:
     """Rebuild the scheduler job list from the current feed inventory."""
-    for job in list(scheduler.get_jobs()):
-        if str(job.id).startswith(_FEED_JOB_PREFIX):
-            scheduler.remove_job(job.id)
+    if domain is None:
+        for job in list(scheduler.get_jobs()):
+            if str(job.id).startswith(_FEED_JOB_PREFIX):
+                scheduler.remove_job(job.id)
     now = datetime.utcnow()
     for feed in load_feeds():
+        if domain is not None and feed["domain"] != domain:
+            continue
         if not feed.get("domain_enabled", True):
             continue
-        # Align the first tick to last_fetched_at + update_rate so the scheduler
-        # doesn't drift relative to actual fetch times after a restart.
-        next_run = None
-        last = feed.get("last_fetched_at")
-        if last:
-            try:
-                next_run = datetime.fromisoformat(last) + timedelta(minutes=feed["update_rate"])
-                if next_run < now:
-                    next_run = now  # already overdue — fire immediately
-            except Exception:
-                pass
+        due = next_feed_due(feed)
+        next_run = max(due, now).replace(tzinfo=timezone.utc) if due else None
         scheduler.add_job(
             _enqueue,
             "interval",
@@ -880,7 +870,7 @@ def trigger_immediate(feed: dict) -> None:
                 _log(f"  Skipping manual trigger for {feed.get('name', '?')} - already queued/running")
                 return
             _queued_feed_ids.add(fid)
-    _queue.put(feed)
+    _queue.put({**feed, "_manual": True})
 
 
 def _daily_prune() -> None:

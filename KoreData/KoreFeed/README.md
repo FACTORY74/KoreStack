@@ -11,7 +11,7 @@ KoreFeed collects articles from websites, RSS, Atom and JSON feeds. It stores en
 
 KoreFeed is the live, frequently refreshed source of news and web content in KoreData. KoreDataGateway aggregates its search with the other KoreData services, so agents and browsers query one surface. KoreStack starts it as part of the stack; its port is `services.korefeed.port` in `config/korestack_config.json`.
 
-On startup the scheduler respects each feed's last-fetched timestamp, so a restart never floods re-ingests. Feeds are managed through the service UI and configuration.
+On startup the scheduler respects saved next polls and last-fetch times. Overdue feeds can queue together and are processed by a single worker.
 
 ---
 
@@ -70,7 +70,13 @@ the next insert retries outstanding receipts without recreating pruned history.
 | ↻ | Trigger an immediate re-ingest (bypasses the rate gate) |
 | ✕ | Remove the feed |
 
-The page self-refreshes every 30 seconds (DOM swap only — no scroll jump).
+**Sequence feeds** sets the next polls for this domain in the displayed order.
+Choosing 10m makes the first feed due in 10 minutes, the second in 20, and so on.
+Choose 1m, 10m, 20m or 100m to apply immediately. This is a one-time adjustment,
+not a change to polling rates or fetch history. Saved times survive restarts.
+After each successful poll the normal rate resumes. An active poll is not interrupted.
+
+The domain page refreshes every five seconds when idle (no scroll jump).
 
 #### Entries panel
 

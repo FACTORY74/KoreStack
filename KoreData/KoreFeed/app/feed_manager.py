@@ -54,7 +54,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -534,7 +534,41 @@ def delete_domain_feeds(domain: str) -> bool:
     return True
 
 
-def update_feed_last_fetched(feed_id: str) -> None:
+SEQUENCE_MINUTES = (1, 10, 20, 100)
+
+
+def next_feed_due(feed: dict) -> datetime | None:
+    """Naive UTC, matching last_fetched_at in the domain runtime state."""
+    try:
+        if feed.get("next_due_at"):
+            return datetime.fromisoformat(feed["next_due_at"])
+        if feed.get("last_fetched_at"):
+            return datetime.fromisoformat(feed["last_fetched_at"]) + timedelta(minutes=feed["update_rate"])
+    except ValueError as exc:
+        LOG.warning("Invalid schedule for %s: %s", feed.get("name"), exc)
+    return None
+
+
+def sequence_feeds(domain: str, minutes: int) -> dict[str, int]:
+    domain = validate_domain_name(domain)
+    if minutes not in SEQUENCE_MINUTES:
+        raise ValueError("Choose a supported feed sequence interval.")
+    with _state_cache_lock:
+        feeds = load_feeds_for_domain(domain)
+        if not feeds:
+            raise ValueError("No feeds to sequence in this domain.")
+        state = _load_domain_state(domain)
+        now = datetime.utcnow()
+        delays = {}
+        for index, feed in enumerate(feeds, start=1):
+            delays[feed["id"]] = index * minutes
+            due = now + timedelta(minutes=delays[feed["id"]])
+            state.setdefault(feed["id"], {})["next_due_at"] = due.isoformat()
+        _save_domain_state(domain, state)
+        return delays
+
+
+def update_feed_last_fetched(feed_id: str, scheduled_due: str | None = None) -> None:
     """Record the current UTC time as last_fetched_at for the given feed."""
     FEEDS_DIR.mkdir(exist_ok=True)
     now = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
@@ -543,7 +577,11 @@ def update_feed_last_fetched(feed_id: str) -> None:
         return
     with _state_cache_lock:
         state = _load_domain_state(feed["domain"])
-        state.setdefault(feed_id, {})["last_fetched_at"] = now
+        entry = state.setdefault(feed_id, {})
+        entry["last_fetched_at"] = now
+        # An in-flight fetch must not clear a newer sequence.
+        if scheduled_due and entry.get("next_due_at") == scheduled_due:
+            del entry["next_due_at"]
         _save_domain_state(feed["domain"], state)
 
 

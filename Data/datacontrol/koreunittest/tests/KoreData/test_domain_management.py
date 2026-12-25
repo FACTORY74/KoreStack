@@ -11,9 +11,12 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 HERE             = Path(os.environ["KORESTACK_ROOT"]) / "KoreData" / "KoreFeed"
 KORE_DATA_ROOT   = HERE.parent
@@ -26,7 +29,7 @@ for path in (HERE, KORE_DATA_ROOT, COMMON_CODE_ROOT):
 _TMP_DIR = tempfile.TemporaryDirectory()
 os.environ["KOREDATA_DATA_DIR"] = _TMP_DIR.name
 
-from app import database, feed_manager, ingest
+from app import database, endpoint_ui, feed_manager, ingest
 
 
 class DomainManagementTests(unittest.TestCase):
@@ -50,6 +53,52 @@ class DomainManagementTests(unittest.TestCase):
             saved = feed_manager.get_feed(feed["id"])
             self.assertEqual(saved["diagnostics"], stats)
             self.assertEqual(saved["content_status"], "summary")
+
+    def test_sequence_persists_in_list_order_without_changing_rate_or_history(self):
+        app = FastAPI()
+        endpoint_ui.register_feed_ui(app)
+        client = TestClient(app)
+        path = "/ui/feeds/Science/feeds/sequence"
+        with tempfile.TemporaryDirectory() as folder, patch.object(feed_manager, "FEEDS_DIR", Path(folder)), \
+                patch.object(ingest, "scheduler", ingest.BackgroundScheduler()):
+            first = feed_manager.add_feed("Science", "Zulu", "https://example.test/z", 1000)
+            second = feed_manager.add_feed("Science", "Alpha", "https://example.test/a", 5)
+            other = feed_manager.add_feed("Other", "News", "https://example.test/n", 60)
+            feed_manager.update_feed_last_fetched(first["id"])
+            history = feed_manager.get_feed(first["id"])["last_fetched_at"]
+            self.assertEqual(client.post(path, data={"minutes": 2}).status_code, 422)
+            before = datetime.utcnow()
+            result = client.post(path, data={"minutes": 10})
+            self.assertEqual(result.json()["next_minutes"], {first["id"]: 10, second["id"]: 20})
+            feed_manager._state_cache.clear()
+            feeds = feed_manager.load_feeds_for_domain("Science")
+            due = [feed_manager.next_feed_due(f) for f in feeds]
+            self.assertGreaterEqual(due[0], before + timedelta(minutes=10))
+            self.assertLessEqual(due[0], datetime.utcnow() + timedelta(minutes=10))
+            self.assertEqual(due[1] - due[0], timedelta(minutes=10))
+            self.assertEqual(feeds[0]["last_fetched_at"], history)
+            self.assertEqual([f["update_rate"] for f in feeds], [1000, 5])
+            self.assertNotIn("next_due_at", feed_manager.get_feed(other["id"]))
+            self.assertFalse(ingest._enqueue(second, quiet_skip=True))
+            ingest.schedule_feeds()
+            for feed, when in zip(feeds, due):
+                job = ingest.scheduler.get_job(ingest._feed_job_id(feed["id"]))
+                self.assertEqual(job.next_run_time, when.replace(tzinfo=timezone.utc))
+
+    def test_running_poll_cannot_clear_a_new_sequence(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(feed_manager, "FEEDS_DIR", Path(folder)):
+            fid = feed_manager.add_feed("News", "One", "https://example.test/one", 60)["id"]
+            feed_manager.sequence_feeds("News", 1)
+            old = feed_manager.get_feed(fid)["next_due_at"]
+            feed_manager.sequence_feeds("News", 100)
+            feed_manager.update_feed_last_fetched(fid, old)
+            current = feed_manager.get_feed(fid)
+            self.assertNotEqual(current["next_due_at"], old)
+            feed_manager.update_feed_last_fetched(fid, current["next_due_at"])
+            saved = feed_manager.get_feed(fid)
+            self.assertNotIn("next_due_at", saved)
+            self.assertEqual(feed_manager.next_feed_due(saved),
+                             datetime.fromisoformat(saved["last_fetched_at"]) + timedelta(minutes=60))
 
     def test_legacy_dot_db_deletion_does_not_delete_underscore_db(self) -> None:
         legacy_path = database.DATA_DIR / ".db"

@@ -9,10 +9,23 @@
   <!-- Left column: feeds table + domain age settings -->
   <div class="kcui-stack" style="min-width:0;">
     <div class="panel kcui-panel">
-      <div class="panel-header kcui-panel-header">
+      <div class="panel-header kcui-panel-header kcui-toolbar">
         FEEDS
-        <span id="feed-count" class="badge badge-dim" style="margin-left:0.5rem;">{{ feeds|length }}</span>
+        <span id="feed-count" class="kcui-tag kcui-tag--dim">{{ feeds|length }}</span>
+        {% if feeds %}
+        <div class="kcui-toolbar__group kcui-row-end">
+          <label for="sequence-feeds">Sequence feeds</label>
+          <select id="sequence-feeds" class="kcui-field-sm"
+                  title="Set the next polls in list order, starting one interval from now. Rates stay unchanged.">
+            <option value="" selected disabled>Interval</option>
+            {% for minutes in sequence_minutes %}
+            <option value="{{ minutes }}">{{ minutes }}m</option>
+            {% endfor %}
+          </select>
+        </div>
+        {% endif %}
       </div>
+      <div id="sequence-error" class="kcui-alert kcui-alert--danger" role="alert" hidden></div>
       <div class="panel-body kcui-panel-body" style="padding:0;">
         {% if feeds %}
         <table>
@@ -57,7 +70,7 @@
                 data-next-secs="{{ feed_refresh_secs.get(f.id) if feed_refresh_secs.get(f.id) is not none else '' }}">
                 {% set secs = feed_refresh_secs.get(f.id) %}
                 {% if secs is none or secs <= 0 %}<span style="color:var(--amber);">now</span>
-                {% else %}{{ (secs // 60) }}m
+                {% else %}{{ feed_refresh_mins.get(f.id) }}m
                 {% endif %}
               </td>
               <td>
@@ -602,8 +615,39 @@ function cancelAgeGate() {
 (function () {
   var DELAY = 5000;
   var inflight = false;
+  const sequence = document.getElementById('sequence-feeds');
+  let revision = 0;
+  let nextUpdatedAt = Date.now();
+  if (sequence) sequence.addEventListener('change', async () => {
+    const error = document.getElementById('sequence-error');
+    error.hidden = true;
+    sequence.disabled = true;
+    revision++;
+    try {
+      const response = await fetch('/ui/feeds/{{ domain }}/feeds/sequence', {
+        method: 'POST', body: new URLSearchParams({minutes: sequence.value})
+      });
+      if (!response.ok) throw new Error(`Could not sequence feeds (HTTP ${response.status}).`);
+      const {next_minutes} = await response.json();
+      nextUpdatedAt = Date.now();
+      document.querySelectorAll('#feeds-tbody tr[data-feed-id]').forEach(row => {
+        const minutes = next_minutes[row.dataset.feedId];
+        if (minutes === undefined) return;
+        const cell = row.querySelector('[data-col="next"]');
+        cell.dataset.nextSecs = minutes * 60;
+        cell.textContent = `${minutes}m`;
+      });
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {
+      sequence.value = '';
+      sequence.disabled = false;
+    }
+  });
 
   function canRefreshNow() {
+    if (sequence?.disabled) return false;
     if (document.visibilityState !== 'visible') return false;
     if (document.querySelector('dialog[open]')) return false;
     if (document.activeElement && (
@@ -616,14 +660,16 @@ function cancelAgeGate() {
   async function refreshInPlace() {
     if (inflight || !canRefreshNow()) return;
     inflight = true;
+    const requestedRevision = revision;
     try {
       var resp = await fetch(location.href, { cache: 'no-store' });
       if (!resp.ok) return;
       var html = await resp.text();
-      if (!canRefreshNow()) return;
+      if (!canRefreshNow() || requestedRevision !== revision) return;
       var doc = new DOMParser().parseFromString(html, 'text/html');
 
       var freshFeeds = new Map();
+      nextUpdatedAt = Date.now();
       doc.querySelectorAll('#feeds-tbody tr[data-feed-id]').forEach(function (row) {
         freshFeeds.set(row.dataset.feedId, row);
       });
@@ -659,18 +705,17 @@ function cancelAgeGate() {
   }
 
   setInterval(refreshInPlace, DELAY);
+  // Keep countdowns moving while a focused editor pauses the server refresh.
+  setInterval(() => {
+    const elapsed = Math.floor((Date.now() - nextUpdatedAt) / 1000);
+    if (elapsed < 60) return;
+    document.querySelectorAll('td[data-next-secs]').forEach(cell => {
+      if (!cell.dataset.nextSecs) return;
+      const remaining = Number(cell.dataset.nextSecs) - elapsed;
+      cell.innerHTML = remaining <= 0 ? '<span style="color:var(--amber);">now</span>' : `${Math.ceil(remaining / 60)}m`;
+    });
+  }, DELAY);
 }());
 
-(function () {
-  setInterval(function () {
-    document.querySelectorAll('td[data-next-secs]').forEach(function (td) {
-      var raw = td.dataset.nextSecs;
-      if (raw === '' || raw === undefined) return;
-      var secs = Math.max(0, parseInt(raw, 10) - 60);
-      td.dataset.nextSecs = secs;
-      td.innerHTML = secs <= 0 ? '<span style="color:var(--amber);">now</span>' : Math.floor(secs / 60) + 'm';
-    });
-  }, 60000);
-}());
 </script>
 {% endblock %}

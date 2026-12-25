@@ -162,6 +162,10 @@
   font-size: var(--kcui-text-body-sm);
 }
 
+.kcui-alert[hidden] {
+  display: none;
+}
+
 .kcui-alert {
   display: flex;
   align-items: flex-start;

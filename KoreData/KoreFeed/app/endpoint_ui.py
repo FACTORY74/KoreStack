@@ -37,7 +37,8 @@ import json
 import html as _html
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
+from math import ceil
 from pathlib import Path
 from typing import Optional
 
@@ -67,14 +68,17 @@ from app.database import (
     update_entry_page_text,
 )
 from app.feed_manager import (
+    SEQUENCE_MINUTES,
     add_feed,
     create_domain,
     delete_domain_feeds,
     get_feed,
     list_feed_domains,
     load_feeds,
+    next_feed_due,
     remove_feed,
     rename_domain,
+    sequence_feeds,
     set_domain_enabled,
     sync_domain_spec,
     update_domain_age_settings_spec,
@@ -108,21 +112,10 @@ templates.env.loader = ChoiceLoader([
 def _add_next_mins(feeds: list[dict]) -> None:
     now = datetime.utcnow()
     for feed in feeds:
-        last = feed.get("last_fetched_at")
-        if last:
-            try:
-                nxt               = datetime.fromisoformat(last) + timedelta(minutes=int(feed.get("update_rate", 60)))
-                secs              = int((nxt - now).total_seconds())
-                # Keep the signed, second-precision value for deterministic ordering.
-                # Negative values are already overdue and therefore belong first.
-                feed["_next_secs"] = secs
-                feed["_next_mins"] = secs // 60
-            except Exception:
-                feed["_next_mins"] = None
-                feed["_next_secs"] = None
-        else:
-            feed["_next_mins"] = None
-            feed["_next_secs"] = None
+        due = next_feed_due(feed)
+        secs = ceil((due - now).total_seconds()) if due else None
+        feed["_next_secs"] = secs
+        feed["_next_mins"] = ceil(secs / 60) if secs is not None else None
 
 
 def _normalise_entry_text(value: object) -> str:
@@ -296,6 +289,7 @@ def register_feed_ui(app: FastAPI) -> None:
                 "age_settings":      age_settings,
                 "feed_counts":       feed_counts,
                 "feed_refresh_mins": feed_refresh_mins,
+                "sequence_minutes":  SEQUENCE_MINUTES,
                 "feed_refresh_secs": feed_refresh_secs,
             },
         )
@@ -389,6 +383,16 @@ def register_feed_ui(app: FastAPI) -> None:
         schedule_feeds()
         trigger_immediate(feed)
         return RedirectResponse(f"/ui/feeds/{domain}", status_code=303)
+
+    @app.post("/ui/feeds/{domain}/feeds/sequence", include_in_schema=False)
+    def web_sequence_feeds(domain: str, minutes: int = Form(...)):
+        try:
+            delays = sequence_feeds(domain, minutes)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        invalidate_feed_overview()
+        schedule_feeds(domain=domain)
+        return JSONResponse({"next_minutes": delays})
 
     @app.post("/ui/feeds/{domain}/feeds/{feed_id}/delete", include_in_schema=False)
     def web_delete_feed(domain: str, feed_id: str):

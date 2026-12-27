@@ -1,56 +1,26 @@
-# ====================================================================================================
-# MARK: OVERVIEW
-# ====================================================================================================
-# Unit tests for strip_cot_preamble() in tool_loop.py.
-#
-# When a model uses extended thinking (e.g. QwQ, DeepSeek-R1), it emits a reasoning
-# preamble before its final answer - phrases like "Let me think through this" or
-# "We should consider whether...". strip_cot_preamble() detects and removes that
-# preamble so only the actual answer reaches the user.
-#
-# These tests run without an LLM and complete in under a second.
-# Called by KoreTest's deterministic checks.
-# MARK: FUNCTIONS
-# Function inventory: this module exposes package or declarative configuration only.
-# ====================================================================================================
+"""Mechanical formatting must never infer intent from English prose."""
+import unittest
 import sys
 import os
 from pathlib import Path
 
 sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"))
 
-from agent.tool_runtime.loop import strip_cot_preamble
+from agent.tool_runtime.formatting import format_candidate, strip_cot_preamble
 
-def test_strip_cot_preamble() -> None:
-    # Case 1: multi-paragraph CoT, clean last para -> return last para only.
-    deliberation = (
-        "It appears DuckDuckGo returns no results for this query.\n"
-        "We should consider whether the environment has internet access.\n"
-        "Maybe we can try a different approach, or just report no results.\n\n"
-        "No results were found for open source LLM inference engines."
-    )
-    result = strip_cot_preamble(deliberation)
-    assert result == "No results were found for open source LLM inference engines.", repr(result)
 
-    # Case 2: single paragraph with planning language -> untouched (no fallback fires).
-    single_para = "We should look this up. No results were found."
-    result2 = strip_cot_preamble(single_para)
-    assert result2 == single_para, repr(result2)
+def test_strip_cot_preamble():
+    assert strip_cot_preamble("<think>private</think>\nAnswer") == "Answer"
+    assert strip_cot_preamble("<think>unfinished") == ""
+    for text in ("We should keep this paragraph.\n\nConclusion.", "Let me help.\n## Details"):
+        assert strip_cot_preamble(text) == text
 
-    # Case 3: clean response -> untouched.
-    clean = "No results were found for the query."
-    result3 = strip_cot_preamble(clean)
-    assert result3 == clean, repr(result3)
 
-    # Case 4: structured preamble (original behaviour preserved).
-    structured = "Let me think through this.\n\n**Answer**\nPython 3.13 adds free-threaded mode."
-    result4 = strip_cot_preamble(structured)
-    assert "**Answer**" in result4 and "Let me think" not in result4, repr(result4)
+class FormattingTests(unittest.TestCase):
+    def test_delimited_only(self):
+        test_strip_cot_preamble()
 
-    # Case 5: last paragraph also has planning language -> untouched.
-    both_planning = (
-        "We should try the search tool.\nMaybe it will work.\n\n"
-        "We need to report the results now."
-    )
-    result5 = strip_cot_preamble(both_planning)
-    assert result5 == both_planning, repr(result5)
+    def test_only_normalise_requested_json(self):
+        text = 'Example\n```json\n{"ok":true}\n```'
+        self.assertEqual(text, format_candidate(text, {}))
+        self.assertEqual('{"ok":true}', format_candidate(text, {"json_only": True}))

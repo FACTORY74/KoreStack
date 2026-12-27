@@ -1,75 +1,82 @@
 {
-    "schema_version":  2,
-    "service":  "korereference",
-    "service_label":  "KoreReference",
-    "skills":  [
-                   {
-                       "name":  "korereference",
-                       "purpose":  "KoreReference tools.",
-                       "selection_description":  "Use KoreReference capabilities.",
-                       "tools":  [
-                                     {
-                                         "name":  "korereference_search",
-                                         "purpose":  "Search KoreReference articles.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "q":  {
-                                                                                         "type":  "string"
-                                                                                     },
-                                                                               "title":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  20
-                                                                                         },
-                                                                               "offset":  {
-                                                                                              "type":  "integer",
-                                                                                              "default":  0
-                                                                                          }
-                                                                           }
-                                                        },
-                                         "returns":  "Matching reference articles.",
-                                         "invoke_path":  "/api/skills/korereference_search/invoke"
-                                     },
-                                     {
-                                         "name":  "korereference_articles_list",
-                                         "purpose":  "List KoreReference article metadata.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  100
-                                                                                         },
-                                                                               "offset":  {
-                                                                                              "type":  "integer",
-                                                                                              "default":  0
-                                                                                          }
-                                                                           }
-                                                        },
-                                         "returns":  "A page of reference article metadata.",
-                                         "invoke_path":  "/api/skills/korereference_articles_list/invoke"
-                                     },
-                                     {
-                                         "name":  "korereference_article_get",
-                                         "purpose":  "Get a KoreReference article by title.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "title":  {
-                                                                                             "type":  "string"
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "title"
-                                                                         ]
-                                                        },
-                                         "returns":  "The requested reference article.",
-                                         "invoke_path":  "/api/skills/korereference_article_get/invoke"
-                                     }
-                                 ]
-                   }
-               ]
+    "schema_version": 2,
+    "service": "korereference",
+    "service_label": "KoreReference",
+    "skills": [
+        {
+            "name": "korereference",
+            "purpose": "Find or read full local reference articles by title.",
+            "selection_description": "Find or read full local reference articles by title.",
+            "tools": [
+                {
+                    "name": "korereference_search",
+                    "purpose": "Search KoreReference articles.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "q": {
+                                "type": "string",
+                                "description": "Search terms for this collection."
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "Title of the requested work or article."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 20,
+                                "description": "Maximum results to return."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Number of records to skip."
+                            }
+                        }
+                    },
+                    "returns": "Matching reference articles.",
+                    "invoke_path": "/api/skills/korereference_search/invoke"
+                },
+                {
+                    "name": "korereference_articles_list",
+                    "purpose": "List KoreReference article metadata.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "limit": {
+                                "type": "integer",
+                                "default": 100,
+                                "description": "Maximum results to return."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Number of records to skip."
+                            }
+                        }
+                    },
+                    "returns": "A page of reference article metadata.",
+                    "invoke_path": "/api/skills/korereference_articles_list/invoke"
+                },
+                {
+                    "name": "korereference_article_get",
+                    "purpose": "Get a KoreReference article by title.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "title": {
+                                "type": "string",
+                                "description": "Exact title returned by reference search."
+                            }
+                        },
+                        "required": [
+                            "title"
+                        ]
+                    },
+                    "returns": "The requested reference article.",
+                    "invoke_path": "/api/skills/korereference_article_get/invoke"
+                }
+            ]
+        }
+    ]
 }

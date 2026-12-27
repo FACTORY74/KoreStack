@@ -1,5 +1,13 @@
 # KoreLLM
 
+## Research performance
+
+The activity page groups KoreAgent runs by lookup or multi-query research within the selected time range. Runs that use both are counted once under multi-query. Averages use completed runs. Search failures, empty searches and keyword coverage include all reported runs. Coverage applies only to the original questions sent to `koredata_research`. It does not measure factual accuracy.
+
+KoreAgent attaches counts, elapsed time and token usage to the last model call via `POST /api/calls/{key}/research`. The metrics share that call's retention period and contain no prompts, source names or passage text. Standalone runs and older calls without measurements are excluded. The aggregate is available in the `research` field of `GET /api/activity`.
+
+## Running KoreLLM
+
 KoreLLM admits individual model calls, not whole conversations or workflows. Start
 KoreStack normally, or include `korellm` before `koreagent` in a custom service list.
 Open **LLM** in the shared navigation or **Activity & models** on KoreStack.
@@ -106,12 +114,14 @@ System One decisions retain their independent timeout. The legacy Agent
   `generation_timeout` (1–900 seconds). A `chat_model`-only patch is allowed
   during inference; other settings require an idle hub. Config reports the
   saved default, while activity reports `models.chat` and `models.pending_chat`.
+  `GET /api/config?effective=true` reports an empty `decision_model` when the
+  provider cannot serve decisions, without changing the saved selection.
 - `GET /api/models` lists available and resident models. `POST /api/models/preload`
   and `/api/models/unload` take `{"model":"..."}`. Residency control and the
   specialised System One decision API require Ollama; OpenAI-compatible local
   servers support chat and generation, not those extensions.
 
-On first start the hub imports model names and host from the KoreAgent config.
+On first start the hub reads provider and model defaults from [korellm_config.json](../config/korellm_config.json).
 Subsequent choices live in `datacontrol/korellm/settings.json`.
 
 ## Investigating a call

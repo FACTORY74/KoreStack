@@ -18,7 +18,7 @@ import copy
 import json
 
 from skill_manager import skill_manager
-from web_tools_state import filter_tool_names
+from web_tools_state import filter_tool_names, unavailable_web_tools
 from sessions.tool_state import ALWAYS_ON_TOOL_NAMES
 from sessions.tool_state import MAX_ACTIVE_TOOLS
 from sessions.tool_state import get_selected_tools
@@ -132,7 +132,10 @@ def build_all_tool_catalog(
 ) -> list[dict]:
     selected = get_selected_tools(session_id=session_id, conversation_entry=conversation_entry)
     active_names = set(selected) | set(ALWAYS_ON_TOOL_NAMES) | _system_tool_names(skills_payload)
-    registered_tools = [tool for tool in skill_manager.list_tools() if tool.get("transport") == "http"]
+    from agent.orchestration.engine import get_web_skills_enabled
+    hidden = unavailable_web_tools(get_web_skills_enabled())
+    registered_tools = [tool for tool in skill_manager.list_tools()
+                        if tool.get("transport") == "http" and tool["name"] not in hidden]
     cache_key = (
         json.dumps(skills_payload, sort_keys=True),
         tuple(selected),
@@ -204,6 +207,7 @@ def derive_active_tool_runtime(
     full_local_payload: dict,
     *,
     available_local_payload: dict | None = None,
+    planned_tools: tuple[str, ...] = (),
     session_id: str | None = None,
     conversation_entry: dict | None = None,
 ) -> dict[str, object]:
@@ -219,9 +223,10 @@ def derive_active_tool_runtime(
         enabled=web_enabled,
     )
 
-    missing_selected = [name for name in selected if name not in all_known_names]
+    hidden = unavailable_web_tools(web_enabled)
+    missing_selected = [name for name in selected if name not in all_known_names and name not in hidden]
     if missing_selected:
-        selected = [name for name in selected if name in all_known_names]
+        selected = [name for name in selected if name not in missing_selected]
         set_selected_tools(selected, session_id=resolved_session_id, conversation_entry=conversation_entry)
 
     system_names = _system_tool_names(source_payload)
@@ -240,11 +245,17 @@ def derive_active_tool_runtime(
         selected = selected[-selectable_slots:]
         set_selected_tools(selected, session_id=resolved_session_id, conversation_entry=conversation_entry)
 
+    # Transient model selections never modify the user's saved selection.
+    if planned_tools:
+        requested = [name for name in planned_tools if name in all_known_names - reserved_names]
+        selected = list(dict.fromkeys([*requested, *selected]))[:selectable_slots]
+
     cache_key = (
         json.dumps(source_payload, sort_keys=True),
         tuple(selected),
         json.dumps(registered_tools, sort_keys=True),
         web_enabled,
+        tuple(sorted(hidden)),
     )
     cached = _ACTIVE_RUNTIME_CACHE.get(cache_key)
     if cached is not None:
@@ -256,7 +267,20 @@ def derive_active_tool_runtime(
             return cached_result
         return cached
 
-    allowed_names = set(selected) | set(ALWAYS_ON_TOOL_NAMES) | system_names
+    allowed_names = (set(selected) | set(ALWAYS_ON_TOOL_NAMES) | system_names) - hidden
+    # A model can select a search mid-run. Offer its reader without evicting an explicit choice.
+    companions = (
+        ({"koredata_search", "koredata_search_recent", "koredata_savedsearch_run"}, "koredata_get_full_text"),
+        ({"korelibrary_search"}, "koredata_get_library_book_chunk"),
+        ({"korereference_search"}, "korereference_article_get"),
+        ({"korescrape_search"}, "korescrape_chunk_get"),
+        ({"korerag_search"}, "koredata_get_rag_chunk"),
+    )
+    for searches, reader in companions:
+        if len(allowed_names - reserved_names) >= selectable_slots:
+            break
+        if searches & allowed_names and reader in all_known_names:
+            allowed_names.add(reader)
     active_local_payload = filter_local_payload(source_payload, allowed_names)
     active_tool_names = local_tool_names(active_local_payload)
     active_registered_defs = [

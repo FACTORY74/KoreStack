@@ -37,8 +37,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-import llm_client as llm_client
-import llm_hub
+import korellm_client
 from api.app import app
 from api.app import persistent_tasks, run_task_step
 from api.app import push_log_line
@@ -69,35 +68,29 @@ _LLM_HEALTH_INTERVAL_S  = 15.0
 # MARK: SERVER STARTUP
 # ====================================================================================================
 
-def _monitor_llm_dependency(
-    *,
-    shutdown: threading.Event,
-    get_active_host,
-    get_active_model,
-    get_active_system_one_model,
-    is_ollama_running,
-    list_ollama_models,
-    config=None,
-) -> None:
+def check_llm_dependency(config: OrchestratorConfig) -> str:
+    """Mirror KoreLLM's choices and verify availability without changing residency."""
+    korellm_client.sync_config(config)
+    host = korellm_client.get_active_host()
+    model = config.resolved_model
+    system_one_model = config.system_one_model
+    models = korellm_client.models()
+    if not model or model not in models:
+        raise RuntimeError(f"Configured model '{model}' is not available at {host}")
+    if system_one_model and system_one_model not in models:
+        raise RuntimeError(f"Configured System One model '{system_one_model}' is not available at {host}")
+    return f"chat={model}; system_one={system_one_model or 'disabled'} on {host}"
+
+
+def _monitor_llm_dependency(*, shutdown: threading.Event, config: OrchestratorConfig) -> None:
     """Keep the LLM dependency status current after the one-off startup check."""
     consecutive_failures = 0
     last_ready_at        = None
 
     while not shutdown.is_set():
         checked_at = datetime.now().isoformat(timespec="seconds")
-        host       = get_active_host()
         try:
-            if llm_hub.enabled():
-                llm_hub.sync_config(config)
-            elif not is_ollama_running(host):
-                raise RuntimeError(f"Ollama is not reachable at {host}. Start it from the KoreStack landing page.")
-            model            = get_active_model()
-            system_one_model = get_active_system_one_model()
-            models = list_ollama_models(host, start_if_needed=False)
-            if model and model not in models:
-                raise RuntimeError(f"Configured model '{model}' is not available at {host}")
-            if system_one_model and system_one_model not in models:
-                raise RuntimeError(f"Configured System One model '{system_one_model}' is not available at {host}")
+            detail = check_llm_dependency(config)
         except Exception as exc:
             consecutive_failures += 1
             update_startup_state(
@@ -115,7 +108,7 @@ def _monitor_llm_dependency(
             update_startup_state(
                 dependencies = {"llm": {
                     "status":               "ready",
-                    "detail":               f"chat={model}; system_one={system_one_model} on {host}",
+                    "detail":               detail,
                     "last_checked_at":      checked_at,
                     "last_ready_at":        last_ready_at,
                     "consecutive_failures": 0,
@@ -171,7 +164,7 @@ def run_api_mode(
         logger.log_to_current_session(text)
         push_log_line(text)
 
-    llm_client.register_llm_call_logger(_log_sink)
+    korellm_client.register_llm_call_logger(_log_sink)
 
     set_startup_state_snapshot(
         {
@@ -216,15 +209,7 @@ def run_api_mode(
 
     llm_monitor_thread = threading.Thread(
         target = _monitor_llm_dependency,
-        kwargs = {
-            "shutdown":           shutdown,
-            "config":             config,
-            "get_active_host":    llm_client.get_active_host,
-            "get_active_model":   llm_client.get_active_model,
-            "get_active_system_one_model": llm_client.get_active_system_one_model,
-            "is_ollama_running":  llm_client.is_ollama_running,
-            "list_ollama_models": llm_client.list_ollama_models,
-        },
+        kwargs = {"shutdown": shutdown, "config": config},
         daemon = True,
         name   = "llm-dependency-monitor",
     )

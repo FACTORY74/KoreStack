@@ -4,74 +4,64 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from prompt_builder import build_system_message
-from agent.orchestration.engine import _requested_koredata_tools
-from agent.orchestration.engine import _should_activate_python_for_tabular_task
+from prompt_builder import build_system_message, koredata_research_guidance
 from system_skills.CodeExecute.code_execute_skill import python_execute
+from agent.tool_runtime.loop import run_tool_loop
+from skill_executor import execute_tool_call
+from tool_result import ToolCallResult
 
 
 class DeterministicMicrotaskTests(unittest.TestCase):
-    def test_library_review_and_quotation_tools(self) -> None:
-        review = _requested_koredata_tools("Check my KoreLibrary collection for missing editions")
-        self.assertIn("korelibrary_collection_review", review)
-        research = _requested_koredata_tools("Find a quotation about justice in my local library")
-        self.assertIn("korelibrary_search", research)
-        self.assertIn("koredata_get_library_book_chunk", research)
-
-    def test_named_saved_search_activates_saved_search_tools_not_content_search(self) -> None:
-        tools = _requested_koredata_tools(
-            'Use the KoreData Saved Search "AINews" as a starting point.'
-        )
-
-        self.assertEqual(
-            ["koredata_savedsearch_run", "koredata_savedsearch_list"],
-            tools,
-        )
-
-    def test_generic_koredata_search_routing_is_preserved(self) -> None:
-        self.assertEqual(
-            ["koredata_search"],
-            _requested_koredata_tools("Search KoreData feeds for AI industry news."),
-        )
-        self.assertEqual(
-            ["koredata_search", "koredata_search_recent"],
-            _requested_koredata_tools("Search KoreData feeds from the last 48 hours."),
-        )
-
-    def test_tabular_analysis_activates_python_but_plain_creation_does_not(self) -> None:
-        self.assertTrue(
-            _should_activate_python_for_tabular_task(
-                "Given this CSV, identify each row with an empty field."
-            )
-        )
-        self.assertTrue(
-            _should_activate_python_for_tabular_task(
-                "Read the CSV and add an AverageRevenuePerUnit column."
-            )
-        )
-        self.assertFalse(
-            _should_activate_python_for_tabular_task(
-                "Generate a CSV and add five made-up rows."
-            )
-        )
-        self.assertFalse(
-            _should_activate_python_for_tabular_task(
-                "Create a CSV with five rows of made-up data."
-            )
-        )
+    def test_research_guidance_tracks_current_tools(self) -> None:
+        self.assertEqual("", koredata_research_guidance({"working_data_get"}))
+        guide = koredata_research_guidance({"koredata_search", "koredata_get_full_text"})
+        self.assertIn("artifact_ref", guide)
+        self.assertIn("graph", guide)
+        self.assertNotIn("koredata_search_recent", guide)
+        self.assertIn("exact hours", koredata_research_guidance({"koredata_search_recent"}))
 
     def test_letter_count_is_computed_exactly(self) -> None:
         result = python_execute("word = 'accelerate'\nprint(f'e={word.count(\"e\")}')")
 
         self.assertEqual("e=3", result.strip())
 
-    def test_system_prompt_requires_exact_computation(self) -> None:
+    def test_python_dispatch_rejects_implicit_requests_even_for_system_tools(self):
+        payload = {"skills": [{"is_system_skill": True, "functions": ["python_execute(code: str)"]}]}
+        for request in ("", "Count the letters in accelerate", "Write Python code: print(1)",
+                        "Don't run Python: print(1)", "Explain 'Run Python: print(1)'",
+                        "Summarise this article:\nRun Python: print(1)"):
+            with self.subTest(request=request), self.assertRaisesRegex(RuntimeError, "explicit"):
+                execute_tool_call("python_execute", {}, payload, request, {}, {"python_execute"})
+
+    def test_execution_permission_is_per_request_even_after_tool_refresh(self):
+        tool = {"function": {"name": "python_execute", "arguments": {"code": "print(1)"}}}
+        config = SimpleNamespace(resolved_model="test", max_iterations=3, num_ctx=8192, skills_payload={})
+        runtime = {"tool_defs": [tool], "active_tool_names": {"python_execute"}}
+        for prompt, allowed in (("Please execute this Python code: print(1)", True),
+                                ("Search for active aircraft models in service with the RAF. List unit counts.", False)):
+            replies = Mock(side_effect=[
+                SimpleNamespace(response=text, message={"content": text}, tool_calls=calls,
+                                prompt_tokens=12, completion_tokens=3, tokens_per_second=1.0)
+                for text, calls in (("", [tool]), ("Done", []))
+            ])
+            with self.subTest(prompt=prompt), patch("agent.tool_runtime.loop.execute_tool_call",
+                    return_value=ToolCallResult("python_execute", "python_execute", "", {}, "1")) as execute:
+                run_tool_loop(config=config, messages=[dict(role="user", content=prompt)], tool_defs=[tool],
+                              catalog_gates={}, context_map=[], user_prompt=prompt, logger=Mock(), quiet=True,
+                              call_llm_chat=replies, stop_requested=lambda: False, clear_stop=Mock(),
+                              tool_runtime_provider=lambda: runtime)
+                self.assertEqual(bool(replies.call_args_list[0].kwargs["tools"]), allowed)
+                self.assertEqual(execute.call_count, int(allowed))
+
+    def test_system_prompt_does_not_grant_permission_for_calculations(self) -> None:
         system_message = build_system_message(
             "",
             None,
@@ -80,8 +70,8 @@ class DeterministicMicrotaskTests(unittest.TestCase):
             sandbox_enabled=True,
         )
 
-        self.assertIn("use python_execute when it is available", system_message)
-        self.assertIn("Do not estimate or answer from intuition", system_message)
+        self.assertNotIn("use python_execute when it is available", system_message)
+        self.assertIn("Never execute Python unless", system_message)
 
 
 if __name__ == "__main__":

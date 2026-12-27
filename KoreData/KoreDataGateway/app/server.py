@@ -75,6 +75,7 @@
 import asyncio
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -112,6 +113,8 @@ from app.gateway_rag import list_processing_scripts as _gateway_list_rag_process
 from app.gateway_rag import normalise_processing_schedule as _gateway_normalise_rag_processing_schedule
 from app.gateway_reference import get_reference_article as _gateway_get_reference_article
 from app.gateway_scrape import get_scrape_chunk as _gateway_get_scrape_chunk
+from app.gateway_research import research
+from app.gateway_search import SEARCH_DOMAINS
 from app.gateway_search import _map_feed_entry as _canonical_map_feed_entry
 from app.gateway_search import _map_reference_article as _canonical_map_reference_article
 from app.gateway_search import parse_artifact_ref as _parse_artifact_ref
@@ -542,66 +545,6 @@ app = FastAPI(
 
 _CHUNK_SIZE = 8000  # default characters per library book chunk
 
-_INSTR_SEARCH = (
-    "Use koredata_search(query, domains) to search across services. "
-    "Omit domains to search all at once. "
-    "Results include a snippet field (first ~300 chars) and an artifact_ref for follow-up fetches. "
-    "SavedSearch is a distinct named resource, not a content query. When a prompt names a SavedSearch, "
-    "call koredata_savedsearch_run(name) and never pass that name to koredata_search. "
-    "Base answers ONLY on content retrieved from the get_* tools — do not supplement with training knowledge."
-)
-
-_INSTR_FEEDS = (
-    "KoreFeeds — current news and articles. "
-    "Search with domains=[\"feeds\"]; optionally filter by since/until (YYYY-MM-DD). "
-    "Fetch full entries with koredata_get_full_text(refid) or koredata_get_feed_entry(domain, entry_id)."
-)
-
-_INSTR_REFERENCE = (
-    "KoreReference — encyclopedia-style wiki articles. "
-    "Search with domains=[\"reference\"]. "
-    "Fetch full articles with koredata_get_full_text(refid) or koredata_get_reference_article(title)."
-)
-
-_INSTR_LIBRARY = (
-    "KoreLibrary — full-text books. "
-    "Find a book by title with koredata_find_library_book(title) — returns book_id, author, "
-    f"genre, word_count, and chunks (number of {_CHUNK_SIZE}-char chunks to read the full text). "
-    "Browse all books with koredata_get_library_index(). "
-    f"Read a book chunk-by-chunk with koredata_get_library_book_chunk(book_id, offset_chars, length_chars={_CHUNK_SIZE}). "
-    "Each call returns: chunk (the text slice), next_offset, has_more. "
-    "Pass next_offset as offset_chars for the next call. Stop when has_more is false. "
-    "Never attempt to read a whole book in one call — always use chunks. "
-    "When a book needs editing, use koredata_update_library_book(book_id, title=?, body=?, author=?, year=?, language=?, genre=?, notes=?, source=?, source_id=?) to patch metadata and/or body directly. "
-    "When the body only needs anchor cleanup after TOC or hyperlink repairs, use koredata_repair_library_book_anchors(book_id)."
-)
-
-_INSTR_RAG = (
-    "KoreRAG — internal documents and user notes. "
-    "Search with domains=[\"rag\"]. "
-    "Fetch full chunks with koredata_get_full_text(refid) or koredata_get_rag_chunk(chunk_id)."
-)
-
-
-_INSTR_SCRAPE = (
-    "KoreScrape — captured web pages indexed into extracted text chunks. "
-    "Search with domains=[\"scrape\"]. "
-    "Fetch full chunks with koredata_get_full_text(refid) or koredata_get_scrape_chunk(chunk_id)."
-)
-
-_INSTR_GRAPH = (
-    "KoreGraph — concept knowledge graph. "
-    "Search with domains=[\"graph\"] returns concept edges (start, connection, end, score). "
-    "If KoreGraph MCP tools are available, add a single graph connection with graph_connection_create(start, connection, end). "
-    "Add multiple graph connections at once with graph_connection_create_many([{start, connection, end}, ...]). "
-    "Always use graph_connection_create_many when submitting more than one graph connection. "
-    "Preferred relationship types: is_a (taxonomy only), part_of, contributed_to, discovered, "
-    "developed, proposed, invented, studied, applied_to, influenced, precedes, lived_in, "
-    "wrote, disproved, succeeded, is_type_of. "
-    "Nodes must be named entities — people, theories, instruments, places — not chapter headings, "
-    "historical eras, or abstract topic labels."
-)
-
 _GATEWAY_UI_ROOT = Path(
     os.environ.get(
         "KORE_KOREDATAGATEWAY_UI_DIR",
@@ -702,6 +645,54 @@ class _SavedSearchRequest(_SearchRequest):
 # MCP tools
 # ===========================================================================
 
+def _search_tool_result(payload: dict) -> dict:
+    """Present one ranked list to tool callers. HTTP clients still get the full search response."""
+    if "results" not in payload:
+        return payload
+    result = {k: v for k, v in payload.items() if k not in {"results_by_domain", "domain_statuses", "results"}}
+    # Preserve intentional precedence, but flag a common model mistake before synthesis.
+    if "feeds" in payload.get("domains_searched", []):
+        terms = re.sub(r'"[^"]*"', '', payload.get("query", "")).upper()
+        if "(" not in terms and re.search(r"(?:\bOR\b|\|).*\bNOT\b", terms):
+            result["warnings"] = [*payload.get("warnings", []),
+                                  "NOT binds before OR. If the exclusion applies to all alternatives, "
+                                  "repeat the feed search with (A OR B) NOT C."]
+    result["domain_statuses"] = {
+        domain: status for domain, status in payload.get("domain_statuses", {}).items()
+        if status.get("status") != "ok"
+    }
+    hits      = []
+    follow_up = {}
+    for row in payload["results"]:
+        hit = {k: v for k, v in row.items() if v is not None and v != ""}
+        if hit.get("summary"):
+            hit.setdefault("snippet", hit.pop("summary"))
+        if hit.get("snippet"):
+            hit["snippet"] = hit["snippet"][:400]
+        domain = hit.get("domain")
+        if domain == "library":
+            follow_up["library"] = "koredata_get_library_book_chunk(book_id=route_id, offset_chars=offset_chars or 0)"
+        elif domain == "graph":
+            follow_up["graph"] = "Explore start or end with graph_connection_expand_concept_by_term. Verify against text."
+        elif hit.get("artifact_ref"):
+            follow_up["text"] = "koredata_get_full_text(refid=artifact_ref)"
+        hits.append(hit)
+    result["returned"]  = len(hits)
+    result["follow_up"] = follow_up
+    result["results"]   = hits
+    return result
+
+
+async def koredata_research(queries: list[str], domains: list[str] | None = None,
+                            intent: str = "balanced", limit: int = 4, expansion_budget: int = 2,
+                            since: str | None = None, until: str | None = None,
+                            hours: int | None = None) -> dict:
+    """Search related questions concurrently and return cited passages and coverage checks."""
+    return await research(queries, domains=domains, intent=intent, limit=limit, expansion_budget=expansion_budget,
+                          since=since, until=until, hours=hours,
+                          search=api_search, read=koredata_get_full_text, read_book=koredata_get_library_book_chunk)
+
+
 async def koredata_search(
     query: str,
     domains: Optional[list[str]] = None,
@@ -718,10 +709,10 @@ async def koredata_search(
                  Omit or pass null to search the default UI/API set.
         since: Earliest published-date filter (YYYY-MM-DD). Applied to feeds only.
         until: Latest published-date filter (YYYY-MM-DD). Applied to feeds only.
-        limit: Maximum results per selected domain (1–200, default 20).
+        limit: Maximum merged results and per selected domain (1–200, default 20).
 
     Returns a dict with keys "query", "domains_searched", "results" (merged flat list),
-    and "results_by_domain" (per-service lists). Text-bearing result items include a
+    coverage, warnings and follow-up hints. Text-bearing result items include a
     "snippet" for relevance assessment, a "url" field, and an "artifact_ref" string that
     can be passed to koredata_get_full_text(refid) to fetch the full content.
     """
@@ -731,7 +722,10 @@ async def koredata_search(
     if isinstance(domains, str):
         domains = [d.strip() for d in domains.split(",") if d.strip()]
     req = _SearchRequest(query=query, domains=domains or [], since=since, until=until, limit=limit)
-    return await api_search(req)
+    unknown = [d for d in req.domains if d.lower() not in SEARCH_DOMAINS]
+    if unknown:
+        return {"error": f"Unknown search domains {unknown}. Choose from {', '.join(SEARCH_DOMAINS)}."}
+    return _search_tool_result(await api_search(req))
 
 
 def _parse_published_at(value: object) -> datetime | None:
@@ -762,12 +756,14 @@ async def koredata_search_recent(
     if not 1 <= hours <= 8760:
         return {"error": "hours must be between 1 and 8760."}
 
-    boundary = datetime.now(timezone.utc) - timedelta(hours=hours)
+    now      = datetime.now(timezone.utc)
+    boundary = now - timedelta(hours=hours)
     payload = await api_search(
         _SearchRequest(
             query=query,
             domains=["feeds"],
-            since=boundary.date().isoformat(),
+            since=boundary.isoformat(),
+            until=now.isoformat(),
             limit=limit,
         )
     )
@@ -782,24 +778,23 @@ async def koredata_search_recent(
         if published_at is None:
             omitted_without_timestamp += 1
             continue
-        if published_at >= boundary:
+        if boundary <= published_at <= now:
             recent_results.append(result)
 
     response = dict(payload)
     response["results"] = recent_results
-    response["results_by_domain"] = {"feeds": recent_results}
     response["result_counts_by_domain"] = {"feeds": len(recent_results)}
     response["time_window"] = {
         "hours": hours,
         "since_utc": boundary.isoformat().replace("+00:00", "Z"),
-        "until_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "until_utc": now.isoformat().replace("+00:00", "Z"),
     }
     if omitted_without_timestamp:
         raw_warnings = response.get("warnings")
         warnings = list(raw_warnings) if isinstance(raw_warnings, list) else []
         warnings.append(f"Omitted {omitted_without_timestamp} feed result(s) without a parseable published_at timestamp.")
         response["warnings"] = warnings
-    return response
+    return _search_tool_result(response)
 
 
 async def koredata_savedsearch_list() -> dict[str, list[dict]]:
@@ -821,7 +816,7 @@ async def koredata_savedsearch_run(name: str) -> dict:
     search = saved_search.get("search")
     if not isinstance(search, dict):
         return {"error": f"SavedSearch is invalid: {saved_search.get('name', name)}"}
-    return await api_search(_SearchRequest(**search))
+    return _search_tool_result(await api_search(_SearchRequest(**search)))
 
 
 # MARK: KoreFeed Routines
@@ -973,7 +968,7 @@ async def koredata_repair_library_book_anchors(book_id: str) -> dict:
 
 
 # MARK: KoreRAG Routines
-async def koredata_get_rag_chunk(chunk_id: int) -> dict:
+async def koredata_get_rag_chunk(chunk_id: int, db: str = "default") -> dict:
     """Fetch the full content of a RAG (retrieval-augmented generation) chunk.
 
     Args:
@@ -984,6 +979,7 @@ async def koredata_get_rag_chunk(chunk_id: int) -> dict:
     return await _gateway_get_rag_chunk(
         _rag_client,
         chunk_id = chunk_id,
+        db       = db,
     )
 
 
@@ -1037,7 +1033,7 @@ async def koredata_get_full_text(refid: str) -> dict:
             chunk_id = int(raw_id)
         except ValueError:
             return {"error": f"RAG artifact ref has non-numeric id: {raw_id!r}"}
-        return await koredata_get_rag_chunk(chunk_id=chunk_id)
+        return await koredata_get_rag_chunk(chunk_id=chunk_id, db=parts.get("db", "default"))
 
     if kind == "scrape_chunk":
         raw_id = (parts.get("id") or "").strip()
@@ -1072,6 +1068,7 @@ register_skill_invocation_routes(
     app,
     {
         "koredata_search": koredata_search,
+        "koredata_research": koredata_research,
         "koredata_search_recent": koredata_search_recent,
         "koredata_savedsearch_list": koredata_savedsearch_list,
         "koredata_savedsearch_run": koredata_savedsearch_run,

@@ -76,6 +76,7 @@ import threading
 from datetime import datetime
 from datetime import timezone
 from functools import lru_cache
+from contextvars import ContextVar
 from uuid import uuid4
 
 import httpx
@@ -98,7 +99,8 @@ _FULL_TEXT_TIMEOUT_SECS = 60.0
 _DEFAULT_RECORD_LIMIT   = 5
 _DEFAULT_EXCERPT_CHARS  = 1_200
 _MAX_RANKED_RECORDS     = 10
-_MAX_FULL_TEXT_RECORDS  = 5
+_FULL_TEXT_BATCH_SIZE   = 5
+_MAX_FULL_TEXT_RECORDS  = 20
 _MAX_RANK_CANDIDATES    = 30
 _MAX_RANK_PAYLOAD_CHARS = 48_000
 _SESSION_DATASETS: dict[str, dict[str, dict]] = {}
@@ -186,6 +188,10 @@ def _fetch_full_text_payload(refid: str, *, client: httpx.Client | None = None, 
     return payload
 
 
+# One cache per tool loop, shared by direct reads and overlapping ranked collections.
+run_full_text = ContextVar("run_full_text", default=None)
+
+
 def _expand_records_with_full_text(
     records: list[dict],
     *,
@@ -196,29 +202,41 @@ def _expand_records_with_full_text(
     resolved_base = str(base_url or _get_koredata_gateway_base_url()).strip()
     expanded: list[dict] = []
     failures: list[str] = []
+    cache = run_full_text.get()
+    if cache is None:
+        cache = {}
 
-    def fetch(record: dict) -> tuple[dict, str]:
-        if any(str(record.get(field) or "").strip() for field in ("page_text", "body", "content", "text")):
-            return dict(record), ""
-        refid = str(record.get("artifact_ref") or "").strip()
-        if not refid:
-            return dict(record), "missing artifact_ref"
+    def fetch(ref: str) -> tuple[dict, str]:
         try:
-            payload = _fetch_full_text_payload(refid, client=client, base_url=resolved_base)
+            payload = _fetch_full_text_payload(ref, client=client, base_url=resolved_base)
         except (RuntimeError, httpx.HTTPError, OSError) as exc:
-            return dict(record), f"fetch failed: {exc}"
+            return {}, f"fetch failed: {exc}"
+        if payload.get("error"):
+            return {}, f"fetch failed: {payload['error']}"
+        return payload, ""
 
-        error_text = str(payload.get("error") or "").strip()
-        if error_text:
-            return dict(record), f"fetch failed: {error_text}"
-        return {**record, **payload, "artifact_ref": refid}, ""
+    def needs_text(record):
+        return not any(str(record.get(k) or "").strip() for k in ("page_text", "body", "content", "text"))
 
+    refs = list(dict.fromkeys(row["artifact_ref"] for row in records
+                              if row.get("artifact_ref") and row["artifact_ref"] not in cache and needs_text(row)))
+    errors = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for index, (row, error) in enumerate(pool.map(fetch, records, buffersize=4), start=1):
+        for ref, (payload, error) in zip(refs, pool.map(fetch, refs)):
             if error:
-                failures.append(f"row {index} {error}")
-            if not error or preserve_failed:
-                expanded.append(row)
+                errors[ref] = error
+            else:
+                cache[ref] = payload
+    for index, record in enumerate(records, 1):
+        ref = record.get("artifact_ref")
+        if not needs_text(record):
+            expanded.append(dict(record))
+        elif ref in cache:
+            expanded.append({**record, **cache[ref], "artifact_ref": ref})
+        else:
+            failures.append(f"row {index} {errors.get(ref, 'missing artifact_ref')}")
+            if preserve_failed:
+                expanded.append(dict(record))
 
     return expanded, failures
 
@@ -344,7 +362,21 @@ def _project_record(record: dict, fields: list[str] | None, excerpt_chars: int) 
             projected[field] = value
     else:
         projected = {}
-        for field in ("title", "source", "published_at", "url", "snippet", "artifact_ref"):
+        visible = ("title", "source", "published_at", "url", "snippet", "artifact_ref")
+        if "passage" in record:
+            visible += ("passage",)
+        if record.get("domain") == "graph":
+            visible += ("start", "connection", "end")
+        if record.get("route_id"):
+            visible += ("route_id", "offset_chars", "citation", "quote", "book_url", "chapter_url", "passage_url")
+        if record.get("artifact_ref") or record.get("domain") == "graph":
+            visible += ("domain", "id", "captured_at")
+            # After enrichment, show the retrieved passage instead of the original search snippet.
+            for body_key in ("page_text", "body", "content", "text"):
+                if isinstance(record.get(body_key), str) and record[body_key].strip():
+                    visible = tuple(key for key in visible if key != "snippet") + (body_key,)
+                    break
+        for field in visible:
             if field in record:
                 value = record.get(field)
                 if isinstance(value, str) and excerpt_limit > 0:
@@ -353,7 +385,7 @@ def _project_record(record: dict, fields: list[str] | None, excerpt_chars: int) 
         if not projected:
             for key in list(record.keys())[:5]:
                 projected[key] = record.get(key)
-    if "snippet" not in projected:
+    if not projected.keys() & {"snippet", "page_text", "body", "content", "text"}:
         for body_key in ("snippet", "summary", "body", "content", "text"):
             value = record.get(body_key)
             if isinstance(value, str) and value.strip():
@@ -1010,7 +1042,7 @@ def dataset_fetch_full_text(
     save_as: str = "",
     session_id: str | None = None,
 ) -> str:
-    """Fetch full text for at most five selected source records and save the enriched dataset."""
+    """Fetch full text for up to 20 explicit indices in batches of five and save the enriched dataset."""
     try:
         dataset = _get_dataset(name, session_id)
     except ValueError as exc:
@@ -1022,7 +1054,7 @@ def dataset_fetch_full_text(
 
     records = dataset.get("records") or []
     if indices is None:
-        if len(records) > _MAX_FULL_TEXT_RECORDS:
+        if len(records) > _FULL_TEXT_BATCH_SIZE:
             return (
                 f"Error: dataset '{dataset['name']}' has {len(records)} records. "
                 f"Pass up to {_MAX_FULL_TEXT_RECORDS} explicit indices, or select a smaller dataset first."
@@ -1032,11 +1064,16 @@ def dataset_fetch_full_text(
     if not selected:
         return f"Error: dataset '{dataset['name']}' selection is empty."
     if len(selected) > _MAX_FULL_TEXT_RECORDS:
-        return f"Error: select at most {_MAX_FULL_TEXT_RECORDS} records for full-text retrieval."
+        return f"Error: select at most {_MAX_FULL_TEXT_RECORDS} explicit records per request."
 
+    expanded_records, failures = [], []
     try:
         with httpx.Client(timeout=_FULL_TEXT_TIMEOUT_SECS) as client:
-            expanded_records, failures = _expand_records_with_full_text(selected, client=client)
+            for start in range(0, len(selected), _FULL_TEXT_BATCH_SIZE):
+                batch = selected[start:start + _FULL_TEXT_BATCH_SIZE]
+                rows, errors = _expand_records_with_full_text(batch, client=client)
+                expanded_records.extend(rows)
+                failures.extend(errors)
     except Exception as exc:
         return f"Error during full-text retrieval: {exc}"
     if not expanded_records:
@@ -1323,9 +1360,9 @@ def _extract_rank_indices(text: str) -> list[object]:
 
 def _call_filter_llm(filter_prompt: str, projected_record: dict) -> tuple[bool, str]:
     try:
-        from llm_client import call_llm_chat as _call_llm_chat
-        from llm_client import get_active_model as _get_active_model
-        from llm_client import get_active_num_ctx as _get_active_num_ctx
+        from korellm_client import call_llm_chat as _call_llm_chat
+        from korellm_client import get_active_model as _get_active_model
+        from korellm_client import get_active_num_ctx as _get_active_num_ctx
     except Exception as exc:
         raise RuntimeError(f"Error importing LLM client: {exc}") from exc
 
@@ -1351,7 +1388,7 @@ def _call_filter_llm(filter_prompt: str, projected_record: dict) -> tuple[bool, 
             ),
         },
     ]
-    result = _call_llm_chat(model_name=model, messages=messages, tools=None, num_ctx=min(num_ctx, 8192))
+    result = _call_llm_chat(messages=messages, tools=None, num_ctx=min(num_ctx, 8192))
     raw = (result.response or "").strip()
     if not raw:
         raise RuntimeError("LLM returned an empty response")
@@ -1461,8 +1498,7 @@ def dataset_rank(
     candidate_slice, selection = _select_records(records, offset=start, limit=candidate_limit)
     if not candidate_slice:
         return f"Error: dataset '{dataset['name']}' ranking selection is empty."
-    if requested_count > len(candidate_slice):
-        return f"Error: count {requested_count} exceeds the {len(candidate_slice)} records in this ranking selection."
+    requested_count = min(requested_count, len(candidate_slice))
 
     ranking_criteria = str(criteria).strip().lower()
     ranked_indices: list[int] = []
@@ -1495,9 +1531,9 @@ def dataset_rank(
             return "Error: ranking batch too large. Narrow fields or reduce excerpt_chars."
         cursor = stop
         try:
-            from llm_client import call_llm_chat as _call_llm_chat
-            from llm_client import get_active_model as _get_active_model
-            from llm_client import get_active_num_ctx as _get_active_num_ctx
+            from korellm_client import call_llm_chat as _call_llm_chat
+            from korellm_client import get_active_model as _get_active_model
+            from korellm_client import get_active_num_ctx as _get_active_num_ctx
 
             model = _get_active_model()
             if not model:
@@ -1522,7 +1558,6 @@ def dataset_rank(
                 },
             ]
             result = _call_llm_chat(
-                model_name=model,
                 messages=messages,
                 tools=None,
                 num_ctx=min(_get_active_num_ctx(), 16_384),
@@ -1584,7 +1619,7 @@ def ingest_auto_dataset(source_tool: str, source_args: dict, records: list[dict]
     fields = ",".join(dataset.get("schema") or [])
     return (
         f"Dataset '{dataset['name']}' created: {len(normalized_records)} records, fields=[{fields}]. "
-        "If the user asked for a specific dataset name, use dataset_rename on this dataset "
+        "If the user asked for a specific dataset name, use working_data_rename on this dataset "
         "instead of rebuilding records from a truncated preview."
     )
 
@@ -1609,11 +1644,31 @@ def auto_route_tool_result(tool_name: str, arguments: dict, raw_result: object, 
         nested = parsed_result.get("results")
         if isinstance(nested, list) and nested and all(isinstance(item, dict) for item in nested):
             records = [dict(item) for item in nested]
-    if not records or len(records) < 5:
+    if not records or (len(records) < 5 and normalized_tool != "koredata_research"):
         return None
     shared_keys = set(records[0].keys()) if records else set()
     for item in records[1:]:
         shared_keys &= set(item.keys())
-    if not shared_keys.intersection({"id", "url", "guid", "slug", "title", "published_at"}):
+    search_result = normalized_tool in {"koredata_search", "koredata_search_recent", "koredata_savedsearch_run", "koredata_research"}
+    # A reference article and a graph edge can share only a domain field.
+    if not search_result and not shared_keys.intersection({"id", "url", "guid", "slug", "title", "published_at"}):
         return None
-    return ingest_auto_dataset(tool_name, arguments, records, session_id=session_id)
+    manifest = ingest_auto_dataset(tool_name, arguments, records, session_id=session_id)
+    if search_result and isinstance(parsed_result, dict):
+        # Keep coverage and recovery information visible when the rows move out of the prompt.
+        coverage = {key: parsed_result[key] for key in (
+            "status", "domains_searched", "result_counts_by_domain", "time_window", "warnings", "follow_up", "assessment", "searches"
+        ) if parsed_result.get(key)}
+        failures = {domain: info for domain, info in parsed_result.get("domain_statuses", {}).items()
+                    if info.get("status") != "ok"}
+        if failures:
+            coverage["domain_statuses"] = failures
+        if coverage:
+            manifest += "\n" + json.dumps(coverage, ensure_ascii=False, separators=(",", ":"))
+    if normalized_tool == "koredata_research":
+        manifest += "\nRead full passages with working_data_get before citing. Passage previews in result order:"
+        for i, row in enumerate(records, 1):
+            passage = row.get("passage") or {}
+            preview = str(passage.get("text") or "")[:300]
+            manifest += f"\n{i}. {str(row.get('title') or '')[:100]} - {preview}"
+    return manifest

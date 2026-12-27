@@ -129,7 +129,7 @@ def _cmd_reskills(arg: str, ctx: SlashCommandContext) -> None:
             ctx.output("No skill.md files found - catalog unchanged.", "error")
             return
 
-        payload = build_skills_payload(DEFAULT_SKILLS_ROOT, use_llm=False, model_name="", num_ctx=0)
+        payload = build_skills_payload(DEFAULT_SKILLS_ROOT, use_llm=False, num_ctx=0)
         write_skills_catalog(payload, DEFAULT_OUTPUT_FILE)
         ctx.config.skills_payload = load_skills_payload(DEFAULT_OUTPUT_FILE)
         ctx.output(f"Skills catalog rebuilt: {len(payload['skills'])} skill(s) registered.  Mode: {current_mode}.", "success")

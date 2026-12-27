@@ -290,6 +290,14 @@ function render(data) {
   $('utilisation').textContent = `${(today.utilisation * 100).toFixed(1)}%`;
   graph(data);
   history(data);
+  table('research', ['Mode', 'Completed', 'Tools/run', 'Tokens/run', 'Time/run', 'Sources read/run', 'Failed searches', 'Empty searches', 'Coverage'],
+    (data.research || []).map(row => [
+      row.mode === 'research' ? 'Multi-query' : 'Lookup', `${row.completed} / ${row.runs}`,
+      row.tools?.toFixed(1) ?? '-', row.tokens == null ? '-' : number(Math.round(row.tokens)),
+      row.seconds == null ? '-' : duration(row.seconds), row.sources?.toFixed(1) ?? '-',
+      `${row.failed} / ${row.searches}`, number(row.empty),
+      row.questions ? `${row.covered} / ${row.questions}` : '-',
+    ]), 'No KoreAgent research runs in this range.');
   queue(data);
   message('warning', data.warning);
   $('updated').textContent = `Updated ${clock.format(data.now * 1000)}`;

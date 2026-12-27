@@ -11,7 +11,7 @@
 # Related modules:
 #   - agent/orchestration/engine.py -- OrchestratorConfig, orchestrate_prompt
 #   - api/startup.py               -- run_api_mode (FastAPI + uvicorn + scheduler)
-#   - llm_client.py              -- server management and LLM calls
+#   - korellm_client.py          -- KoreLLM configuration and LLM calls
 #   - skills_catalog_builder.py -- load_skills_payload, tool definitions
 #   - utils/runtime_logger.py   -- SessionLogger, create_log_file_path
 # MARK: FUNCTIONS
@@ -198,15 +198,11 @@ def _attach_child_to_kill_on_close_job(pid: int):
 
 _maybe_reexec_into_project_venv()
 
-import llm_client as llm_client
-import llm_hub
-from api.startup import run_api_mode
+import korellm_client
+from api.startup import check_llm_dependency, run_api_mode
 from api.state import update_startup_state
 from KoreCommon.service_logging import configure_service_logging
-from llm_client import format_running_model_report
-from llm_client import register_llm_call_logger
 from agent.orchestration.engine import OrchestratorConfig
-from agent.orchestration.engine import resolve_execution_model
 from skills_catalog_builder import load_skills_payload
 from utils.runtime_logger import create_log_file_path
 from utils.runtime_logger import SessionLogger
@@ -227,7 +223,7 @@ LOG_DIR              = get_logs_dir()
 DEFAULTS_FILE        = get_agent_config_file()
 
 # Keys accepted from the runtime defaults file - must match the argparse dest names exactly.
-_DEFAULTS_KEYS = {"model", "system_one_model", "ctx", "max_predict", "agentport", "llmhost"}
+_DEFAULTS_KEYS = {"ctx", "agentport"}
 
 # All valid keys in the runtime defaults file - superset of _DEFAULTS_KEYS.
 # Keys here that are not in _DEFAULTS_KEYS are read directly by skills or slash commands
@@ -277,30 +273,10 @@ def parse_main_args() -> argparse.Namespace:
 
     parser = argparse.ArgumentParser(description="KoreAgent - web UI entrypoint.")
     parser.add_argument(
-        "--model",
-        type=str,
-        default="20b",
-        help="Ollama model alias or tag to use (e.g. '20b', 'llama3:8b').",
-    )
-    parser.add_argument(
-        "--system-one-model",
-        dest="system_one_model",
-        type=str,
-        default="clef:27b",
-        help="Ollama System One decision model to keep loaded beside the chat model.",
-    )
-    parser.add_argument(
         "--ctx",
         type=int,
         default=DEFAULT_NUM_CTX,
         help="Context window for LLM calls.",
-    )
-    parser.add_argument(
-        "--max-predict",
-        dest="max_predict",
-        type=int,
-        default=1024,
-        help="Maximum completion tokens per LLM call.",
     )
     parser.add_argument(
         "--agentport",
@@ -315,14 +291,6 @@ def parse_main_args() -> argparse.Namespace:
         default=os.environ.get("KOREAGENT_HOST") or "127.0.0.1",
         metavar="HOST",
         help="Interface address for the web UI (loopback by default).",
-    )
-    parser.add_argument(
-        "--llmhost",
-        type=str,
-        default=os.environ.get("LLMHOST", os.environ.get("OLLAMAHOST", llm_client.DEFAULT_OLLAMAHOST)),
-        metavar="URL",
-        help="Ollama server host URL or alias ('local' is http://localhost:11434). "
-             "Also read from LLMHOST or OLLAMAHOST.",
     )
     # Apply file defaults between factory defaults and CLI; set_defaults() is overridden
     # by any explicit CLI value but overrides argparse's own default= values.
@@ -360,12 +328,10 @@ def _run(args, logger, log_path) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    register_llm_call_logger(logger.log_to_current_session)
-
-    # Set the active host once; all subsequent LLM calls use this value.
-    llm_hub.configure(args.llmhost)
+    korellm_client.register_llm_call_logger(logger.log_to_current_session)
+    korellm_client.configure()
     runtime_config = load_runtime_config()
-    llm_client.configure_ollama_sampling_options(
+    korellm_client.configure_sampling_options(
         temperature         = runtime_config.get("temperature", 0.8),
         temperature_enabled = runtime_config.get("temperature_enabled", False),
         seed                = runtime_config.get("seed", 0),
@@ -376,34 +342,25 @@ def _run(args, logger, log_path) -> None:
     catalog_mtime  = SKILLS_CATALOG_PATH.stat().st_mtime if SKILLS_CATALOG_PATH.exists() else 0.0
 
     config = OrchestratorConfig(
-        resolved_model      = "" if llm_hub.enabled() else args.model,
-        system_one_model    = "" if llm_hub.enabled() else args.system_one_model,
+        resolved_model      = "",
+        system_one_model    = "",
         num_ctx             = args.ctx,
-        max_predict         = args.max_predict,
+        max_predict         = 0,  # Populated by KoreLLM on sync.
         max_iterations      = MAX_ITERATIONS,
         skills_payload      = skills_payload,
         skills_catalog_path = SKILLS_CATALOG_PATH,
         catalog_mtime       = catalog_mtime,
     )
 
-    llm_client.register_session_config(config.resolved_model, args.ctx, args.max_predict)
-    if not llm_hub.enabled():
-        llm_client.register_system_one_model(config.system_one_model)
+    korellm_client.register_session_config(config.resolved_model, args.ctx)
 
-    _host_ok      = False
-    _model_ok     = False
     _cd = get_controldata_dir()
     _ud = get_user_data_dir()
     _tick = chr(0x2713)
     _cross = chr(0x2717)
 
-    _backend_label = "KoreLLM" if llm_hub.enabled() else "Ollama host"
     logger.log_section("SYSTEM STATUS")
-    logger.log(f"{_backend_label}:   {llm_client.get_active_host()} (pending)")
-    if not llm_hub.enabled():
-        logger.log(f"Requested model: {args.model}")
-        logger.log(f"Resolved model:  {config.resolved_model} (pending)")
-        logger.log(f"System One:      {config.system_one_model} (pending)")
+    logger.log(f"KoreLLM:   {korellm_client.get_active_host()} (pending)")
     print(f"Control data:    {_cd} {_tick if _cd.exists() else _cross}", flush=True)
     print(f"User data:       {_ud} {_tick if _ud.exists() else _cross}", flush=True)
 
@@ -427,66 +384,21 @@ def _run(args, logger, log_path) -> None:
         service_status = "starting",
         message        = "Launching HTTP server",
         dependencies   = {
-            "llm":      {"status": "pending", "detail": f"{_backend_label} health check pending"},
+            "llm":      {"status": "pending", "detail": "KoreLLM health check pending"},
             "korechat": {"status": "pending", "detail": "KoreChat reachability pending"},
         },
     )
 
     def _background_startup() -> None:
-        resolved_model   = config.resolved_model
-        system_one_model = config.system_one_model
         try:
-            # Hosted startup is read-only. KoreLLM owns shared model residency.
-            preload = not llm_hub.enabled()
-            if llm_hub.enabled():
-                llm_hub.sync_config(config)
-                resolved_model = config.resolved_model
-                system_one_model = config.system_one_model
-                _host_ok = True
-            else:
-                llm_client.ensure_ollama_running(verbose=True, start_if_needed=False)
-                _host_ok = llm_client.is_ollama_running()
-                try:
-                    resolved_model = resolve_execution_model(args.model)
-                except Exception:
-                    resolved_model = args.model
-                config.resolved_model = resolved_model
-                llm_client.register_session_config(resolved_model, args.ctx)
-            _known = llm_client.list_ollama_models(start_if_needed=False)
-            _model_ok = resolved_model in _known
-            _system_one_ok = not system_one_model or system_one_model in _known
-            if preload and _model_ok:
-                llm_client.preload_ollama_model(resolved_model, num_ctx=args.ctx)
-            if preload and system_one_model and _system_one_ok:
-                llm_client.preload_system_one_model(system_one_model)
-                llm_client.stop_unmanaged_models({resolved_model, system_one_model})
-            update_startup_state(
-                dependencies = {
-                    "llm": {
-                        "status": "ready" if _host_ok and _model_ok and _system_one_ok else "degraded",
-                        "detail": f"chat={resolved_model}; system_one={system_one_model} on {llm_client.get_active_host()}",
-                    }
-                }
-            )
-            logger.log(f"{_backend_label}:   {llm_client.get_active_host()} {_tick if _host_ok else _cross}")
-            logger.log(f"Resolved model:  {resolved_model} {_tick if _model_ok else _cross}")
-            logger.log(f"System One:      {system_one_model or 'disabled'} {_tick if _system_one_ok else _cross}")
-            if preload and _model_ok:
-                logger.log(f"Preloaded model:  {resolved_model} {_tick}")
-            if preload and system_one_model and _system_one_ok:
-                logger.log(f"Preloaded System One model: {system_one_model} {_tick}")
-        except RuntimeError as exc:
-            update_startup_state(
-                dependencies   = {
-                    "llm": {
-                        "status": "degraded",
-                        "detail": str(exc),
-                    }
-                },
-            )
-            logger.log(f"{_backend_label}:   {llm_client.get_active_host()} {_cross}")
-            logger.log(f"Resolved model:  {resolved_model} {_cross}")
+            detail = check_llm_dependency(config)
+        except Exception as exc:
+            update_startup_state(dependencies={"llm": {"status": "degraded", "detail": str(exc)}})
+            logger.log(f"KoreLLM:   {exc} {_cross}")
             print(f"Warning: {exc}  LLM calls will fail until the server is reachable.", flush=True)
+        else:
+            update_startup_state(dependencies={"llm": {"status": "ready", "detail": detail}})
+            logger.log(f"KoreLLM:   {detail} {_tick}")
 
         _kc_ok = _service_reachable(_koreconv_url)
         logger.log(f"KoreChat:{_koreconv_url or '(not configured)'} {_tick if _kc_ok else _cross}")
@@ -500,10 +412,6 @@ def _run(args, logger, log_path) -> None:
                 }
             },
         )
-        try:
-            logger.log(format_running_model_report(config.resolved_model))
-        except Exception as exc:
-            logger.log(f"Model runtime status: unavailable ({exc})")
 
     run_api_mode(
         config             = config,

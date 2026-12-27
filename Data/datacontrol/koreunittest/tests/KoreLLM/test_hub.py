@@ -257,6 +257,34 @@ class HubTests(unittest.TestCase):
             self.assertEqual(late[series][1:-1], rollover[series][:-2])
         self.assertEqual(rollover["load"][-2:], [1, 0])
 
+    def test_research_metrics_are_idempotent_and_grouped_by_mode(self):
+        with tempfile.TemporaryDirectory() as name, patch("KoreLLM.app.providers.infer", return_value={"response": "ok"}):
+            root = Path(name)
+            settings().save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                for mode in ("research", "lookup"):
+                    reply = client.post("/api/inference", json={"messages": [{"role": "user", "content": "hello"}]})
+                    key = reply.json()["call_id"]
+                    payload = dict(mode=mode, success=True, tools=3, tokens=150, seconds=4.5,
+                                   searches=2, failed=0, empty=1, sources=2, covered=1, questions=2)
+                    for _ in range(2):
+                        client.post(f"/api/calls/{key}/research", json=payload).raise_for_status()
+                rows = client.get("/api/activity").json()["research"]
+                self.assertEqual(["lookup", "research"], [row["mode"] for row in rows])
+                self.assertEqual([1, 1], [row["completed"] for row in rows])
+                self.assertEqual(150, rows[0]["tokens"])
+                self.assertEqual(404, client.post("/api/calls/9999/research", json=payload).status_code)
+                self.assertEqual(422, client.post(f"/api/calls/{key}/research", json=dict(payload, text="unexpected")).status_code)
+
+    def test_effective_config_hides_unavailable_decision_without_changing_settings(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            Settings(provider="openai", base_url="http://localhost:1234/v1",
+                     chat_model="chat", decision_model="saved").save(root / "settings.json")
+            with TestClient(create_app(root)) as client:
+                self.assertEqual(client.get("/api/config?effective=true").json()["decision_model"], "")
+                self.assertEqual(client.get("/api/config").json()["decision_model"], "saved")
+
     def test_stream_uses_persisted_local_configuration_and_reports_failure(self):
         def infer(config, payload, on_token):
             self.assertEqual(payload["model"], "local")

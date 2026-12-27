@@ -80,17 +80,15 @@ from input_layer.routes_sessions import register_session_routes
 from input_layer.routes_status import register_status_routes
 from input_layer.routes_queue import register_queue_routes
 from input_layer.server_static import register_static_routes
-from llm_client import call_llm_chat
-from llm_client import call_system_one
-from llm_client import get_active_host
-from llm_client import get_active_model
-from llm_client import get_active_system_one_model
-from llm_client import get_active_max_predict
-from llm_client import get_active_num_ctx
-from llm_client import get_ollama_offload_mode
-from llm_client import get_ollama_sampling_config
-from llm_client import get_ollama_ps_rows
-from llm_client import is_llm_running
+from korellm_client import call_llm_chat
+from korellm_client import call_system_one
+from korellm_client import get_active_host
+from korellm_client import get_active_model
+from korellm_client import get_active_system_one_model
+from korellm_client import get_active_max_predict
+from korellm_client import get_active_num_ctx
+from korellm_client import get_sampling_config
+from korellm_client import provider_status
 from execution_queue import task_queue
 from persistent_tasks import TaskStore
 from api.routes_tasks import agent_step, register_task_routes
@@ -202,8 +200,7 @@ def _get_agent_ui_bootstrap() -> dict:
             "system_one_model": get_active_system_one_model(),
             "num_ctx":      get_active_num_ctx(),
             "max_predict":  get_active_max_predict(),
-            "sampling":     get_ollama_sampling_config(),
-            "offload_mode": get_ollama_offload_mode(),
+            "sampling":     get_sampling_config(),
             "sandbox":      get_sandbox_enabled(),
             "webskills":    get_web_skills_enabled(),
         },
@@ -221,17 +218,12 @@ register_static_routes(
 
 register_status_routes(
     app,
-    get_active_host=get_active_host,
-    get_active_model=get_active_model,
-    get_active_system_one_model=get_active_system_one_model,
+    provider_status=provider_status,
     get_active_num_ctx=get_active_num_ctx,
     get_active_max_predict=get_active_max_predict,
-    get_ollama_sampling_config=get_ollama_sampling_config,
-    get_ollama_offload_mode=get_ollama_offload_mode,
-    is_llm_running=is_llm_running,
+    get_sampling_config=get_sampling_config,
     get_sandbox_enabled=get_sandbox_enabled,
     get_web_skills_enabled=get_web_skills_enabled,
-    get_ollama_ps_rows=get_ollama_ps_rows,
     get_startup_state=get_startup_state_snapshot,
     get_version_text=get_suite_version,
 )

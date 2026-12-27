@@ -6,10 +6,10 @@
 # Scans the skills directory recursively for skill.md files, summarises each one into a structured
 # JSON record (skill name, module path, functions, inputs, outputs), then writes the full catalog
 # as a machine-readable JSON file for runtime use. The orchestration layer uses the JSON catalog to
-# build JSON Schema tool definitions sent to Ollama via /api/chat.
+# build JSON Schema tool definitions sent to KoreLLM.
 #
 # Supports two summarisation modes:
-#   - LLM-assisted: sends the skill.md text to an Ollama model and parses the JSON response.
+#   - LLM-assisted: sends the skill.md text to KoreLLM and parses the JSON response.
 #   - Local (--no-llm): deterministic regex/text extraction, used as a fallback or for CI.
 #
 # Usage:
@@ -18,7 +18,7 @@
 #   python skills_catalog_builder.py --skills-root /path/to/skills --output-json /path/to/output.json
 #
 # Related modules:
-#   - llm_client.py    -- used for optional LLM-assisted summarisation
+#   - korellm_client.py    -- used for optional LLM-assisted summarisation
 #   - orchestration.py    -- calls build_tool_definitions at runtime; consumes the catalog
 # MARK: FUNCTIONS
 # Function inventory:
@@ -63,9 +63,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from llm_client import call_ollama
-from llm_client import ensure_ollama_running
 from utils.workspace_utils import get_workspace_root
+from korellm_client import generate
 
 
 # ====================================================================================================
@@ -75,7 +74,6 @@ SKILLS_SCHEMA_VERSION        = "1.0"
 DEFAULT_SYSTEM_SKILLS_ROOT   = Path(__file__).resolve().parent / "system_skills"
 DEFAULT_SKILLS_ROOT          = DEFAULT_SYSTEM_SKILLS_ROOT
 DEFAULT_OUTPUT_FILE          = DEFAULT_SYSTEM_SKILLS_ROOT / "skills_catalog.json"
-DEFAULT_SUMMARY_MODEL = "gpt-oss:20b"
 _LOADED_PAYLOAD_CACHE: dict[tuple[str, float, int], dict] = {}
 _TOOL_DEFS_CACHE: dict[str, list[dict]] = {}
 _TOOL_DEFS_OBJ_CACHE: dict[int, list[dict]] = {}
@@ -154,7 +152,6 @@ def parse_catalog_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build JSON summary catalog for all skills.")
     parser.add_argument("--skills-root", default=str(DEFAULT_SKILLS_ROOT), help="Root folder containing skills.")
     parser.add_argument("--output-json", default=str(DEFAULT_OUTPUT_FILE), help="Output JSON catalog file.")
-    parser.add_argument("--model", default=DEFAULT_SUMMARY_MODEL, help="Ollama model used for LLM summarization.")
     parser.add_argument(
         "--no-llm",
         action="store_true",
@@ -178,7 +175,7 @@ def find_skill_files(skills_root: Path) -> list[Path]:
 
 
 # ----------------------------------------------------------------------------------------------------
-def summarize_with_llm(skill_md_path: Path, model_name: str, num_ctx: int) -> dict | None:
+def summarize_with_llm(skill_md_path: Path, num_ctx: int) -> dict | None:
     skill_text = skill_md_path.read_text(encoding="utf-8")
 
     prompt = (
@@ -199,7 +196,7 @@ def summarize_with_llm(skill_md_path: Path, model_name: str, num_ctx: int) -> di
         f"{skill_text}"
     )
 
-    llm_response = call_ollama(model_name=model_name, prompt=prompt, num_ctx=num_ctx)
+    llm_response = generate(prompt, num_ctx=num_ctx)
     try:
         return json.loads(extract_first_json_object(llm_response))
     except (RuntimeError, json.JSONDecodeError):
@@ -325,11 +322,11 @@ def summarize_locally(skill_md_path: Path) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------
-def summarize_skill(skill_md_path: Path, use_llm: bool, model_name: str, num_ctx: int) -> dict:
+def summarize_skill(skill_md_path: Path, use_llm: bool, num_ctx: int) -> dict:
     summary: dict | None = None
     if use_llm:
         try:
-            llm_summary = summarize_with_llm(skill_md_path=skill_md_path, model_name=model_name, num_ctx=num_ctx)
+            llm_summary = summarize_with_llm(skill_md_path=skill_md_path, num_ctx=num_ctx)
             if isinstance(llm_summary, dict):
                 summary = llm_summary
         except Exception as exc:
@@ -378,7 +375,6 @@ def normalize_summary(summary: dict, skill_md_path: Path) -> dict:
 def build_skills_payload(
     skills_root: Path,
     use_llm: bool = False,
-    model_name: str = "",
     num_ctx: int = 0,
 ) -> dict:
     skill_files = find_skill_files(skills_root)
@@ -386,7 +382,7 @@ def build_skills_payload(
     unresolved_function_skills = []
     for skill_file in skill_files:
         summary = normalize_summary(
-            summarize_skill(skill_file, use_llm=use_llm, model_name=model_name, num_ctx=num_ctx),
+            summarize_skill(skill_file, use_llm=use_llm, num_ctx=num_ctx),
             skill_file,
         )
         declared_functions = _extract_function_signatures(
@@ -514,7 +510,7 @@ def _rebuild_skills_catalog_if_stale(catalog_path: Path) -> None:
         _FRESHNESS_CHECK_CACHE[cache_path] = (now, stat.st_mtime, stat.st_size)
         return
 
-    payload = build_skills_payload(skills_root, use_llm=False, model_name="", num_ctx=0)
+    payload = build_skills_payload(skills_root, use_llm=False, num_ctx=0)
     write_skills_catalog(payload, catalog_path)
     stat = catalog_path.stat()
     _FRESHNESS_CHECK_CACHE[cache_path] = (now, stat.st_mtime, stat.st_size)
@@ -652,7 +648,7 @@ def build_tool_definitions(skills_payload: dict) -> list[dict]:
 
     Each clean function signature (e.g. 'get_datetime_data()' or 'set_task_prompt(name: str, ...)')
     becomes one tool entry. Example-call entries in the functions list are silently skipped.
-    Compatible with Ollama's native tool schema.
+    Compatible with the KoreLLM tool schema.
     """
     obj_cache_key = id(skills_payload)
     cached_obj = _TOOL_DEFS_OBJ_CACHE.get(obj_cache_key)
@@ -772,13 +768,9 @@ def main() -> None:
     if not skill_files:
         raise RuntimeError(f"No skill.md files found under {skills_root}")
 
-    if not args.no_llm:
-        ensure_ollama_running()
-
     payload = build_skills_payload(
         skills_root=skills_root,
         use_llm=not args.no_llm,
-        model_name=args.model,
         num_ctx=args.num_ctx,
     )
     write_skills_catalog(payload, output_json_path)

@@ -13,7 +13,7 @@ CODE_DIR = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
 sys.path.insert(0, str(CODE_DIR))
 
 from agent.tool_runtime import loop as tool_loop_module
-from agent.tool_runtime.guards import extract_graph_connection_batch_from_text, is_unsubmitted_graph_batch
+from agent.orchestration.planning import Decisions
 from agent.orchestration.history import ConversationHistory
 from input_layer import koreconv_input
 from sessions.runtime import bind_session, get_active_session_id
@@ -61,11 +61,6 @@ class RegressionTests(unittest.TestCase):
         datasets_store.init_db()
         self.addCleanup(working_data_clear, "test_session")
 
-    def test_extract_graph_connection_batch_from_final_answer(self) -> None:
-        text = '\n[\n  ["Office for Budget Responsibility", "reports_to", "U.K. Government"],\n  {"subject": "HM Treasury", "predicate": "reports_to", "object": "U.K. Government"}\n]\n'
-        connections = extract_graph_connection_batch_from_text(text)
-        self.assertEqual(connections, [{'start': 'Office for Budget Responsibility', 'connection': 'reports_to', 'end': 'U.K. Government'}, {'start': 'HM Treasury', 'connection': 'reports_to', 'end': 'U.K. Government'}])
-
     def test_graph_write_guard_forces_tool_call_for_printed_triples(self) -> None:
         calls: list[tuple[str, dict]] = []
 
@@ -95,11 +90,13 @@ class RegressionTests(unittest.TestCase):
                 self.tool_calls = tool_calls or []
         responses = [
             _FakeResult('[["A", "reports_to", "B"]]'),
+            _FakeResult('{"complete":false,"issues":["Only printed"],"next_action":"Submit the edit"}'),
             _FakeResult('', [{'function': {
                 'name': 'graph_connection_create_many',
                 'arguments': {'connections': [{'start': 'A', 'connection': 'reports_to', 'end': 'B'}]},
             }}]),
             _FakeResult('Added to graph.'),
+            _FakeResult('{"complete":true,"issues":[],"next_action":""}'),
         ]
 
         def fake_call_llm_chat(**_kwargs):
@@ -113,7 +110,7 @@ class RegressionTests(unittest.TestCase):
         messages = [{'role': 'system', 'content': 'system'}, {'role': 'user', 'content': 'add these triples to the graph'}]
         context_map = [{'round': 0, 'role': 'sys', 'label': 'system', 'chars': 6, 'auto_key': None, 'msg_idx': 0}, {'round': 0, 'role': 'user', 'label': 'prompt', 'chars': 32, 'auto_key': None, 'msg_idx': 1}]
         with patch.object(tool_loop_module, 'execute_tool_call', side_effect=fake_execute_tool_call):
-            final_response, _prompt_tokens, _completion_tokens, run_success, _tps, tool_outputs = tool_loop_module.run_tool_loop(config=config, messages=messages, tool_defs=tool_defs, catalog_gates={}, context_map=context_map, user_prompt='add these triples to the graph', logger=_DummyLogger(), quiet=True, call_llm_chat=fake_call_llm_chat, stop_requested=lambda: False, clear_stop=lambda: None)
+            final_response, _prompt_tokens, _completion_tokens, run_success, _tps, tool_outputs = tool_loop_module.run_tool_loop(config=config, messages=messages, tool_defs=tool_defs, catalog_gates={}, context_map=context_map, user_prompt='add these triples to the graph', decisions=Decisions(fake_call_llm_chat,config,lambda _:None), logger=_DummyLogger(), quiet=True, call_llm_chat=fake_call_llm_chat, stop_requested=lambda: False, clear_stop=lambda: None)
         self.assertTrue(run_success)
         self.assertEqual(final_response, 'Added to graph.')
         self.assertEqual(len(tool_outputs), 1)
@@ -312,9 +309,9 @@ class RegressionTests(unittest.TestCase):
             if 'Renewable energy accelerates' in content:
                 return SimpleNamespace(response='{"keep": true, "reason": "topical"}')
             return SimpleNamespace(response='{"keep": false, "reason": "off-topic"}')
-        with patch('llm_client.get_active_model', return_value='gpt-oss:20b'):
-            with patch('llm_client.get_active_num_ctx', return_value=131072):
-                with patch('llm_client.call_llm_chat', side_effect=fake_call_llm_chat):
+        with patch('korellm_client.get_active_model', return_value='gpt-oss:20b'):
+            with patch('korellm_client.get_active_num_ctx', return_value=131072):
+                with patch('korellm_client.call_llm_chat', side_effect=fake_call_llm_chat):
                     result = dataset_filter('feed_items_raw', 'Keep only items about renewable energy.', save_as='feed_items_relevant', fields=['title', 'url'], session_id=session_id)
         filtered = json.loads(dataset_inspect('feed_items_relevant', session_id=session_id))
         self.assertIn('feed_items_relevant', result)
@@ -460,14 +457,19 @@ class RegressionTests(unittest.TestCase):
         manifest = json.loads(dataset_inspect('drone_test_fulltext', session_id=session_id))
         self.assertEqual(manifest['source_tool'], 'dataset_expand_full_text')
 
-    def test_file_write_blocks_suspicious_placeholder_koredoc_content(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            data_dir = tmp_root / 'data'
-            data_dir.mkdir(parents=True, exist_ok=True)
-            with patch("KoreCommon.datauser_fs.get_datauser_root", return_value=data_dir):
-                result = file_write('KoreDocs/feeds2/drone_test_raw_5.koredoc', '### Record 1\n- **Snippet:** This is a sample snippet for entry 1.\n')
-        self.assertIn('refusing to write suspicious placeholder content', result)
+    def test_document_review_distinguishes_examples_from_incomplete_records(self):
+        from agent.orchestration.planning import document_review
+
+        content = "### Record 1\nThis is a sample snippet."
+        with tempfile.TemporaryDirectory() as tmp, patch("KoreCommon.datauser_fs.get_datauser_root", return_value=Path(tmp)):
+            for issue in ("Missing records", ""):
+                token = document_review.set(lambda path, text: issue)
+                try:
+                    result = file_write("test.koredoc", content)
+                    self.assertEqual(result.startswith("Error:"), bool(issue))
+                    self.assertEqual((Path(tmp) / "test.koredoc").exists(), not issue)
+                finally:
+                    document_review.reset(token)
 
     def test_dataset_get_uses_deterministic_scratch_key(self) -> None:
         key = _derive_auto_working_data_key('working_data_get', {'name': 'drone_test_raw_5', 'offset': 20, 'limit': 10, 'fields': ['id', 'title']}, 7, 1)
@@ -478,7 +480,7 @@ class RegressionTests(unittest.TestCase):
         manifest = auto_route_tool_result('koredata_search', {'query': 'renewable energy', 'domains': ['feeds']}, [{'title': f'Story {index}', 'url': f'https://example.com/{index}', 'source': 'Example'} for index in range(5)], session_id=session_id)
         self.assertIsNotNone(manifest)
         self.assertIn("Dataset 'koredata_search_1' created", manifest)
-        self.assertIn('dataset_rename', manifest)
+        self.assertIn('working_data_rename', manifest)
         self.assertIn('koredata_search_1', dataset_list(session_id=session_id))
 
     def test_auto_route_tool_result_parses_stringified_json_results(self) -> None:
@@ -537,12 +539,6 @@ class RegressionTests(unittest.TestCase):
     def test_create_folder_in_datauser(self):
         folder_create("reports")
         self.assertTrue((self.root / "reports").is_dir())
-
-    def test_graph_preview_is_not_a_write(self):
-        self.assertFalse(is_unsubmitted_graph_batch("Show the graph", '[["A","to","B"]]'))
-
-    def test_graph_request_requires_structured_data(self):
-        self.assertFalse(is_unsubmitted_graph_batch("Add to the graph", "I need more details."))
 
     def test_bound_session_restored_between_siblings(self):
         with bind_session("parent"):

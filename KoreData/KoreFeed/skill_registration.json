@@ -5,8 +5,8 @@
     "skills": [
         {
             "name": "korefeed",
-            "purpose": "KoreFeed tools.",
-            "selection_description": "Use KoreFeed capabilities.",
+            "purpose": "Search or browse locally collected feed articles, optionally within one feed domain.",
+            "selection_description": "Search or browse locally collected feed articles, optionally within one feed domain.",
             "tools": [
                 {
                     "name": "korefeed_search",
@@ -15,14 +15,17 @@
                         "type": "object",
                         "properties": {
                             "q": {
-                                "type": "string"
+                                "type": "string",
+                                "description": "Search terms for this collection."
                             },
                             "domain": {
-                                "type": "string"
+                                "type": "string",
+                                "description": "Feed domain identifier from a feed result, distinct from the feeds search scope."
                             },
                             "limit": {
                                 "type": "integer",
-                                "default": 50
+                                "default": 50,
+                                "description": "Maximum results to return."
                             }
                         },
                         "required": [
@@ -39,15 +42,18 @@
                         "type": "object",
                         "properties": {
                             "domain": {
-                                "type": "string"
+                                "type": "string",
+                                "description": "Feed domain identifier from a feed result, distinct from the feeds search scope."
                             },
                             "limit": {
                                 "type": "integer",
-                                "default": 50
+                                "default": 50,
+                                "description": "Maximum results to return."
                             },
                             "offset": {
                                 "type": "integer",
-                                "default": 0
+                                "default": 0,
+                                "description": "Number of records to skip."
                             }
                         },
                         "required": [

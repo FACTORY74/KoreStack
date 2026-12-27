@@ -26,6 +26,21 @@ UI = Path(__file__).resolve().parents[2] / "KoreUI"
 STATIC = UI / "KoreLLM" / "static"
 
 
+class ResearchRun(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["research", "lookup"]
+    success: bool
+    tools: int = Field(ge=1)
+    tokens: int = Field(ge=0)
+    searches: int = Field(ge=1)
+    failed: int = Field(ge=0)
+    empty: int = Field(ge=0)
+    sources: int = Field(ge=0)
+    questions: int = Field(ge=0)
+    covered: int = Field(ge=0)
+    seconds: float = Field(ge=0)
+
+
 class Inference(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     source: str = Field(default="API", min_length=1, max_length=80)
@@ -108,8 +123,11 @@ def create_app(state_dir=None):
                     managing=scheduler.managing)
 
     @app.get("/api/config")
-    async def config():
-        return app.state.scheduler.saved
+    async def config(effective: bool = False):
+        settings = app.state.scheduler.saved
+        if effective and settings.provider != "ollama":
+            return settings.model_copy(update={"decision_model": ""})
+        return settings
 
     @app.patch("/api/config")
     async def configure(changes: dict):
@@ -184,6 +202,12 @@ def create_app(state_dir=None):
         return dict(**data, capacity=scheduler.forecast, provider=settings.provider, paused=scheduler.paused, concurrency=settings.concurrency,
                     models={"chat": settings.chat_model, "decision": settings.decision_model,
                             "pending_chat": chat if chat != settings.chat_model else None})
+
+    @app.post("/api/calls/{key}/research")
+    def research_metrics(key: int, run: ResearchRun):
+        if not app.state.scheduler.history.record_research(key, run.model_dump()):
+            raise HTTPException(404, "Unknown or unfinished call.")
+        return {"ok": True}
 
     @app.get("/api/calls/{key}")
     def call_detail(key: int):

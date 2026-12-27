@@ -28,6 +28,7 @@ from agent.orchestration.engine import get_web_skills_enabled
 from skills_catalog_builder import DEFAULT_OUTPUT_FILE, load_skills_payload
 from sessions.tool_selection import get_selected_tools, local_tool_names, promote_selected_tools
 from skill_manager import skill_manager
+from web_tools_state import NAVIGATION_ONLY, SEARCH_TOOLS, unavailable_web_tools
 
 
 # ====================================================================================================
@@ -39,6 +40,16 @@ SYSTEM_SKILLS_MANIFEST = Path(__file__).resolve().parents[1] / "skill_registrati
 # ====================================================================================================
 # MARK: CATALOG FILTERING (PRIVATE)
 # ====================================================================================================
+def _available_registered_skills():
+    hidden = unavailable_web_tools(get_web_skills_enabled())
+    for skill in skill_manager.list_skills():
+        tools = [t for t in skill["tools"] if t["name"] not in hidden]
+        if tools:
+            if hidden == SEARCH_TOOLS and skill["name"] == "koreliveweb":
+                skill = {**skill, "selection_description": NAVIGATION_ONLY}
+            yield {**skill, "tools": tools}
+
+
 def _available_payload(payload: dict) -> dict:
     return payload if get_web_skills_enabled() else _filter_web_skills(payload)
 
@@ -99,7 +110,7 @@ def _skill_search_records(payload: dict) -> list[dict[str, object]]:
                 ).lower(),
             }
         )
-    for skill in skill_manager.list_skills():
+    for skill in _available_registered_skills():
         if skill["name"] in local_skill_names or skill["name"] == "system_skills":
             continue
         records.append(
@@ -138,7 +149,7 @@ def skills_list() -> dict:
     """List exact Skill names.  Select a Skill to activate all of its tools."""
     payload = _available_payload(load_skills_payload(DEFAULT_OUTPUT_FILE))
     local = _local_skills(payload)
-    registered = [skill for skill in skill_manager.list_skills() if skill["name"] not in local]
+    registered = [skill for skill in _available_registered_skills() if skill["name"] not in local]
     return {
         "instruction": "Choose exact skill names, then call select_skills. Each selected skill adds all of its tools to the active tool list.",
         "skills": sorted(
@@ -191,7 +202,7 @@ def select_skills(skill_names: list[str]) -> dict:
     """Activate every tool belonging to the requested exact Skill names."""
     payload = _available_payload(load_skills_payload(DEFAULT_OUTPUT_FILE))
     local = _local_skills(payload)
-    registered = {skill["name"]: skill for skill in skill_manager.list_skills()}
+    registered = {skill["name"]: skill for skill in _available_registered_skills()}
     requested = list(dict.fromkeys(str(name or "").strip() for name in skill_names if str(name or "").strip()))
     matched = [name for name in requested if name in local or name in registered]
     unknown = [name for name in requested if name not in local and name not in registered]
@@ -202,6 +213,7 @@ def select_skills(skill_names: list[str]) -> dict:
         "selected_skills":     matched,
         "unknown_skills":      unknown,
         "activated_tools":     tools,
+        **({"web_availability": NAVIGATION_ONLY} if "get_page_links" in tools and SEARCH_TOOLS.isdisjoint(tools) else {}),
         "already_active_tools": [tool for tool in tools if tool in system_tools],
         **activation,
         "eviction_notice": _eviction_notice(activation["evicted"]),
@@ -211,13 +223,13 @@ def select_skills(skill_names: list[str]) -> dict:
 def tools_catalog_list() -> dict:
     """List exact individual tool names for direct activation."""
     payload = _available_payload(load_skills_payload(DEFAULT_OUTPUT_FILE))
-    return {"tools": sorted(local_tool_names(payload) | {tool["name"] for tool in skill_manager.list_tools()})}
+    return {"tools": sorted(local_tool_names(payload) | {tool["name"] for skill in _available_registered_skills() for tool in skill["tools"]})}
 
 
 def tools_active_add(tool_names: list[str]) -> dict:
     """Add exact individual tools to the active FIFO working set."""
     payload = _available_payload(load_skills_payload(DEFAULT_OUTPUT_FILE))
-    known = local_tool_names(payload) | {tool["name"] for tool in skill_manager.list_tools()}
+    known = local_tool_names(payload) | {tool["name"] for skill in _available_registered_skills() for tool in skill["tools"]}
     requested = [str(name or "").strip() for name in tool_names if str(name or "").strip()]
     system_tools = set(_local_skills(payload).get("system_skills") or [])
     valid = [name for name in requested if name in known and name not in system_tools]

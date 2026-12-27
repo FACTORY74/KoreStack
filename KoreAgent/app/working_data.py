@@ -276,7 +276,7 @@ def working_data_select(name: str, indices: list[int], save_as: str = "", sessio
 
 
 def working_data_fetch_full_text(name: str, indices: list[int] = None, save_as: str = "", session_id: str | None = None) -> str:
-    """Fetch full text for no more than five selected records into a new collection."""
+    """Fetch full text for up to 20 explicit indices in batches of five into a new collection."""
     return _fetch_collection_full_text(name, indices, save_as, session_id)
 
 

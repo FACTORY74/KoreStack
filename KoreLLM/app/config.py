@@ -37,13 +37,13 @@ class Settings(BaseModel):
 def load_settings(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     path = root / "settings.json"
-    legacy = get_suite_config_file().with_name("koreagent_config.json")
-    defaults = json.loads(legacy.read_text(encoding="utf-8-sig")) if legacy.exists() else {}
+    agent_config = get_suite_config_file().with_name("koreagent_config.json")
+    defaults = json.loads(agent_config.read_text(encoding="utf-8-sig")) if agent_config.exists() else {}
     if path.exists():
         settings = Settings.model_validate_json(path.read_bytes())
     else:
-        settings = Settings(base_url=defaults.get("llmhost", "http://localhost:11434"),
-                            chat_model=defaults.get("model", ""), decision_model=defaults.get("system_one_model", ""))
+        bootstrap = agent_config.with_name("korellm_config.json")
+        settings = Settings.model_validate_json(bootstrap.read_text(encoding="utf-8-sig"))
         settings.save(path)
     options = {"num_ctx": defaults.get("ctx", 8192)}
     for name in ("seed", "temperature"):

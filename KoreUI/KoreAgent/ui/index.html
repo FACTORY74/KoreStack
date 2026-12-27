@@ -45,7 +45,7 @@
                     <button class="kcui-tag kcui-tag--dim is-on" id="log-btn-live" type="button">live</button>
                     <button class="kcui-tag kcui-tag--dim" id="wrap-btn-log" type="button">wrap</button>
                 </div>
-                <div class="panel-body kcui-panel-body kcui-panel-body--fill kcui-panel-body--scroll kcui-panel-body--mono kcui-panel-body--nowrap" id="log-body"></div>
+                <div class="panel-body kcui-panel-body kcui-panel-body--fill kcui-panel-body--scroll kcui-panel-body--mono kcui-panel-body--nowrap" id="log-body" aria-busy="true">Loading...</div>
             </div>
 
             <div class="panel kcui-panel kcui-panel--column" id="panel-pending-prompts" hidden>
@@ -110,6 +110,6 @@
 <div id="slash-suggest" hidden></div>
 
 <!-- KORE_AGENT_BOOTSTRAP -->
-<script type="module" src="/static/app.js?v=20261222-progress"></script>
+<script type="module" src="/static/app.js?v=20261226-log-snapshot"></script>
 </body>
 </html>

@@ -19,8 +19,7 @@ APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-import llm_client as client
-import llm_hub as hub
+import korellm_client as client
 from agent.tool_runtime.loop import run_tool_loop
 from api.routes_work_packet import register_work_packet_routes
 from input_layer.routes_status import register_status_routes
@@ -33,14 +32,12 @@ def response(*events):
 
 class HubTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, KOREAGENT_STANDALONE="0"))
-        self.enterContext(patch.object(hub, "_url", ""))
-        for name in ("_active_host", "_active_model", "_active_system_one_model", "_active_num_ctx"):
-            self.enterContext(patch.object(hub.core, name, getattr(hub.core, name)))
+        for name in ("_url", "_active_model", "_active_system_one_model", "_active_num_ctx", "_active_max_predict"):
+            self.enterContext(patch.object(client, name, getattr(client, name)))
         self.http = self.enterContext(patch("urllib.request.urlopen"))
-        self.log = self.enterContext(patch.object(hub.core, "_llm_call_log_fn", Mock()))
-        with patch.object(hub, "get_suite_urls_map", return_value={"korellm": "http://hub:29619/ui"}):
-            hub.configure("http://unused:11434")
+        self.log = self.enterContext(patch.object(client, "_llm_call_log_fn", Mock()))
+        with patch.object(client, "get_suite_urls_map", return_value={"korellm": "http://hub:29619/ui"}):
+            client.configure()
 
     def test_stream_forwards_tool_messages_and_preserves_job(self):
         tokens = []
@@ -49,8 +46,8 @@ class HubTests(unittest.TestCase):
         self.http.return_value = response({"token": "hi"}, {"result": {
             "call_id": 12, "call_log": "stream\nreport",
             "model": "actual", "message": message, "finish_reason": "tool_calls", "prompt_tokens": 12}})
-        with hub.origin(*hub.job_origin({"kind": "persistent", "name": "persistent_task-1"})):
-            result = client.call_llm_chat("ignored", [message], tools, num_ctx=512, timeout=20, on_token=tokens.append)
+        with client.origin(*client.job_origin({"kind": "persistent", "name": "persistent_task-1"})):
+            result = client.call_llm_chat([message], tools, num_ctx=512, timeout=20, on_token=tokens.append)
         request = self.http.call_args.args[0]
         self.assertEqual(request.full_url, "http://hub:29619/api/inference")
         self.assertGreater(self.http.call_args.kwargs["timeout"], 920)
@@ -80,7 +77,7 @@ class HubTests(unittest.TestCase):
         with SessionLogger(service) as default:
             client.register_llm_call_logger(default.log_to_current_session)
             with SessionLogger(run) as logger:
-                result = Context().run(hub.infer, "generate", prompt="test")
+                result = Context().run(client.infer, "generate", prompt="test")
                 self.assertEqual(result, {"call_id": 1, "response": "ok"})
                 answer, *_ = run_tool_loop(
                     config=SimpleNamespace(resolved_model="chat", max_iterations=2, num_ctx=8192, skills_payload={}),
@@ -106,12 +103,12 @@ class HubTests(unittest.TestCase):
         ]
         for callback, message in [(None, "failed"), (str, "failed"), (None, "502.*failed")]:
             with self.assertRaisesRegex(RuntimeError, message) as caught:
-                hub.infer("chat", on_token=callback)
+                client.infer("chat", on_token=callback)
             self.assertNotIn("private", str(caught.exception))
             self.log.assert_called_once_with(failure["call_log"])
             self.log.reset_mock()
         with self.assertRaisesRegex(RuntimeError, "503.*offline"):
-            hub.infer("chat")
+            client.infer("chat")
         self.log.assert_not_called()
 
     def test_generate_and_transport_errors_never_retry_directly(self):
@@ -119,14 +116,13 @@ class HubTests(unittest.TestCase):
             response({"response": "ok", "prompt_tokens": 3, "completion_tokens": 4, "eval_duration_ns": 500000000}),
             OSError("offline"), response({"error": "failed"}), response({"token": "partial"}),
         ]
-        result = client.call_ollama_extended("ignored", "generate")
-        self.assertEqual((result.response, result.total_tokens, result.tokens_per_second), ("ok", 7, 8))
+        self.assertEqual(client.generate("generate"), "ok")
         data = json.loads(self.http.call_args.args[0].data)
         self.assertIs(data["include_log"], True)
         self.assertEqual((data["kind"], data["source"], data["priority"]), ("generate", "KoreAgent", 1))
         for message, callback in (("offline", None), ("failed", str), ("without a result", str)):
             with self.assertRaisesRegex(RuntimeError, message):
-                client.call_llm_chat("ignored", [], on_token=callback)
+                client.call_llm_chat([], on_token=callback)
         self.assertEqual(self.http.call_count, 4)
         for call in self.http.call_args_list:
             self.assertEqual(call.args[0].full_url, "http://hub:29619/api/inference")
@@ -159,35 +155,39 @@ class HubTests(unittest.TestCase):
             response(initial),
             response({"chat_model": "two", "decision_model": "b"}),
         ]
-        hub.sync_config(config)
+        client.sync_config(config)
         self.assertEqual((config.resolved_model, config.system_one_model), ("one", "a"))
-        hub.sync_config(config)
+        client.sync_config(config)
         self.assertEqual((client.get_active_model(), client.get_active_system_one_model()), ("two", "b"))
         requests = [call.args[0] for call in self.http.call_args_list]
         self.assertEqual([r.get_method() for r in requests], ["GET", "GET"])
 
-    def test_explicit_preload_skips_resident_models(self):
-        self.http.side_effect = [
-            response({"resident": ["one"]}), response({"resident": ["a"]}),
-            response({"resident": ["a"]}), response({"ok": True}),
-        ]
-        client.preload_ollama_model("one", num_ctx=8192)
-        client.preload_system_one_model("a")
-        client.preload_ollama_model("two", num_ctx=512)
-        posts = [call.args[0] for call in self.http.call_args_list if call.args[0].get_method() == "POST"]
-        self.assertEqual([req.full_url for req in posts], ["http://hub:29619/api/models/preload"])
-        self.assertEqual(json.loads(posts[0].data)["model"], "two")
+    def test_missing_gateway_does_not_enable_direct_inference(self):
+        with patch.dict(os.environ, KOREAGENT_STANDALONE="1"), patch.object(client, "get_suite_urls_map", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "KoreLLM is missing"):
+                client.configure()
+        self.http.assert_not_called()
+
+    def test_structured_chat_uses_gateway_defaults_and_preserves_schema(self):
+        self.http.return_value = response({"model": "selected", "message": {"content": "{}"}})
+        schema = {"type": "object"}
+        client.register_session_config("cached", 8192, 1024)
+        result = client.call_llm_chat([], response_format=schema)
+        payload = json.loads(self.http.call_args.args[0].data)
+        self.assertEqual(result.model, "selected")
+        self.assertEqual(payload["format"], schema)
+        self.assertEqual(payload["options"]["num_ctx"], 8192)
+        self.assertNotIn("timeout", payload)
+        self.assertNotIn("num_predict", payload["options"])
 
     def test_management_status_keeps_provider_when_stopped_and_supports_chat_only(self):
         app = FastAPI()
         register_status_routes(
-            app, get_active_host=client.get_active_host, get_active_model=client.get_active_model,
-            get_active_system_one_model=client.get_active_system_one_model,
+            app, provider_status=client.provider_status,
             get_active_num_ctx=client.get_active_num_ctx, get_active_max_predict=client.get_active_max_predict,
-            get_ollama_sampling_config=client.get_ollama_sampling_config,
-            get_ollama_offload_mode=client.get_ollama_offload_mode,
-            is_llm_running=client.is_llm_running, get_sandbox_enabled=bool, get_web_skills_enabled=bool,
-            get_ollama_ps_rows=client.get_ollama_ps_rows, get_startup_state=dict, get_version_text=str,
+            get_sampling_config=client.get_sampling_config,
+            get_sandbox_enabled=bool, get_web_skills_enabled=bool,
+            get_startup_state=dict, get_version_text=str,
         )
         settings = dict(provider="ollama", base_url="http://localhost:11434", chat_model="chat", decision_model="a")
         chat_only = dict(provider="openai", base_url="http://localhost:1234/v1", chat_model="other", decision_model="")
@@ -196,12 +196,12 @@ class HubTests(unittest.TestCase):
             response(chat_only), response(chat_only), response({"resident": []}),
         ]
         with TestClient(app) as api:
-            active = api.get("/api/status/ollama").json()
+            active = api.get("/api/status/llm").json()
             self.assertEqual((active["host"], active["backend"], active["rows"]),
                              (settings["base_url"], "ollama", [{"name": "a"}]))
             stopped = api.get("/api/status/ollama").json()
             self.assertEqual((stopped["host"], stopped["llm_running"]), (settings["base_url"], False))
-            hub.sync_config(SimpleNamespace())
+            client.sync_config(SimpleNamespace())
             self.assertEqual((client.get_active_model(), client.get_active_system_one_model()), ("other", ""))
             status = api.get("/api/status/ollama").json()
             self.assertEqual((status["host"], status["backend"], status["system_one_model"]),

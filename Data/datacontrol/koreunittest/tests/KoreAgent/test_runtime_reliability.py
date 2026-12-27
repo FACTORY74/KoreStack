@@ -23,8 +23,7 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 import execution_queue
-import llm_client
-import llm_client_core
+import korellm_client
 from agent.orchestration import runtime_flags
 
 
@@ -62,46 +61,16 @@ class RuntimePolicyTests(unittest.TestCase):
 
 
 class LlmRuntimeConfigTests(unittest.TestCase):
-    def tearDown(self) -> None:
-        llm_client_core.configure_host("http://localhost:11434")
-        llm_client_core.register_session_config("test-model", 131072, 1024)
-        llm_client_core.set_llm_timeout(600)
-
     def test_host_validation_rejects_non_host_url_components(self) -> None:
         for host in (
             "ftp://localhost:11434",
             "http://user:password@localhost:11434",
-            "http://localhost:11434/api",
+            "http://localhost:29619/?token=invalid",
             "http://localhost:bad-port",
         ):
-            with self.assertRaises(ValueError, msg=host):
-                llm_client_core.configure_host(host)
-
-    def test_runtime_snapshot_isolated_from_later_reconfiguration(self) -> None:
-        llm_client_core.configure_host("http://first-host:11434")
-        llm_client_core.register_session_config("first-model", 8192, 256)
-        llm_client_core.set_llm_timeout(42)
-
-        snapshot = llm_client_core.get_llm_runtime_config()
-        llm_client_core.configure_host("http://second-host:11434")
-        llm_client_core.register_session_config("second-model", 16384, 512)
-
-        self.assertEqual(snapshot.host, "http://first-host:11434")
-        self.assertEqual(snapshot.model, "first-model")
-        self.assertEqual(snapshot.num_ctx, 8192)
-        self.assertEqual(snapshot.timeout, 42)
-
-    def test_chat_uses_one_runtime_snapshot_for_default_request_options(self) -> None:
-        llm_client_core.configure_host("http://snapshot-host:11434")
-        llm_client_core.register_session_config("snapshot-model", 4096, 256)
-        llm_client_core.set_llm_timeout(33)
-
-        with patch.object(llm_client._ollama, "call_ollama_chat", return_value=object()) as call:
-            llm_client.call_llm_chat("requested-model", [{"role": "user", "content": "hello"}])
-
-        self.assertEqual(call.call_args.kwargs["host"], "http://snapshot-host:11434")
-        self.assertEqual(call.call_args.kwargs["num_ctx"], 4096)
-        self.assertEqual(call.call_args.kwargs["timeout"], 33)
+            with patch.object(korellm_client, "get_suite_urls_map", return_value={"korellm": host}):
+                with self.assertRaises(ValueError, msg=host):
+                    korellm_client.configure()
 
 
 class TaskQueueReliabilityTests(unittest.TestCase):

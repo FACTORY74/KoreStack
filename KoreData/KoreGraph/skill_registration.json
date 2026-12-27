@@ -1,201 +1,245 @@
 {
-    "schema_version":  2,
-    "service":  "koregraph",
-    "service_label":  "KoreGraph",
-    "skills":  [
-                   {
-                       "name":  "koregraph",
-                       "purpose":  "KoreGraph tools.",
-                       "selection_description":  "Use KoreGraph capabilities.",
-                       "tools":  [
-                                     {
-                                         "name":  "graph_connection_search_vocab",
-                                         "purpose":  "Search KoreGraph vocabulary terms by keyword.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "q":  {
-                                                                                         "type":  "string"
-                                                                                     },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  20
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "q"
-                                                                         ]
-                                                        },
-                                         "returns":  "Matching graph vocabulary terms.",
-                                         "invoke_path":  "/api/skills/graph_connection_search_vocab/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_expand_concept",
-                                         "purpose":  "Expand a graph concept identifier into its neighbouring subgraph.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "concept_id":  {
-                                                                                                  "type":  "integer"
-                                                                                              },
-                                                                               "depth":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  1
-                                                                                         },
-                                                                               "min_score":  {
-                                                                                                 "type":  "integer",
-                                                                                                 "default":  0
-                                                                                             }
-                                                                           },
-                                                            "required":  [
-                                                                             "concept_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Graph nodes and edges.",
-                                         "invoke_path":  "/api/skills/graph_connection_expand_concept/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_expand_concept_by_term",
-                                         "purpose":  "Expand a named graph term into its neighbouring subgraph.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "term":  {
-                                                                                            "type":  "string"
-                                                                                        },
-                                                                               "depth":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  1
-                                                                                         },
-                                                                               "min_score":  {
-                                                                                                 "type":  "integer",
-                                                                                                 "default":  0
-                                                                                             }
-                                                                           },
-                                                            "required":  [
-                                                                             "term"
-                                                                         ]
-                                                        },
-                                         "returns":  "Graph nodes and edges for a named term.",
-                                         "invoke_path":  "/api/skills/graph_connection_expand_concept_by_term/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_create",
-                                         "purpose":  "Create or reinforce one named graph connection.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "start":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "connection":  {
-                                                                                                  "type":  "string"
-                                                                                              },
-                                                                               "end":  {
-                                                                                           "type":  "string"
-                                                                                       },
-                                                                               "state":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  0
-                                                                                         },
-                                                                               "score":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  1
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "start",
-                                                                             "connection",
-                                                                             "end"
-                                                                         ]
-                                                        },
-                                         "returns":  "Created or reinforced connection.",
-                                         "invoke_path":  "/api/skills/graph_connection_create/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_list",
-                                         "purpose":  "List graph connections with optional state filtering.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  100
-                                                                                         },
-                                                                               "offset":  {
-                                                                                              "type":  "integer",
-                                                                                              "default":  0
-                                                                                          },
-                                                                               "state":  {
-                                                                                             "type":  "integer"
-                                                                                         }
-                                                                           }
-                                                        },
-                                         "returns":  "Paged graph connections.",
-                                         "invoke_path":  "/api/skills/graph_connection_list/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_delete",
-                                         "purpose":  "Delete one named graph connection.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "start":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "connection":  {
-                                                                                                  "type":  "string"
-                                                                                              },
-                                                                               "end":  {
-                                                                                           "type":  "string"
-                                                                                       }
-                                                                           },
-                                                            "required":  [
-                                                                             "start",
-                                                                             "connection",
-                                                                             "end"
-                                                                         ]
-                                                        },
-                                         "returns":  "Whether the connection was deleted.",
-                                         "invoke_path":  "/api/skills/graph_connection_delete/invoke"
-                                     },
-                                     {
-                                         "name":  "graph_connection_create_many",
-                                         "purpose":  "Create or reinforce multiple named graph connections in one call.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "connections":  {
-                                                                                                   "type":  "array",
-                                                                                                   "items":  {
-                                                                                                                 "type":  "object"
-                                                                                                             }
-                                                                                               }
-                                                                           },
-                                                            "required":  [
-                                                                             "connections"
-                                                                         ]
-                                                        },
-                                         "returns":  "Accepted and rejected graph connections.",
-                                         "invoke_path":  "/api/skills/graph_connection_create_many/invoke"
-                                     },
-                                     {
-                                         "name": "graph_connection_import_library_book",
-                                         "purpose": "Extract factual connections from every chunk of a KoreLibrary book and store them in KoreGraph.",
-                                         "parameters": {
-                                             "type": "object",
-                                             "properties": {
-                                                 "book_id": {"type": "string"},
-                                                 "library_base_url": {"type": "string", "default": "", "description": "Defaults to the configured KoreLibrary service."},
-                                                 "chunk_size": {"type": "integer", "default": 16000},
-                                                 "max_chunks": {"type": "integer", "default": 500}
-                                             },
-                                             "required": ["book_id"]
-                                         },
-                                         "returns": "The processed chunk count and submitted connection count.",
-                                         "invoke_path": "/api/skills/graph_connection_import_library_book/invoke"
-                                     }
-                                 ]
-                   }
-               ]
+    "schema_version": 2,
+    "service": "koregraph",
+    "service_label": "KoreGraph",
+    "skills": [
+        {
+            "name": "koregraph",
+            "purpose": "Search concept vocabulary and explore relationships by name or ID.",
+            "selection_description": "Search concept vocabulary and explore relationships by name or ID.",
+            "tools": [
+                {
+                    "name": "graph_connection_search_vocab",
+                    "purpose": "Search KoreGraph vocabulary terms by keyword.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "q": {
+                                "type": "string",
+                                "description": "Search terms for this collection."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 20,
+                                "description": "Maximum results to return."
+                            }
+                        },
+                        "required": [
+                            "q"
+                        ]
+                    },
+                    "returns": "Matching graph vocabulary terms.",
+                    "invoke_path": "/api/skills/graph_connection_search_vocab/invoke"
+                },
+                {
+                    "name": "graph_connection_expand_concept",
+                    "purpose": "Expand a graph concept identifier into its neighbouring subgraph.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "concept_id": {
+                                "type": "integer",
+                                "description": "Concept identifier returned by vocabulary search."
+                            },
+                            "depth": {
+                                "type": "integer",
+                                "default": 1,
+                                "description": "Number of relationship hops to follow."
+                            },
+                            "min_score": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Minimum relationship score."
+                            }
+                        },
+                        "required": [
+                            "concept_id"
+                        ]
+                    },
+                    "returns": "Graph nodes and edges.",
+                    "invoke_path": "/api/skills/graph_connection_expand_concept/invoke"
+                },
+                {
+                    "name": "graph_connection_expand_concept_by_term",
+                    "purpose": "Expand a named graph term into its neighbouring subgraph.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "term": {
+                                "type": "string",
+                                "description": "Concept name to expand."
+                            },
+                            "depth": {
+                                "type": "integer",
+                                "default": 1,
+                                "description": "Number of relationship hops to follow."
+                            },
+                            "min_score": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Minimum relationship score."
+                            }
+                        },
+                        "required": [
+                            "term"
+                        ]
+                    },
+                    "returns": "Graph nodes and edges for a named term.",
+                    "invoke_path": "/api/skills/graph_connection_expand_concept_by_term/invoke"
+                },
+                {
+                    "name": "graph_connection_list",
+                    "purpose": "List graph connections with optional state filtering.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "limit": {
+                                "type": "integer",
+                                "default": 100,
+                                "description": "Maximum results to return."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Number of records to skip."
+                            },
+                            "state": {
+                                "type": "integer",
+                                "description": "Relationship state code."
+                            }
+                        }
+                    },
+                    "returns": "Paged graph connections.",
+                    "invoke_path": "/api/skills/graph_connection_list/invoke"
+                }
+            ]
+        },
+        {
+            "name": "koregraph_edit",
+            "purpose": "Create, delete or import graph connections only when the user requests changes.",
+            "selection_description": "Create, delete or import graph connections only when the user requests changes.",
+            "tools": [
+                {
+                    "name": "graph_connection_create",
+                    "purpose": "Create or reinforce one named graph connection.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "start": {
+                                "type": "string",
+                                "description": "Name of the source concept."
+                            },
+                            "connection": {
+                                "type": "string",
+                                "description": "Relationship from start to end."
+                            },
+                            "end": {
+                                "type": "string",
+                                "description": "Name of the target concept."
+                            },
+                            "state": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Relationship state code."
+                            },
+                            "score": {
+                                "type": "integer",
+                                "default": 1,
+                                "description": "Relationship score."
+                            }
+                        },
+                        "required": [
+                            "start",
+                            "connection",
+                            "end"
+                        ]
+                    },
+                    "returns": "Created or reinforced connection.",
+                    "invoke_path": "/api/skills/graph_connection_create/invoke"
+                },
+                {
+                    "name": "graph_connection_delete",
+                    "purpose": "Delete one named graph connection.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "start": {
+                                "type": "string",
+                                "description": "Name of the source concept."
+                            },
+                            "connection": {
+                                "type": "string",
+                                "description": "Relationship from start to end."
+                            },
+                            "end": {
+                                "type": "string",
+                                "description": "Name of the target concept."
+                            }
+                        },
+                        "required": [
+                            "start",
+                            "connection",
+                            "end"
+                        ]
+                    },
+                    "returns": "Whether the connection was deleted.",
+                    "invoke_path": "/api/skills/graph_connection_delete/invoke"
+                },
+                {
+                    "name": "graph_connection_create_many",
+                    "purpose": "Create or reinforce multiple named graph connections in one call.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "connections": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object"
+                                },
+                                "description": "List of relationships, each with start, connection and end. Use for multiple additions."
+                            }
+                        },
+                        "required": [
+                            "connections"
+                        ]
+                    },
+                    "returns": "Accepted and rejected graph connections.",
+                    "invoke_path": "/api/skills/graph_connection_create_many/invoke"
+                },
+                {
+                    "name": "graph_connection_import_library_book",
+                    "purpose": "Extract factual connections from every chunk of a KoreLibrary book and store them in KoreGraph.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "book_id": {
+                                "type": "string",
+                                "description": "Exact book route_id returned by library search."
+                            },
+                            "library_base_url": {
+                                "type": "string",
+                                "default": "",
+                                "description": "Defaults to the configured KoreLibrary service."
+                            },
+                            "chunk_size": {
+                                "type": "integer",
+                                "default": 16000,
+                                "description": "Size of each text chunk for extraction."
+                            },
+                            "max_chunks": {
+                                "type": "integer",
+                                "default": 500,
+                                "description": "Upper bound on the number of chunks to process."
+                            }
+                        },
+                        "required": [
+                            "book_id"
+                        ]
+                    },
+                    "returns": "The processed chunk count and submitted connection count.",
+                    "invoke_path": "/api/skills/graph_connection_import_library_book/invoke"
+                }
+            ]
+        }
+    ]
 }

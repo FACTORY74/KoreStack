@@ -30,10 +30,11 @@ async def get_rag_chunk(
     client,
     *,
     chunk_id: int,
+    db: str = "default",
 ) -> dict:
     if client is None:
         return _service_not_ready_error()
-    response = await client.get(f"/chunks/{chunk_id}", timeout=10.0)
+    response = await client.get(f"/chunks/{chunk_id}", params={"db": db}, timeout=10.0)
     if response.status_code == 404:
         return {"error": f"RAG chunk not found: id={chunk_id}"}
     if response.status_code != 200:

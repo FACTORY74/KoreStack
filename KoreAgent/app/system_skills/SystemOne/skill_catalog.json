@@ -1,7 +1,7 @@
 {
   "skill_name": "System One Decision Skill",
   "relative_path": "app/system_skills/SystemOne/skill.md",
-  "purpose": "Use the separately loaded Ollama System One model for structured decisions over text, JSON, or optional base64 images. This is a decision interface, not a chat model: provide named typed questions and use its probabilities or scores to support the normal chat model's response.",
+  "purpose": "Use KoreLLM's System One model for structured decisions over text, JSON, or optional base64 images. This is a decision interface, not a chat model: provide named typed questions and use its probabilities or scores to support the normal chat model's response.",
   "module": "KoreAgent/app/system_skills/SystemOne/system_one_skill.py",
   "functions": [
     "system_one_decide(state: str | dict | list[object], questions: dict, images: list[str] = None)"

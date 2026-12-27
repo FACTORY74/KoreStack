@@ -39,7 +39,7 @@ import os
 import threading
 import time
 from collections import deque
-from llm_hub import job_origin, origin
+from korellm_client import job_origin, log_to_session, origin
 from datetime import datetime
 from pathlib import Path
 
@@ -272,7 +272,6 @@ class TaskQueue:
                 path.unlink(missing_ok=True)
         except Exception as exc:
             try:
-                from llm_client import log_to_session
                 log_to_session(f"[scheduler] Could not delete task queue state file: {exc}")
             except Exception:
                 # State-file cleanup is observability only.  Never let a logging
@@ -304,7 +303,6 @@ class TaskQueue:
                         time.sleep(0.05)
         except Exception as exc:
             try:
-                from llm_client import log_to_session
                 log_to_session(f"[scheduler] Could not write task queue state file: {exc}")
             except Exception:
                 # Queue execution must continue even if the status mirror cannot be
@@ -419,7 +417,6 @@ class TaskQueue:
                                     "metadata": _safe_metadata(item.get("metadata")),
                                 }
                             try:
-                                from llm_client import log_to_session
                                 log_to_session(
                                     f"[scheduler] Task '{item['name']}' timed out and was released from the queue. "
                                     "Its cancellation hook was invoked; any non-cooperative work may continue in the background."
@@ -433,7 +430,6 @@ class TaskQueue:
                         # the /logs/stream SSE endpoint.
                         try:
                             import traceback
-                            from llm_client import log_to_session
                             log_to_session(
                                 f"[scheduler] Task '{item['name']}' raised an exception:\n"
                                 + traceback.format_exc()

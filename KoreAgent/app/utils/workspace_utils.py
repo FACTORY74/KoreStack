@@ -100,7 +100,7 @@ def get_suite_defaults_file() -> Path:
 # ====================================================================================================
 @lru_cache(maxsize=1)
 def get_agent_config_file() -> Path:
-    """Return the agent LLM config file (model, ctx, llmhost, and agent-specific tuning)."""
+    """Return the agent context and sampling configuration file."""
     return get_workspace_root() / "config" / "koreagent_config.json"
 
 

@@ -1,309 +1,434 @@
 {
-    "schema_version":  2,
-    "service":  "koredatagateway",
-    "service_label":  "KoreDataGateway",
-    "skills":  [
-                   {
-                       "name":  "koredatagateway",
-                       "purpose":  "KoreDataGateway tools.",
-                       "selection_description":  "Use KoreDataGateway capabilities.",
-                       "tools":  [
-                                     {
-                                         "name":  "koredata_search",
-                                         "purpose":  "Search across KoreData collections and return structured results.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "query":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "domains":  {
-                                                                                               "type":  "array",
-                                                                                               "items":  {
-                                                                                                             "type":  "string"
-                                                                                                         }
-                                                                                           },
-                                                                               "since":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "until":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  20
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "query"
-                                                                         ]
-                                                        },
-                                         "returns":  "Cross-collection search results.",
-                                         "invoke_path":  "/api/skills/koredata_search/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_search_recent",
-                                         "purpose":  "Search KoreFeed within an exact recent UTC time window and return only results with verified published_at timestamps inside it.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "query":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "hours":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  48,
-                                                                                             "minimum":  1,
-                                                                                             "maximum":  8760
-                                                                                         },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  20,
-                                                                                             "minimum":  1,
-                                                                                             "maximum":  200
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "query"
-                                                                         ]
-                                                        },
-                                         "returns":  "KoreFeed results strictly inside the requested UTC time window.",
-                                         "invoke_path":  "/api/skills/koredata_search_recent/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_savedsearch_list",
-                                         "purpose":  "List named KoreData saved searches.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-
-                                                                           }
-                                                        },
-                                         "returns":  "Saved search definitions.",
-                                         "invoke_path":  "/api/skills/koredata_savedsearch_list/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_savedsearch_run",
-                                         "purpose":  "Run a named KoreData saved search.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "name":  {
-                                                                                            "type":  "string"
-                                                                                        }
-                                                                           },
-                                                            "required":  [
-                                                                             "name"
-                                                                         ]
-                                                        },
-                                         "returns":  "Saved search results.",
-                                         "invoke_path":  "/api/skills/koredata_savedsearch_run/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_feed_entry",
-                                         "purpose":  "Fetch a complete KoreFeed entry.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "domain":  {
-                                                                                              "type":  "string"
-                                                                                          },
-                                                                               "entry_id":  {
-                                                                                                "type":  "integer"
-                                                                                            }
-                                                                           },
-                                                            "required":  [
-                                                                             "domain",
-                                                                             "entry_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Complete feed entry.",
-                                         "invoke_path":  "/api/skills/koredata_get_feed_entry/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_reference_article",
-                                         "purpose":  "Fetch a complete KoreReference article by title.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "title":  {
-                                                                                             "type":  "string"
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "title"
-                                                                         ]
-                                                        },
-                                         "returns":  "Complete reference article.",
-                                         "invoke_path":  "/api/skills/koredata_get_reference_article/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_find_library_book",
-                                         "purpose":  "Find library books by title.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "title":  {
-                                                                                             "type":  "string"
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "title"
-                                                                         ]
-                                                        },
-                                         "returns":  "Matching library books.",
-                                         "invoke_path":  "/api/skills/koredata_find_library_book/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_library_index",
-                                         "purpose":  "List the complete KoreLibrary book index.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-
-                                                                           }
-                                                        },
-                                         "returns":  "Library book index.",
-                                         "invoke_path":  "/api/skills/koredata_get_library_index/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_library_book_chunk",
-                                         "purpose":  "Read a chunk of a KoreLibrary book.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "book_id":  {
-                                                                                               "type":  "string"
-                                                                                           },
-                                                                               "offset_chars":  {
-                                                                                                    "type":  "integer",
-                                                                                                    "default":  0
-                                                                                                },
-                                                                               "length_chars":  {
-                                                                                                    "type":  "integer",
-                                                                                                    "default":  8000
-                                                                                                }
-                                                                           },
-                                                            "required":  [
-                                                                             "book_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Book text chunk and next offset.",
-                                         "invoke_path":  "/api/skills/koredata_get_library_book_chunk/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_update_library_book",
-                                         "purpose":  "Update selected metadata or content fields of a KoreLibrary book.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "book_id":  {
-                                                                                               "type":  "string"
-                                                                                           },
-                                                                               "title":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "body":  {
-                                                                                            "type":  "string"
-                                                                                        },
-                                                                               "author":  {
-                                                                                              "type":  "string"
-                                                                                          },
-                                                                               "year":  {
-                                                                                            "type":  "integer"
-                                                                                        },
-                                                                               "language":  {
-                                                                                                "type":  "string"
-                                                                                            },
-                                                                               "genre":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "notes":  {
-                                                                                             "type":  "string"
-                                                                                         },
-                                                                               "source":  {
-                                                                                              "type":  "string"
-                                                                                          },
-                                                                               "source_id":  {
-                                                                                                 "type":  "string"
-                                                                                             }
-                                                                           },
-                                                            "required":  [
-                                                                             "book_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Updated library book.",
-                                         "invoke_path":  "/api/skills/koredata_update_library_book/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_repair_library_book_anchors",
-                                         "purpose":  "Repair stored hyperlink anchor spans in a KoreLibrary book.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "book_id":  {
-                                                                                               "type":  "string"
-                                                                                           }
-                                                                           },
-                                                            "required":  [
-                                                                             "book_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Anchor repair result.",
-                                         "invoke_path":  "/api/skills/koredata_repair_library_book_anchors/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_rag_chunk",
-                                         "purpose":  "Fetch complete content of a KoreRAG chunk.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "chunk_id":  {
-                                                                                                "type":  "integer"
-                                                                                            }
-                                                                           },
-                                                            "required":  [
-                                                                             "chunk_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Complete RAG chunk.",
-                                         "invoke_path":  "/api/skills/koredata_get_rag_chunk/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_scrape_chunk",
-                                         "purpose":  "Fetch complete content of a KoreScrape chunk.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "chunk_id":  {
-                                                                                                "type":  "integer"
-                                                                                            }
-                                                                           },
-                                                            "required":  [
-                                                                             "chunk_id"
-                                                                         ]
-                                                        },
-                                         "returns":  "Complete scraped content chunk.",
-                                         "invoke_path":  "/api/skills/koredata_get_scrape_chunk/invoke"
-                                     },
-                                     {
-                                         "name":  "koredata_get_full_text",
-                                         "purpose":  "Fetch full content from a KoreData search artifact reference.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "refid":  {
-                                                                                             "type":  "string"
-                                                                                         }
-                                                                           },
-                                                            "required":  [
-                                                                             "refid"
-                                                                         ]
-                                                        },
-                                         "returns":  "Full artifact content.",
-                                         "invoke_path":  "/api/skills/koredata_get_full_text/invoke"
-                                     }
-                                 ]
-                   }
-               ]
+    "schema_version": 2,
+    "service": "koredatagateway",
+    "service_label": "KoreDataGateway",
+    "skills": [
+        {
+            "name": "koredatagateway",
+            "purpose": "Research several questions with cited passages and coverage checks, search individual collections, read sources or run saved searches.",
+            "selection_description": "Research several questions with cited passages and coverage checks, search individual collections, read sources or run saved searches.",
+            "tools": [
+                {
+                    "name": "koredata_search",
+                    "purpose": "Search local sources by subject. Set domains for targeted searches. Use koredata_search_recent for exact feed lookbacks and koredata_savedsearch_run for named searches.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "Focused terms. For feeds use quotes for phrases, OR for alternatives, implicit AND, NOT for exclusions and parentheses for groups. For graph use one concept."
+                            },
+                            "domains": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": [
+                                        "feeds",
+                                        "reference",
+                                        "library",
+                                        "rag",
+                                        "scrape",
+                                        "graph"
+                                    ]
+                                },
+                                "description": "Select relevant sources: feeds (news), reference (articles), library (books), rag (indexed passages), scrape (archived pages), graph (relationships). Omission searches all except graph."
+                            },
+                            "since": {
+                                "type": "string",
+                                "description": "Feeds only. Earliest publication date (YYYY-MM-DD)."
+                            },
+                            "until": {
+                                "type": "string",
+                                "description": "Feeds only. Latest publication date (YYYY-MM-DD)."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 20,
+                                "description": "Maximum merged hits, also requested per domain.",
+                                "minimum": 1,
+                                "maximum": 200
+                            }
+                        },
+                        "required": [
+                            "query"
+                        ]
+                    },
+                    "returns": "Ranked results with source references, retrieval guidance and search coverage. Check warnings before interpreting gaps.",
+                    "invoke_path": "/api/skills/koredata_search/invoke"
+                },
+                {
+                    "name": "koredata_research",
+                    "purpose": "Read cited passages across topics in parallel. For news use feeds with inclusive publication bounds or a rolling hours window. Use a saved search tool for named searches.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "queries": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "maxLength": 240,
+                                    "minLength": 1
+                                },
+                                "minItems": 1,
+                                "maxItems": 4,
+                                "description": "One to four focused keyword searches. Use complementary terms or distinct subquestions. Passage matches index this list from zero."
+                            },
+                            "domains": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": [
+                                        "feeds",
+                                        "reference",
+                                        "library",
+                                        "rag",
+                                        "scrape",
+                                        "graph"
+                                    ]
+                                },
+                                "description": "Optional scope. Include at least one text domain. Omit for all text sources and optional graph discovery."
+                            },
+                            "intent": {
+                                "type": "string",
+                                "enum": [
+                                    "balanced",
+                                    "recent",
+                                    "background"
+                                ],
+                                "default": "balanced",
+                                "description": "Recent favours freshness. Background favours attributable sources and reference works."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 5,
+                                "default": 4,
+                                "description": "Maximum full sources to read. One passage of up to 900 characters per source."
+                            },
+                            "expansion_budget": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 2,
+                                "default": 2,
+                                "description": "Additional searches for graph leads and related titles. Zero disables expansion."
+                            },
+                            "since": {
+                                "type": "string",
+                                "description": "Earliest publication date or ISO timestamp. Restricts to feeds."
+                            },
+                            "until": {
+                                "type": "string",
+                                "description": "Last publication date (whole UTC day) or ISO timestamp. Restricts to feeds."
+                            },
+                            "hours": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 8760,
+                                "description": "Rolling lookback in hours for feeds. Omit since and until."
+                            }
+                        },
+                        "required": [
+                            "queries"
+                        ]
+                    },
+                    "returns": "Ranked cited passages with source offsets, search outcomes, coverage gaps and possible disagreements to verify.",
+                    "invoke_path": "/api/skills/koredata_research/invoke"
+                },
+                {
+                    "name": "koredata_search_recent",
+                    "purpose": "Search KoreFeed within an exact recent UTC time window and return only results with verified published_at timestamps inside it.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "Feed terms. Quote phrases, group alternatives with OR and exclude terms with NOT."
+                            },
+                            "hours": {
+                                "type": "integer",
+                                "default": 48,
+                                "minimum": 1,
+                                "maximum": 8760,
+                                "description": "UTC lookback in hours. Convert days to hours."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 20,
+                                "minimum": 1,
+                                "maximum": 200,
+                                "description": "Maximum results to return."
+                            }
+                        },
+                        "required": [
+                            "query"
+                        ]
+                    },
+                    "returns": "Ranked results with source references, retrieval guidance and search coverage. Check warnings before interpreting gaps.",
+                    "invoke_path": "/api/skills/koredata_search_recent/invoke"
+                },
+                {
+                    "name": "koredata_savedsearch_list",
+                    "purpose": "Discover stored searches and their filters when the name is unknown.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {}
+                    },
+                    "returns": "Saved search definitions.",
+                    "invoke_path": "/api/skills/koredata_savedsearch_list/invoke"
+                },
+                {
+                    "name": "koredata_savedsearch_run",
+                    "purpose": "Run a named saved search with its stored filters. Use the exact name, never a keyword query.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": "Exact stored search name. List saved searches if unknown."
+                            }
+                        },
+                        "required": [
+                            "name"
+                        ]
+                    },
+                    "returns": "Ranked results with source references, retrieval guidance and search coverage. Check warnings before interpreting gaps.",
+                    "invoke_path": "/api/skills/koredata_savedsearch_run/invoke"
+                },
+                {
+                    "name": "koredata_get_feed_entry",
+                    "purpose": "Fetch a complete KoreFeed entry.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "domain": {
+                                "type": "string",
+                                "description": "Feed domain identifier from a feed result, distinct from the feeds search scope."
+                            },
+                            "entry_id": {
+                                "type": "integer",
+                                "description": "Numeric entry ID within that feed domain."
+                            }
+                        },
+                        "required": [
+                            "domain",
+                            "entry_id"
+                        ]
+                    },
+                    "returns": "Complete feed entry.",
+                    "invoke_path": "/api/skills/koredata_get_feed_entry/invoke"
+                },
+                {
+                    "name": "koredata_get_reference_article",
+                    "purpose": "Fetch a complete KoreReference article by title.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "title": {
+                                "type": "string",
+                                "description": "Title of the requested work or article."
+                            }
+                        },
+                        "required": [
+                            "title"
+                        ]
+                    },
+                    "returns": "Complete reference article.",
+                    "invoke_path": "/api/skills/koredata_get_reference_article/invoke"
+                },
+                {
+                    "name": "koredata_find_library_book",
+                    "purpose": "Find library books by title.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "title": {
+                                "type": "string",
+                                "description": "Book title or part of a title."
+                            }
+                        },
+                        "required": [
+                            "title"
+                        ]
+                    },
+                    "returns": "Matching library books.",
+                    "invoke_path": "/api/skills/koredata_find_library_book/invoke"
+                },
+                {
+                    "name": "koredata_get_library_index",
+                    "purpose": "List the complete book index only for inventory requests. Prefer korelibrary_search for passages.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {}
+                    },
+                    "returns": "Library book index.",
+                    "invoke_path": "/api/skills/koredata_get_library_index/invoke"
+                },
+                {
+                    "name": "koredata_get_library_book_chunk",
+                    "purpose": "Verify a passage or continue reading a book using its route_id and character offset.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "book_id": {
+                                "type": "string",
+                                "description": "Use the returned route_id, including its prefix."
+                            },
+                            "offset_chars": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Zero-based character position. Start at the passage offset or continue at the returned next offset."
+                            },
+                            "length_chars": {
+                                "type": "integer",
+                                "default": 8000,
+                                "description": "Number of characters to read."
+                            }
+                        },
+                        "required": [
+                            "book_id"
+                        ]
+                    },
+                    "returns": "Book text chunk and next offset.",
+                    "invoke_path": "/api/skills/koredata_get_library_book_chunk/invoke"
+                },
+                {
+                    "name": "koredata_get_rag_chunk",
+                    "purpose": "Fetch complete content of a KoreRAG chunk.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "chunk_id": {
+                                "type": "integer",
+                                "description": "Numeric chunk ID from the corresponding search."
+                            },
+                            "db": {
+                                "type": "string",
+                                "description": "Index identifier from the hit. Prefer koredata_get_full_text with its complete artifact_ref."
+                            }
+                        },
+                        "required": [
+                            "chunk_id"
+                        ]
+                    },
+                    "returns": "Complete RAG chunk.",
+                    "invoke_path": "/api/skills/koredata_get_rag_chunk/invoke"
+                },
+                {
+                    "name": "koredata_get_scrape_chunk",
+                    "purpose": "Fetch complete content of a KoreScrape chunk.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "chunk_id": {
+                                "type": "integer",
+                                "description": "Numeric chunk ID from the corresponding search."
+                            }
+                        },
+                        "required": [
+                            "chunk_id"
+                        ]
+                    },
+                    "returns": "Complete scraped content chunk.",
+                    "invoke_path": "/api/skills/koredata_get_scrape_chunk/invoke"
+                },
+                {
+                    "name": "koredata_get_full_text",
+                    "purpose": "Read one search hit by artifact_ref. For books use koredata_get_library_book_chunk with route_id and offset_chars. Graph edges have no article text.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "refid": {
+                                "type": "string",
+                                "description": "Copy artifact_ref unchanged from a feed, reference, rag or scrape result."
+                            }
+                        },
+                        "required": [
+                            "refid"
+                        ]
+                    },
+                    "returns": "Full artifact content.",
+                    "invoke_path": "/api/skills/koredata_get_full_text/invoke"
+                }
+            ]
+        },
+        {
+            "name": "korelibrary_edit",
+            "purpose": "Update a book or repair its anchors only when the user requests library changes.",
+            "selection_description": "Update a book or repair its anchors only when the user requests library changes.",
+            "tools": [
+                {
+                    "name": "koredata_update_library_book",
+                    "purpose": "Update selected metadata or content fields of a KoreLibrary book.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "book_id": {
+                                "type": "string",
+                                "description": "Exact book route_id returned by library search."
+                            },
+                            "title": {
+                                "type": "string",
+                                "description": "Replacement title."
+                            },
+                            "body": {
+                                "type": "string",
+                                "description": "Replacement full book text. Omit to preserve the existing text."
+                            },
+                            "author": {
+                                "type": "string",
+                                "description": "Replacement author."
+                            },
+                            "year": {
+                                "type": "integer",
+                                "description": "Publication year."
+                            },
+                            "language": {
+                                "type": "string",
+                                "description": "Language of the work."
+                            },
+                            "genre": {
+                                "type": "string",
+                                "description": "Genre of the work."
+                            },
+                            "notes": {
+                                "type": "string",
+                                "description": "Replacement notes."
+                            },
+                            "source": {
+                                "type": "string",
+                                "description": "Source label."
+                            },
+                            "source_id": {
+                                "type": "string",
+                                "description": "Identifier in the original source."
+                            }
+                        },
+                        "required": [
+                            "book_id"
+                        ]
+                    },
+                    "returns": "Updated library book.",
+                    "invoke_path": "/api/skills/koredata_update_library_book/invoke"
+                },
+                {
+                    "name": "koredata_repair_library_book_anchors",
+                    "purpose": "Repair stored hyperlink anchor spans in a KoreLibrary book.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "book_id": {
+                                "type": "string",
+                                "description": "Exact book route_id returned by library search."
+                            }
+                        },
+                        "required": [
+                            "book_id"
+                        ]
+                    },
+                    "returns": "Anchor repair result.",
+                    "invoke_path": "/api/skills/koredata_repair_library_book_anchors/invoke"
+                }
+            ]
+        }
+    ]
 }

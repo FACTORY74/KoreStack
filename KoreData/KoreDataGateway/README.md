@@ -18,7 +18,15 @@ Handles content addition, management, and search across all services.
 
 ## Role in the suite
 
-Port 29603. KoreStack starts it with the other KoreData services. KoreAgent reaches it through `/mcp`, and the browser UI offers cross-domain search with persistent named SavedSearches.
+Port 29603. KoreStack starts it with the other KoreData services. KoreAgent calls registered skills through `/api/skills/{skill_name}/invoke`. The browser UI offers cross-domain search with persistent named SavedSearches.
+
+## Research and evidence
+
+Use `koredata_search` for a single lookup, `koredata_search_recent` for a precise feed window and `koredata_savedsearch_run` for stored filters. Cross-domain searches combine ranked lists using weighted reciprocal rank fusion. A source's native scores are meaningful within its own index. Repeated sources and domains receive diminishing weight during selection.
+
+`koredata_research` takes one to four focused keyword queries. The gateway runs them concurrently, follows up to two leads and reads up to five sources. These budgets apply per invocation. Set `expansion_budget=0` for only the supplied queries. Omitting `domains` allows graph discovery with the default budget. Explicit scopes stay within the supplied domains and require a text source. Use `intent="recent"` for freshness or `intent="background"` to favour attributable passages and reference material.
+
+Each passage includes a verbatim extract of up to 900 characters, a source offset and matching query indices. The reader examines up to 500,000 characters per document or a 16,000-character window around a book match. The assessment counts a query as covered when at least two thirds of its distinct terms occur in a passage. Closely matching sentences with differing numbers or negation are flagged for review. Neither check establishes accuracy. Inspect the linked sources and any gaps before drawing conclusions.
 
 The gateway's **Uptime** page stores its monitored URL in `Uptime/settings.csv` and one HTTP result per UTC hour in `Uptime/hourly.csv`, beneath the normal KoreData data directory. It treats HTTP 2xx and 3xx responses as available.
 The hourly grid shows today and the previous six UTC calendar days, advancing one

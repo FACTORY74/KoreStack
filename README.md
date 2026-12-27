@@ -26,7 +26,7 @@ python main.py
 
 Then open the landing page at `http://127.0.0.1:29600/`. It lists every service with its health, and links to each subsystem UI.
 
-Before the first run review `config/korestack_config.json` (ports, `paths.dataroot`) and `config/koreagent_config.json` (LLM host and models). See [config/README.md](config/README.md).
+Before the first run review `config/korestack_config.json` (ports, `paths.dataroot`) and `config/korellm_config.json` (provider URL and models). See [config/README.md](config/README.md).
 
 ## Command line
 
@@ -122,7 +122,7 @@ KoreStack's manual backup utility snapshots only `datacontrol`; user-owned
 | Start fails immediately | Activate the venv and rerun `pip install -r requirements.txt` |
 | A service is red on the landing page | `python .\main.py --dry-run` for ports and enablement, then that service's log in `<dataroot>/datacontrol/logs` |
 | Missing folders or databases | `paths.dataroot` must point to a writable location |
-| Model calls fail | Check `config/koreagent_config.json` and that the Ollama host and models exist |
+| Model calls fail | Check KoreLLM availability, provider settings and selected models |
 | Unstyled pages | `KoreUI/UIElements/` must be present |
 | One service blocks the rest | Start fewer with `--services ...` |
 

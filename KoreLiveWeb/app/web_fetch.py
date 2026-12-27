@@ -48,9 +48,9 @@ _AGENT_APP = _REPO_ROOT / "KoreAgent" / "app"
 if str(_AGENT_APP) not in sys.path:
     sys.path.insert(0, str(_AGENT_APP))
 
-from llm_client import call_llm_chat as _call_llm_chat
-from llm_client import get_active_model as _get_active_model
-from llm_client import get_active_num_ctx as _get_active_num_ctx
+from korellm_client import call_llm_chat as _call_llm_chat
+from korellm_client import get_active_model as _get_active_model
+from korellm_client import get_active_num_ctx as _get_active_num_ctx
 from .webpage_utils import fetch_html as _fetch_html
 from .webpage_utils import extract_content as _extract_content
 from .webpage_utils import truncate_to_words as _truncate_to_words
@@ -152,7 +152,6 @@ def _extract_query_from_text(page_title: str, body: str, max_words: int, query: 
 
     try:
         result = _call_llm_chat(
-            model_name=model,
             messages=inner_messages,
             tools=None,
             num_ctx=num_ctx,

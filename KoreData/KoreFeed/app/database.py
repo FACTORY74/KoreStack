@@ -557,10 +557,14 @@ def search_entries_detailed(
     date_clauses = ""
     date_params: list = []
     if since:
-        date_clauses += " AND e.published >= ?"
+        date_clauses += " AND julianday(e.published) >= julianday(?)"
         date_params.append(since)
     if until:
-        date_clauses += " AND e.published <= ?"
+        # A calendar end date includes the entire UTC day. An explicit timestamp is inclusive.
+        if len(until) == 10:
+            date_clauses += " AND julianday(e.published) < julianday(?, '+1 day')"
+        else:
+            date_clauses += " AND julianday(e.published) <= julianday(?)"
         date_params.append(until)
 
     results:        list[dict]              = []

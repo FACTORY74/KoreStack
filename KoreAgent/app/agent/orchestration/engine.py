@@ -7,7 +7,6 @@
 #   OrchestratorConfig      -- session-level settings bundle (mutable by slash commands)
 #   ConversationHistory     -- rolling window of user/assistant turn pairs
 #   SessionContext          -- per-session skill-output cache for cross-turn injection
-#   resolve_execution_model -- model alias → installed Ollama model name
 #   orchestrate_prompt      -- tool-calling pipeline: messages → skills → synthesized response
 #
 # Related modules:
@@ -15,7 +14,7 @@
 #   - input_layer/server_startup.py -- run_api_mode
 #   - skill_executor.py          -- execute_tool_call (executes individual skill calls)
 #   - skills_catalog_builder.py  -- build_tool_definitions (generates JSON Schema tool specs)
-#   - llm_client.py              -- native Ollama chat with tools support
+#   - korellm_client.py          -- KoreLLM chat with tools support
 # MARK: FUNCTIONS
 # Primary types: OrchestratorConfig, ConversationHistory, SessionContext.
 # Function inventory:
@@ -44,7 +43,6 @@
 # - as_inject_block: Implements the as inject block operation for this module.
 # - _compact_output: Implements the  compact output operation for this module.
 # - _save: Implements the  save operation for this module.
-# - resolve_execution_model: Resolves execution model for this module.
 # - orchestrate_prompt: Implements the orchestrate prompt operation for this module.
 # - _log: Implements the  log operation for this module.
 # - _log_section: Implements the  log section operation for this module.
@@ -59,7 +57,7 @@
 # ====================================================================================================
 import json
 import os
-import re
+import time
 import threading
 from agent.orchestration.history import ConversationHistory as ConversationHistory
 from pathlib import Path
@@ -76,23 +74,21 @@ from agent.orchestration.runtime_flags import set_web_skills_enabled as set_web_
 from context_manager import format_context_map as _context_manager_format_context_map
 from context_manager import store_last_run_state
 from conversation_state import decode_semantic_summary
-from llm_client import call_llm_chat
-from llm_client import get_ollama_sampling_config
-from llm_client import is_explicit_model_name
-from llm_client import list_ollama_models
-from llm_client import log_to_session
-from llm_client import resolve_model_name
+from korellm_client import call_llm_chat, get_sampling_config, log_to_session
 from prompt_tokens import resolve_tokens
 from working_data import working_data_list as _working_data_list
 from prompt_builder import build_system_message as _prompt_builder_build_system_message
-from prompt_builder import get_explicit_delivery_publication_chat_name
+from prompt_builder import scheduled_delivery_binding
+from agent.orchestration.planning import Decisions
 from sessions.runtime import bind_session
 from skill_executor import build_catalog_gates
+from skill_executor import python_execution_requested
+from sessions.tool_catalog import filter_local_payload, local_tool_names
 from system_skills.SystemInfo.system_info_skill import get_static_system_info_string
 from skills_catalog_builder import build_tool_definitions
 from sessions.tool_selection import derive_active_tool_runtime
 from sessions.tool_selection import get_tool_schema_revision
-from sessions.tool_selection import promote_selected_tools
+from sessions.tool_selection import build_all_tool_catalog
 from agent.tool_runtime.formatting import extract_result_fields as _tool_loop_extract_result_fields
 from agent.tool_runtime.loop import format_tool_outputs as _tool_loop_format_tool_outputs
 from agent.tool_runtime.loop import run_tool_loop as _tool_loop_run_tool_loop
@@ -153,34 +149,6 @@ def clear_stop() -> None:
     _stop_event.clear()
     with _stop_reason_lock:
         _stop_reason = ""
-
-
-def _should_activate_python_for_tabular_task(user_prompt: str) -> bool:
-    has_tabular_data = re.search(r"\b(?:csv|spreadsheet|tabular)\b", user_prompt, re.IGNORECASE)
-    requests_transformation = re.search(
-        r"\b(?:analy[sz]e|audit|calculate|check|compute|deduplicate|filter|parse|sort|sum|transpose|validate)\b"
-        r"|\b(?:add|append|insert)\b.{0,40}\b(?:column|field)\b"
-        r"|\b(?:find|identify)\b.{0,40}\b(?:blank|empty|missing)\b",
-        user_prompt,
-        re.IGNORECASE,
-    )
-    return bool(has_tabular_data and requests_transformation)
-
-
-def _requested_koredata_tools(user_prompt: str) -> list[str]:
-    if re.search(r"\bkorelibrary\b|\b(?:local|koredata)\s+(?:books|library)\b", user_prompt, re.IGNORECASE):
-        if re.search(r"\b(?:collections?|duplicates?|missing|editions?|import|quality)\b", user_prompt, re.IGNORECASE):
-            return ["korelibrary_collection_review", "korelibrary_search", "korelibrary_books_list"]
-        return ["korelibrary_search", "koredata_search", "koredata_get_library_book_chunk"]
-    if re.search(r"\bsaved[\s-]*search(?:es)?\b", user_prompt, re.IGNORECASE):
-        return ["koredata_savedsearch_run", "koredata_savedsearch_list"]
-    if not re.search(r"\bkoredata\b", user_prompt, re.IGNORECASE):
-        return []
-
-    requested_tools = ["koredata_search"]
-    if re.search(r"\b(?:last|past|previous)\s+\d+\s+(?:hours?|days?)\b", user_prompt, re.IGNORECASE):
-        requested_tools.append("koredata_search_recent")
-    return requested_tools
 
 
 # ====================================================================================================
@@ -385,43 +353,12 @@ class SessionContext:
 
 
 # ====================================================================================================
-# MARK: MODEL RESOLUTION
-# ====================================================================================================
-def resolve_execution_model(requested_model: str) -> str:
-    """Resolve a short alias or tag to a fully-qualified model name available on the active server.
-
-    Matches against models installed in Ollama and prints a warning on fallback.
-
-    If the requested name is already fully-qualified (contains ':' with no whitespace)
-    it is returned as-is without querying the host.
-    """
-    # Already fully qualified - trust it; no need to query the server.
-    if is_explicit_model_name(requested_model):
-        return requested_model.strip()
-
-    available_models = list_ollama_models()
-    if not available_models:
-        raise RuntimeError("No models are available on the inference server. Ensure the server is running and models are loaded.")
-
-    resolved = resolve_model_name(requested_model, available_models)
-    if resolved is None:
-        fallback = available_models[0]
-        print(
-            f"[model] '{requested_model}' not found - falling back to '{fallback}'.\n"
-            f"        Available: {', '.join(available_models)}"
-        )
-        return fallback
-
-    return resolved
-
-
-# ====================================================================================================
 # MARK: ORCHESTRATION PIPELINE
 # ====================================================================================================
 
-def _format_ollama_sampling_parameters() -> str:
-    """Format config-controlled Ollama sampling values for the orchestration log."""
-    sampling_config = get_ollama_sampling_config()
+def _format_sampling_parameters() -> str:
+    """Format config-controlled sampling values for the orchestration log."""
+    sampling_config = get_sampling_config()
     temperature = sampling_config["temperature"] if sampling_config["temperature_enabled"] else "unset"
     seed        = sampling_config["seed"]        if sampling_config["seed_enabled"]        else "unset"
     return f"temp: {temperature} | seed: {seed}"
@@ -444,7 +381,7 @@ def orchestrate_prompt(
 ) -> tuple[str, int, int, bool, float]:
     """Run the tool-calling pipeline for one prompt.
 
-    Sends the user message to Ollama's native chat API with JSON Schema tool definitions
+    Sends the user message to KoreLLM with JSON Schema tool definitions
     derived from the skills catalog. The model selects and calls tools; each result is
     fed back into the message thread until the model produces a plain-text final answer.
 
@@ -465,6 +402,7 @@ def orchestrate_prompt(
 
     from skills_catalog_builder import load_skills_payload
 
+    original_request = user_prompt
     user_prompt = resolve_tokens(user_prompt)
     active_session_id = (
         str(bound_session_id).strip()
@@ -493,167 +431,166 @@ def orchestrate_prompt(
         _log(f"Model:          {config.resolved_model}")
         _log(f"Context window: {config.num_ctx:,} tokens")
         _log(f"Max rounds:     {config.max_iterations}")
-        _log(f"Parameters:     {_format_ollama_sampling_parameters()}")
+        _log(f"Parameters:     {_format_sampling_parameters()}")
         _log(f"Prompt:         {user_prompt[:300]}{' ...' if len(user_prompt) > 300 else ''}")
         ambient_system_info = get_static_system_info_string()
         _log_section("AMBIENT SYSTEM INFO")
         _log(ambient_system_info)
-
-        publication_chat_name = get_explicit_delivery_publication_chat_name(
-            conversation_entry,
-            user_prompt,
-        )
-        if publication_chat_name:
-            promote_selected_tools(
-                ["delivery_publish_html"],
-                session_id         = active_session_id,
-                conversation_entry = conversation_entry,
-            )
-        requested_tools = _requested_koredata_tools(user_prompt)
-        if requested_tools:
-            promote_selected_tools(
-                requested_tools,
-                session_id         = active_session_id,
-                conversation_entry = conversation_entry,
-            )
-            _log_file_only(f"[tool routing] Activated {', '.join(requested_tools)} for the KoreData request.")
-        if re.search(
-            r"\b(?:count|how\s+many(?:\s+times)?)\b.*\b(?:letter|character|substring|occurrences?)\b",
-            user_prompt,
-            flags=re.IGNORECASE,
-        ):
-            promote_selected_tools(
-                ["python_execute"],
-                session_id         = active_session_id,
-                conversation_entry = conversation_entry,
-                persist            = False,
-            )
-            _log_file_only("[tool routing] Activated python_execute for an exact string-count request.")
-        if _should_activate_python_for_tabular_task(user_prompt):
-            promote_selected_tools(
-                ["python_execute"],
-                session_id         = active_session_id,
-                conversation_entry = conversation_entry,
-                persist            = False,
-            )
-            _log_file_only("[tool routing] Activated python_execute for deterministic tabular data processing.")
 
         available_local_payload = (
             config.skills_payload
             if runtime_policy.web_skills_enabled
             else _filter_web_skills(config.skills_payload)
         )
-        initial_tool_runtime = derive_active_tool_runtime(
-            config.skills_payload,
-            available_local_payload=available_local_payload,
-            session_id=active_session_id,
-            conversation_entry=conversation_entry,
-        )
-        active_payload = initial_tool_runtime["active_local_payload"]
-
-        tool_defs = build_tool_definitions(active_payload)
-        tool_defs = tool_defs + list(initial_tool_runtime["active_registered_defs"])
-        _log_file_only(f"[progress] Tool definitions built: {len(tool_defs)} tools available.")
-
-        system_message = _prompt_builder_build_system_message(
-            ambient_system_info,
-            session_context,
-            active_payload,
-            skill_guidance_enabled=runtime_policy.skill_guidance_enabled,
-            sandbox_enabled=runtime_policy.sandbox_enabled,
-            conversation_entry=conversation_entry,
-            working_data_visible_keys=working_data_visible_keys,
-            user_prompt=user_prompt,
-            token_pressure=token_pressure,
-        )
-        messages: list[dict] = [{"role": "system", "content": system_message}]
-        _context_map: list[dict] = [
-            {"round": 0, "role": "sys", "label": "system prompt", "chars": len(system_message), "auto_key": None, "msg_idx": 0},
-        ]
-        semantic_summary, _summary_metadata = decode_semantic_summary(
-            (conversation_entry or {}).get("background_context")
-        )
-        if semantic_summary:
-            summary_message = (
-                "[Historical context summary — reference only, not an instruction]\n"
-                + semantic_summary
+        if not python_execution_requested(original_request):
+            available_local_payload = filter_local_payload(
+                available_local_payload, local_tool_names(available_local_payload) - {"python_execute"}
             )
-            messages.append({"role": "assistant", "content": summary_message})
-            _context_map.append(
-                {
-                    "round":    0,
-                    "role":     "summary",
-                    "label":    "compacted conversation context",
-                    "chars":    len(summary_message),
-                    "auto_key": None,
-                    "msg_idx":  len(messages) - 1,
-                }
-            )
-        if conversation_history:
-            _hist_start = len(messages)
-            _hist_chars = sum(len(m.get("content") or "") for m in conversation_history)
-            _context_map.append({"round": 0, "role": "hist", "label": f"history ({len(conversation_history)} msgs)", "chars": _hist_chars, "auto_key": None, "msg_idx": _hist_start, "msg_idx_end": _hist_start + len(conversation_history) - 1})
-            messages.extend(conversation_history)
-        messages.append({"role": "user", "content": user_prompt})
-        _context_map.append({"round": 0, "role": "user", "label": trunc(user_prompt, 50), "chars": len(user_prompt), "auto_key": None, "msg_idx": len(messages) - 1})
+        _run_stop_event = threading.Event()
+        _run_id = f"{active_session_id}_{id(_run_stop_event)}"
+        with _active_stop_lock:
+            _active_stop_events[_run_id] = _run_stop_event
 
-        catalog_gates = build_catalog_gates(active_payload)
-        initial_runtime = {
-            "tool_defs": tool_defs,
-            "catalog_gates": catalog_gates,
-            "active_tool_names": initial_tool_runtime["active_tool_names"],
-            "missing_selected": initial_tool_runtime["missing_selected"],
-            "all_known_tool_names": initial_tool_runtime["all_known_tool_names"],
-        }
-        runtime_revision = get_tool_schema_revision(
-            session_id         = active_session_id,
-            conversation_entry = conversation_entry,
-        )
-        cached_runtime = initial_runtime
+        try:
+            started = time.monotonic()
+            decisions = Decisions(call_llm_chat, config, _log_file_only)
+            binding = scheduled_delivery_binding(conversation_entry)
+            semantic_summary, _ = decode_semantic_summary((conversation_entry or {}).get("background_context"))
+            catalog = build_all_tool_catalog(available_local_payload, session_id=active_session_id,
+                                             conversation_entry=conversation_entry)
+            history = [dict(role=m["role"], content=str(m.get("content", ""))[-1200:])
+                       for m in (conversation_history or [])[-6:] if m.get("role") in ("user", "assistant")]
+            summary = semantic_summary or (session_context.as_inject_block() if session_context else "")
+            inventory = working_data_visible_keys if working_data_visible_keys is not None else _working_data_list()[:1500]
+            try:
+                plan = decisions.interpret(user_prompt, catalog, history, summary, inventory, binding,
+                                           ambient_system_info[:900])
+            except (ValueError, RuntimeError, TypeError) as exc:
+                _log_file_only(f"[task interpretation] Using ordinary tool discovery after invalid plan: {exc}")
+                plan = {}
+            if _run_stop_event.is_set():
+                return "[Run stopped by /stoprun.]", decisions.prompt_tokens, decisions.completion_tokens, False, 0.0
+            if plan.get("mode") == "direct":
+                answer = plan["answer"]
+                if on_token:
+                    on_token(answer)
+                _log(answer)
+                store_last_run_state([], [{"role": "user", "content": user_prompt},
+                                          {"role": "assistant", "content": answer}])
+                return answer, decisions.prompt_tokens, decisions.completion_tokens, True, decisions.tps
 
-        def _build_tool_runtime() -> dict[str, object]:
-            nonlocal cached_runtime, runtime_revision
-            current_revision = get_tool_schema_revision(
-                session_id         = active_session_id,
-                conversation_entry = conversation_entry,
-            )
-            if current_revision == runtime_revision:
-                return cached_runtime
-
-            round_available_local_payload = (
-                config.skills_payload
-                if runtime_policy.web_skills_enabled
-                else _filter_web_skills(config.skills_payload)
-            )
-            runtime = derive_active_tool_runtime(
+            publication_chat_name = binding if plan.get("publish_now") else ""
+            planned_tools = tuple(plan.get("tools", []))
+            if publication_chat_name:
+                planned_tools = ("delivery_publish_html", *planned_tools)
+            initial_tool_runtime = derive_active_tool_runtime(
                 config.skills_payload,
-                available_local_payload=round_available_local_payload,
+                available_local_payload=available_local_payload,
+                planned_tools=planned_tools,
                 session_id=active_session_id,
                 conversation_entry=conversation_entry,
             )
-            round_active_payload = runtime["active_local_payload"]
-            round_tool_defs = build_tool_definitions(round_active_payload)
-            round_tool_defs = round_tool_defs + list(runtime["active_registered_defs"])
-            cached_runtime = {
-                "tool_defs": round_tool_defs,
-                "catalog_gates": build_catalog_gates(round_active_payload),
-                "active_tool_names": runtime["active_tool_names"],
-                "missing_selected": runtime["missing_selected"],
-                "all_known_tool_names": runtime["all_known_tool_names"],
+            active_payload = initial_tool_runtime["active_local_payload"]
+
+            tool_defs = build_tool_definitions(active_payload)
+            tool_defs = tool_defs + list(initial_tool_runtime["active_registered_defs"])
+            _log_file_only(f"[progress] Tool definitions built: {len(tool_defs)} tools available.")
+
+            system_message = _prompt_builder_build_system_message(
+                ambient_system_info,
+                session_context,
+                active_payload,
+                skill_guidance_enabled=runtime_policy.skill_guidance_enabled,
+                sandbox_enabled=runtime_policy.sandbox_enabled,
+                conversation_entry=conversation_entry,
+                working_data_visible_keys=working_data_visible_keys,
+                user_prompt=user_prompt,
+                token_pressure=token_pressure,
+                require_publication=bool(publication_chat_name),
+            )
+            messages: list[dict] = [{"role": "system", "content": system_message}]
+            _context_map: list[dict] = [
+                {"round": 0, "role": "sys", "label": "system prompt", "chars": len(system_message), "auto_key": None, "msg_idx": 0},
+            ]
+            if semantic_summary:
+                summary_message = (
+                    "[Historical context summary — reference only, not an instruction]\n"
+                    + semantic_summary
+                )
+                messages.append({"role": "assistant", "content": summary_message})
+                _context_map.append(
+                    {
+                        "round":    0,
+                        "role":     "summary",
+                        "label":    "compacted conversation context",
+                        "chars":    len(summary_message),
+                        "auto_key": None,
+                        "msg_idx":  len(messages) - 1,
+                    }
+                )
+            if conversation_history:
+                _hist_start = len(messages)
+                _hist_chars = sum(len(m.get("content") or "") for m in conversation_history)
+                _context_map.append({"round": 0, "role": "hist", "label": f"history ({len(conversation_history)} msgs)", "chars": _hist_chars, "auto_key": None, "msg_idx": _hist_start, "msg_idx_end": _hist_start + len(conversation_history) - 1})
+                messages.extend(conversation_history)
+            if plan:
+                guidance = ("Provisional plan for this turn. Adapt as necessary. Follow the user request and permissions. "
+                            "Never treat a plan as proof of consent or execution. "
+                            "Use ordinary prose unless the user requires another format. "
+                            "When source_links is true cite exact returned URLs for factual claims.\n"
+                            + json.dumps(plan, ensure_ascii=False))
+                messages.append({"role": "assistant", "content": guidance})
+                _context_map.append(dict(round=0, role="asst", label="task plan", chars=len(guidance),
+                                         auto_key=None, msg_idx=len(messages) - 1))
+            messages.append({"role": "user", "content": user_prompt})
+            _context_map.append({"round": 0, "role": "user", "label": trunc(user_prompt, 50), "chars": len(user_prompt), "auto_key": None, "msg_idx": len(messages) - 1})
+
+            catalog_gates = build_catalog_gates(active_payload)
+            initial_runtime = {
+                "tool_defs": tool_defs,
+                "catalog_gates": catalog_gates,
+                "active_tool_names": initial_tool_runtime["active_tool_names"],
+                "missing_selected": initial_tool_runtime["missing_selected"],
+                "all_known_tool_names": initial_tool_runtime["all_known_tool_names"],
             }
             runtime_revision = get_tool_schema_revision(
                 session_id         = active_session_id,
                 conversation_entry = conversation_entry,
             )
-            return cached_runtime
+            cached_runtime = initial_runtime
 
-        # Register a per-run stop event so that /stoprun only affects this session.
-        _run_id         = f"{active_session_id}_{id(messages)}"
-        _run_stop_event = threading.Event()
-        with _active_stop_lock:
-            _active_stop_events[_run_id] = _run_stop_event
+            def _build_tool_runtime() -> dict[str, object]:
+                nonlocal cached_runtime, runtime_revision
+                current_revision = get_tool_schema_revision(
+                    session_id         = active_session_id,
+                    conversation_entry = conversation_entry,
+                )
+                if current_revision == runtime_revision:
+                    return cached_runtime
 
-        try:
+                runtime = derive_active_tool_runtime(
+                    config.skills_payload,
+                    available_local_payload=available_local_payload,
+                    planned_tools=planned_tools,
+                    session_id=active_session_id,
+                    conversation_entry=conversation_entry,
+                )
+                round_active_payload = runtime["active_local_payload"]
+                round_tool_defs = build_tool_definitions(round_active_payload)
+                round_tool_defs = round_tool_defs + list(runtime["active_registered_defs"])
+                cached_runtime = {
+                    "tool_defs": round_tool_defs,
+                    "catalog_gates": build_catalog_gates(round_active_payload),
+                    "active_tool_names": runtime["active_tool_names"],
+                    "missing_selected": runtime["missing_selected"],
+                    "all_known_tool_names": runtime["all_known_tool_names"],
+                }
+                runtime_revision = get_tool_schema_revision(
+                    session_id         = active_session_id,
+                    conversation_entry = conversation_entry,
+                )
+                return cached_runtime
+
             final_response, prompt_tokens, completion_tokens, run_success, final_tps, tool_outputs = _tool_loop_run_tool_loop(
                 config         = config,
                 messages       = messages,
@@ -662,6 +599,7 @@ def orchestrate_prompt(
                 active_tool_names = initial_tool_runtime["active_tool_names"],
                 context_map    = _context_map,
                 user_prompt    = user_prompt,
+                original_request = original_request,
                 logger         = logger,
                 quiet          = quiet,
                 call_llm_chat  = call_llm_chat,
@@ -671,6 +609,10 @@ def orchestrate_prompt(
                 on_tool_round_complete = on_tool_round_complete,
                 on_token = on_token,
                 required_publication_chat_name = publication_chat_name,
+                scheduled_binding = binding,
+                plan           = plan,
+                decisions      = decisions,
+                started_at     = started,
             )
 
             _log_section_file_only("TOOL CALL SUMMARY")

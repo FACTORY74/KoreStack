@@ -17,24 +17,11 @@
 # MARK: IMPORTS
 # ====================================================================================================
 
+import json
 from pathlib import Path
-import re
 
 from tool_result import ToolCallResult
 from utils.workspace_utils import trunc
-
-# ====================================================================================================
-# MARK: FORMATTING PATTERNS
-# ====================================================================================================
-_COT_PLANNING_RE = re.compile(
-    r"\b(?:we should|we can|we need|we will|we could|we\'ll|we\'re|we must|"
-    r"let me|let\'s|let us|thus we|so we|now we|next we|i need|i should|i will|i\'ll|"
-    r"provide an?\b|provide the\b|need to |should |we want|we are going|"
-    r"maybe |perhaps )",
-    re.IGNORECASE,
-)
-_CONTENT_MARKER_RE = re.compile(r"(?:^|\n)(\*\*|#{1,3} |\| |\d+\. |- )")
-
 
 # ====================================================================================================
 # MARK: TOOL OUTPUT FORMATTING (PUBLIC)
@@ -128,27 +115,28 @@ def build_fallback_answer(user_prompt: str, tool_outputs: list[ToolCallResult]) 
 
 
 def strip_cot_preamble(text: str) -> str:
-    if not text:
-        return text
-    stripped_start = text.lstrip("\n")
-    if stripped_start[:2] in ("**", "# ", "##", "| ") or (stripped_start and stripped_start[0] in "#|"):
-        return text
-    marker = _CONTENT_MARKER_RE.search(text)
-    if not marker:
-        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text.strip()) if part.strip()]
-        if len(paragraphs) >= 2:
-            last_para = paragraphs[-1]
-            prior_text = "\n\n".join(paragraphs[:-1])
-            if _COT_PLANNING_RE.search(prior_text) and not _COT_PLANNING_RE.search(last_para):
-                return last_para
-        return text
-    split_pos = marker.start()
-    if text[split_pos] == "\n":
-        split_pos += 1
-    preamble = text[:split_pos]
-    if preamble.strip() and _COT_PLANNING_RE.search(preamble):
-        return text[split_pos:].lstrip("\n")
+    """Only strip explicitly delimited model reasoning. Preserve ordinary prose."""
+    if text and text.lstrip().startswith("<think>"):
+        _, separator, answer = text.partition("</think>")
+        return answer.lstrip() if separator else ""
     return text
 
 
-__all__ = ["build_fallback_answer", "extract_result_fields", "format_tool_outputs", "strip_cot_preamble"]
+def format_candidate(text: str, plan: dict | None) -> str:
+    answer = strip_cot_preamble(text)
+    if not plan or not plan.get("json_only"):
+        return answer
+    if "```" in answer:
+        _, _, block = answer.partition("```")
+        candidate = block.partition("```")[0].strip()
+        if candidate[:4].casefold() == "json":
+            candidate = candidate[4:].strip()
+        try:
+            json.loads(candidate)
+            return candidate
+        except ValueError:
+            pass
+    return answer
+
+
+__all__ = ["build_fallback_answer", "extract_result_fields", "format_tool_outputs", "strip_cot_preamble", "format_candidate"]

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"))
 
-from api import state
+from api import startup, state
 from input_layer.routes_status import register_status_routes
 
 
@@ -60,21 +61,41 @@ class AgentReadinessTests(unittest.TestCase):
         self.assertEqual(snapshot["service_status"], "degraded")
         self.assertEqual(snapshot["message"], "Background startup failed")
 
+    def test_monitor_recovers_when_korellm_changes_selection(self):
+        shutdown = Mock()
+        shutdown.is_set.side_effect = [False, False, True]
+        snapshots = []
+        shutdown.wait.side_effect = lambda _: snapshots.append(state.get_startup_state_snapshot())
+        config = startup.OrchestratorConfig("", 1024, 0, 10, {})
+        with patch.object(startup, "korellm_client") as client:
+            client.get_active_host.return_value = "http://korellm"
+            client.models.return_value = ["chat"]
+            selections = iter(["missing", ""])
+
+            def sync(current):
+                current.resolved_model = "chat"
+                current.system_one_model = next(selections)
+
+            client.sync_config.side_effect = sync
+            startup._monitor_llm_dependency(shutdown=shutdown, config=config)
+
+        failed, recovered = snapshots
+        self.assertEqual(failed["service_status"], "degraded")
+        self.assertIn("missing", failed["dependencies"]["llm"]["detail"])
+        self.assertEqual(failed["dependencies"]["llm"]["consecutive_failures"], 1)
+        self.assertEqual(recovered["service_status"], "ready")
+        self.assertEqual(recovered["dependencies"]["llm"]["consecutive_failures"], 0)
+
     def test_api_status_uses_the_same_readiness_as_health_snapshot(self):
         app = FastAPI()
         register_status_routes(
             app,
-            get_active_host=lambda: "http://localhost:11434",
-            get_active_model=lambda: "chat",
-            get_active_system_one_model=lambda: "decision",
+            provider_status=lambda *, include_resident: {"model": "chat", "llm_running": True},
             get_active_num_ctx=lambda: 1024,
             get_active_max_predict=lambda: 128,
-            get_ollama_sampling_config=lambda: {},
-            get_ollama_offload_mode=lambda: "autogpu",
-            is_llm_running=lambda: True,
+            get_sampling_config=lambda: {},
             get_sandbox_enabled=lambda: True,
             get_web_skills_enabled=lambda: False,
-            get_ollama_ps_rows=lambda: [],
             get_startup_state=state.get_startup_state_snapshot,
             get_version_text=lambda: "test",
         )

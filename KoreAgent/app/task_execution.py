@@ -618,7 +618,7 @@ def agent_step(task, sessions, config, dependency, orchestrate, logger, review_c
     if not (organization_required or active_branch or selection_required or detail.startswith("Invalid agent checkpoint:")):
         return finish(step)
     repair = review_call(
-        model_name=config.resolved_model, tools=None, num_ctx=min(config.num_ctx, 8192),
+        tools=None, num_ctx=min(config.num_ctx, 8192),
         messages=[
             {"role": "system", "content": "Repair only the checkpoint JSON. No tools, new work, invented evidence or completion claims. Preserve measured results and correct the validation error."},
             {"role": "user", "content": prompt[:6000] if adaptive else prompt},
@@ -873,7 +873,6 @@ def _review_completion(task, step, config, recovery, review_call):
                 evidence_refs=step.attempt.model_dump()["evidence_refs"] if step.attempt else [],
             )
         review_result = review_call(
-            model_name=config.resolved_model,
             messages=[
                 {
                     "role": "system",

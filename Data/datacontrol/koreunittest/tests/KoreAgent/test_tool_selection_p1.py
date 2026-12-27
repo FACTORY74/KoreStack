@@ -20,12 +20,38 @@ APP_ROOT  = REPO_ROOT / "KoreAgent" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from sessions import tool_state
+from sessions import tool_state, tool_catalog
 import skills_catalog_builder
 from system_skills.ToolSelection import tool_selection_skill
 
 
 class ToolSelectionP1Tests(unittest.TestCase):
+    def test_model_tool_choices_expire_with_the_run(self):
+        tools = [dict(name=name, transport="http", parameters={"type": "object"})
+                 for name in ("saved", "chosen")]
+        with patch.object(tool_catalog.skill_manager, "list_tools", return_value=tools), \
+             patch.object(tool_catalog, "get_selected_tools", return_value=["saved"]), \
+             patch.object(tool_catalog, "set_selected_tools") as persist:
+            self.addCleanup(tool_catalog.clear_runtime_caches)
+            current = tool_catalog.derive_active_tool_runtime({"skills": []}, planned_tools=("chosen", "invented"))
+            following = tool_catalog.derive_active_tool_runtime({"skills": []})
+        self.assertEqual({"saved", "chosen"}, current["active_tool_names"])
+        self.assertEqual({"saved"}, following["active_tool_names"])
+        persist.assert_not_called()
+
+    def test_reader_follows_selected_search_within_schema_budget(self) -> None:
+        tools = [dict(name=name, transport="http", parameters={"type": "object"})
+                 for name in ("koredata_search", "koredata_get_full_text", "koredata_update_library_book")]
+        with patch.object(tool_catalog.skill_manager, "list_tools", return_value=tools), \
+             patch.object(tool_catalog, "get_selected_tools", return_value=["koredata_search"]):
+            self.addCleanup(tool_catalog.clear_runtime_caches)
+            runtime = tool_catalog.derive_active_tool_runtime({"skills": []}, session_id="research")
+            self.assertEqual({"koredata_search", "koredata_get_full_text"}, runtime["active_tool_names"])
+            tool_catalog.clear_runtime_caches()
+            with patch.object(tool_catalog, "MAX_ACTIVE_TOOLS", 1):
+                runtime = tool_catalog.derive_active_tool_runtime({"skills": []}, session_id="research")
+                self.assertEqual({"koredata_search"}, runtime["active_tool_names"])
+
     def test_tool_schema_revision_ignores_fifo_reordering(self) -> None:
         session_id   = "tool_schema_revision_test"
         conversation = {"tools_active": ["tool_one", "tool_two"]}

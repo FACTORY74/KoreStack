@@ -1,6 +1,110 @@
 # KoreAgent
 
-KoreAgent is the agent runtime of the suite. It runs the LLM tool-calling loop, owns skills and slash commands, serves the chat UI, and exposes the LLM and System One decision models to every other subsystem.
+KoreAgent runs the tool-calling loop, owns skills and slash commands, and serves the chat UI. It sends all model requests to [KoreLLM](../KoreLLM/README.md).
+
+## How KoreAgent handles a prompt
+
+This is the path for **one message in an interactive chat**. [Persistent tasks](#persistent-tasks) have their own controller. A [work packet](#key-api) is a one-shot model request, not this workflow.
+
+```text
+1. Route prompt ---- slash command --> Handle command and return
+       |
+       v
+2. Restore conversation from KoreChat
+       |
+       v
+3. Interpret request ---- direct answer --> Go to step 8
+       |
+       v
+4. Prepare tools and context, with or without a plan
+       |
+       v
+5. Choose next action <----------------------------------+
+       |                                                 |
+       +-- Tool calls --> 6. Record results or errors ---+
+       |                                                 |
+       `-- Draft -------> 7. Review ---- correction -----+
+                                |
+                                v
+                         8. Save and display reply or failure
+```
+
+### 1. Route the message
+
+The [session endpoint](app/input_layer/routes_sessions.py) validates the session and prompt, assigns a run ID and opens an event stream for the UI.
+
+- `/stoprun` signals a stop immediately. Other slash commands go to the command handler rather than the ordinary chat loop.
+- For ordinary text, the endpoint stores an inbound message in KoreChat and watches for the reply. **The HTTP request handler does not call the model.**
+
+### 2. Restore the conversation
+
+The [KoreChat event worker](app/input_layer/koreconv_input.py) picks up a `response_needed` event, finds the inbound message and loads the conversation history, any compacted summary and saved Working Data. It checks whether the message has already been answered. The [orchestration engine](app/agent/orchestration/engine.py) starts the run log and builds the catalogue of tools available for this request.
+
+### 3. Decide whether to answer or do work
+
+The [planner](app/agent/orchestration/planning.py) makes a **no-tools call to the configured chat model**. It supplies the request, recent history, summary, Working Data inventory and available capabilities. The model returns a structured decision. KoreAgent validates it before proceeding.
+
+| Decision | What happens next |
+| --- | --- |
+| **Direct** | For a simple conversational reply, the decision contains the answer. A valid direct answer skips steps 4-7 and goes to step 8. |
+| **Execute** | The model proposes an objective, initial tools, approach, constraints and completion criteria. It can flag requirements such as using a tool, citing sources or returning an exact word count. |
+| **Planning fails** | If the call fails or the decision is invalid, the engine logs the reason and continues with ordinary tool discovery **without a plan**. The original request remains, but plan-specific checks may be absent. |
+
+An otherwise valid execution plan with an empty checklist uses the original request as its completion criterion. This exception does not apply to immediate publication.
+
+### 4. Prepare the first working round
+
+KoreAgent combines system tools, saved selections and the planner's suggested tools within the available tool slots. It assembles the system instructions, any historical summary, conversation history, provisional plan and finally the current request.
+
+**The plan is advice, not a script or a permission list.** The model can change approach and discover other skills. KoreAgent does not run each proposed step automatically or require a progress check after each step.
+
+### 5. Choose and execute the next action
+
+The [tool loop](app/agent/tool_runtime/loop.py) repeats until the model proposes an answer, the run stops, a call fails or the round budget runs out:
+
+1. **KoreAgent** refreshes the active tools, checks for a stop request and [sizes the context window](app/agent/orchestration/context_window.py) for this call. The configured context is a ceiling, not the allocation for every call.
+2. **The chat model** returns one or more native tool calls, or text for a draft answer. Printing a tool name in prose does not execute it.
+3. **KoreAgent** checks the calls and dispatches permitted operations through the [skill executor](app/skill_executor.py). A tool may read data or change state. A later failed review does not undo a completed action.
+4. **KoreAgent** adds results, errors or recovery instructions to the conversation. The model sees these on the next round and chooses what to do next. A draft moves to step 7.
+
+### 6. Track evidence and handle failed reads
+
+This happens **during** the loop, not as a separate research phase. Working Data holds named values and collections of records. A search can return a collection name and a preview rather than every document. The model must request the underlying text if the preview does not establish the answer.
+
+For example, for *"List the active RAF aircraft models and the number of units of each"*, finding an article titled *Royal Air Force* is a search result. Reading a dated inventory that ties each model to a quantity is evidence. The model decides whether to follow a link, inspect a collection, try a different source or report a gap. The runtime does not automatically fill a table of missing quantities.
+
+The [retrieval tracker](app/agent/tool_runtime/retrieval.py) can skip duplicate requests and retire repeatedly failing methods for the run. This limits retries but does not guarantee that a different query advances the task.
+
+### 7. Draft, check and correct
+
+KoreAgent can request a draft before the round limit to leave room for corrections. On the last round, if tools have returned results, it asks for an answer without offering more tools.
+
+- **Runtime checks** include whether a required tool was called, exact word count, JSON parsing, source links and confirmation of required scheduled publication, where applicable.
+- **Model review** is a separate no-tools call to the **same chat model**, not System One. It compares the draft with the original request, plan and bounded excerpts of up to the last 20 tool results. It does not independently retrieve or verify the sources.
+- **Correction** sends the draft and identified gaps back to the loop if budget remains. An unresolved review failure produces a failure response rather than streaming the unverified draft as a successful answer.
+
+The reviewer can accept an honest explanation of missing evidence. **A successful run does not necessarily mean every requested fact was found.**
+
+### 8. Save and display the outcome
+
+The event worker retries the orchestration once for empty or placeholder-token output, not for every unsuccessful answer. It writes the outbound reply and run metadata to KoreChat, updates conversation state and saved Working Data, and can queue compaction for a long conversation. Raw tool-output turns are not replayed as permanent chat history. The session endpoint observes the stored reply and reports it to the UI.
+
+Each reply shows the available input and output token totals, generation speed (`tok/s`) and elapsed time underneath it. The same footer appears when reopening a conversation. Older replies without recorded telemetry show `Metrics unavailable`.
+
+### How to trace a run
+
+Read the run log in this order. A **round** is one pass through the working loop, not one tool operation or one KoreLLM call. Planning and review add model calls outside the round count.
+
+| Log marker | Question to ask |
+| --- | --- |
+| `ORCHESTRATION RUN` | What request, model, context ceiling and round limit did the engine receive? |
+| `[task interpretation]` | Did it understand the goal and preserve the constraints? Did it fall back to discovery? |
+| `TOOL ROUND` and `KoreLLM call` | What did the model choose next? Did inference finish, and what new evidence did the round add? |
+| `[completion review]` | What was missing from the draft? Was there a subsequent correction or did the run end? |
+| `TOOL CALL SUMMARY` | Which actions actually ran, what did they return, and did any change state? |
+| `CONTEXT MAP` and `WORKING DATA STATE` | What was in the model's conversation, and what was stored separately for retrieval? |
+
+Direct replies and early failures can skip later markers. A completed KoreLLM call means that inference finished, not that the user's task succeeded.
 
 ## Persistent tasks
 
@@ -102,24 +206,38 @@ For a recovery check, wait for **Verified 03.txt**, restart KoreStack, then open
 | Input layer | `input_layer/` | HTTP routes: sessions, prompts, history, queue, logs, status, KoreChat proxy, slash commands |
 | Orchestration | `agent/orchestration/` | Engine, sessions, context window, history, stop state |
 | Tool runtime | `agent/tool_runtime/` | Tool loop, guards, recovery, formatting, tool selection and catalog |
-| LLM clients | `llm_hub.py`, `llm_client*.py` | KoreLLM inference, model discovery and control; standalone Ollama compatibility |
+| Inference client | [korellm_client.py](app/korellm_client.py) | KoreLLM requests, streaming, status, job attribution and call logs |
 | Skills | `system_skills/`, `skill_manager.py` | Built-in skills (`skill.md` plus a Python module), service skill manifests, the skills catalog |
 | Context | `context_compactor.py`, `context_manager.py` | Compaction for long conversations |
 | Scheduler | `scheduler/` | Background and scheduled prompt execution |
 | Datasets | `datasets_pkg/`, `working_data.py` | Record-shaped working sets for multi-step tasks |
 
-## Two kinds of model
+## How KoreAgent uses KoreLLM
+
+```text
+Chat, skills, work packets and background workers
+    -> korellm_client.py -> KoreLLM -> configured provider
+```
+
+KoreAgent decides **what to ask**: messages, tools, response schema, context size, sampling and job priority. KoreLLM decides **how to run it**: provider, model selection, queueing, residency, generation limits and provider-specific error handling. The provider URL reported in status is for display and suite management, not an inference destination for KoreAgent.
+
+| Operation | Used for |
+| --- | --- |
+| Chat | Task interpretation, tool rounds, review, conversation compaction and workspace calls |
+| Generate | Text generation for optional model-assisted skill summaries and diagnostics |
+| Decision | Typed System One questions, with optional images |
+| Status | Read configuration and available or resident models without loading or unloading them |
 
 - **Chat model**: the normal tool-calling model.
-- **System One model**: a decision model, not a chat model. It scores named, typed questions (`choice`, `noul`, `score`) over text, JSON, or images through Ollama's `/v1/systemone` endpoint, returning probabilities. The `SystemOne` skill makes it available to the chat model.
+- **System One model**: a decision model, not a chat model. It scores named, typed questions (`choice`, `noul`, `score`) over text, JSON, or images. The `SystemOne` skill makes it available to the chat model when the provider supports decisions.
 
-KoreAgent reads active models from KoreLLM at startup and on health checks. Hosted startup, reload and shutdown never preload or unload models. Use **KoreLLM → Provider & models** to configure the provider, select chat and decision models, or manage residency. Agent slash commands cannot change these settings.
+KoreAgent reads model settings from KoreLLM at startup and on health checks. Startup, reload and shutdown never preload or unload models. Use **KoreLLM → Provider & models** to configure the provider, select chat and decision models, or manage residency. Agent slash commands cannot change these settings.
 
-Hosted chat and generation inherit KoreLLM's output-token and generation-time limits. An explicit shorter call timeout still applies. `--max-predict` controls standalone inference only.
+Chat and generation inherit KoreLLM's output-token and generation-time limits. A request can specify a lower limit, for example for a background workspace step.
 
 Interactive jobs use priority 1, stateless work packets priority 2 and persistent jobs priority 4. These priorities apply at KoreLLM. Stateful agent turns still run serially; a work packet can run while a turn is waiting.
 
-Hosted chat, generation and decision requests set `include_log: true`. KoreAgent appends KoreLLM's formatted `call_log` once to the current run log (the service session outside a run), including streamed and failed calls. The adapter retains `call_id` but removes the report before returning results or raising errors. Round and tool notes remain local. Standalone Ollama keeps its own logging.
+The interactive inference path sets `include_log: true`. KoreAgent appends KoreLLM's formatted `call_log` once to the current run log (the service session outside a run), including streamed and failed calls. The client removes the report before returning results or raising errors. Round and tool notes remain local.
 
 ## Key API
 
@@ -127,10 +245,10 @@ Hosted chat, generation and decision requests set `include_log: true`. KoreAgent
 |---|---|
 | `POST /api/sessions/{id}/prompt` | Submit a prompt to a session; stream results via `GET /api/runs/{run_id}/stream` |
 | `GET /api/sessions/{id}/history` | Session history |
-| `POST /api/work-packet` | One-shot LLM or System One decision call using the configured resident local models; per-request model overrides are rejected |
+| `POST /api/work-packet` | One-shot chat or System One decision call via KoreLLM; per-request model overrides are rejected |
 | `GET /api/skills/catalog`, `POST /api/skills/invoke` | Skill discovery and invocation |
 | `/api/skill-manager/...` | Register and manage skills and tools |
-| `GET /api/status`, `/api/status/ollama`, `/api/version` | Health, Ollama and build information |
+| `GET /api/status`, `/api/status/llm`, `/api/version` | Health, model status and build information. `/api/status/ollama` remains a compatibility alias. |
 | `GET /api/logs...`, `GET /api/queue` | Run logs and the execution queue |
 | `/api/kc/...` | Proxy to KoreChat conversations |
 
@@ -141,13 +259,17 @@ explicit service startup failure remains visible until the service restarts.
 
 ## Tool model
 
-Local Python skills, system skills, and remote MCP tools share one internal contract. Results stay structured and keep provenance. The runtime enforces guardrails: it corrects or blocks invalid, inactive, or repeated tool calls, requires fetched evidence for web-grounded answers, and prevents false-success claims about actions never performed. Only a narrow selection of tools is exposed per turn.
+- **Discovery:** The [tool catalogue](app/sessions/tool_catalog.py) distinguishes known tools from those offered in the current round. The model can search for skills and activate them during a run. See [the prompt workflow](#how-koreagent-handles-a-prompt).
+- **Web access:** When only web navigation is available, planning and skill discovery identify that limit. A page read returning HTTP 429 pauses page requests to that host for the rest of the run, not other sources.
+- **Python execution:** Off by default. Start a request with `Run Python:` or `Execute this code:` followed by the task or snippet to allow it for that request only. Research, arithmetic, code review, previous turns and sandbox settings do not grant permission.
 
 ## Configuration
 
-- `config/koreagent_config.json`: context window and sampling settings. Host and model defaults apply only in standalone mode.
-- `config/korestack_config.json`: MCP connections and service URLs
-- Hosted mode uses the `korellm` suite URL and never falls back to Ollama on errors. Set `KOREAGENT_STANDALONE=1` before launch to use a running Ollama server directly.
+- [koreagent_config.json](../config/koreagent_config.json): context window and sampling settings.
+- [korestack_config.json](../config/korestack_config.json): MCP connections and service URLs, including the required `korellm` service.
+- [korellm_config.json](../config/korellm_config.json): first-start provider and model defaults. Existing KoreLLM installations keep their saved settings.
+
+**Migration:** Start KoreLLM before KoreAgent. Remove `KOREAGENT_STANDALONE` and any provider host, model or `--max-predict` arguments from custom launch scripts. Use `--ctx`, `--agenthost` and `--agentport` for Agent settings. `--agenthost` is the Agent's own listening address. There is no direct provider fallback. If KoreLLM goes offline, health checks report the dependency failure and continue checking for recovery.
 
 ## Skill authoring
 
@@ -157,8 +279,8 @@ Add a folder under `app/system_skills/` with a `skill.md` and a Python module. T
 
 | Problem | What to check |
 |---|---|
-| Model calls fail | The LLM host is reachable and the configured model exists |
-| System One calls fail with 404 | The Ollama build lacks `/v1/systemone`, or the configured model is not a System One model |
+| Model calls fail | Check the KoreLLM service URL, Agent readiness and the call in KoreLLM activity |
+| System One calls fail | Check that KoreLLM reports a decision model and the active provider supports decisions |
 | Tools do not appear | Skill catalog inputs and MCP connections |
 | Scheduled work does not run | KoreCron is running and its trigger targets a running service |
 | Session history looks inconsistent | KoreChat and KoreAgent share the same data root |

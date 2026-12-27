@@ -1,68 +1,76 @@
 {
-    "schema_version":  2,
-    "service":  "korerag",
-    "service_label":  "KoreRAG",
-    "skills":  [
-                   {
-                       "name":  "korerag",
-                       "purpose":  "KoreRAG tools.",
-                       "selection_description":  "Use KoreRAG capabilities.",
-                       "tools":  [
-                                     {
-                                         "name":  "korerag_search",
-                                         "purpose":  "Search indexed KoreRAG chunks.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "q":  {
-                                                                                         "type":  "string"
-                                                                                     },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  20
-                                                                                         },
-                                                                               "source":  {
-                                                                                              "type":  "string"
-                                                                                          },
-                                                                               "tags":  {
-                                                                                            "type":  "string"
-                                                                                        },
-                                                                               "db":  {
-                                                                                          "type":  "string",
-                                                                                          "default":  "default"
-                                                                                      }
-                                                                           },
-                                                            "required":  [
-                                                                             "q"
-                                                                         ]
-                                                        },
-                                         "returns":  "Matching RAG chunks.",
-                                         "invoke_path":  "/api/skills/korerag_search/invoke"
-                                     },
-                                     {
-                                         "name":  "korerag_chunks_list",
-                                         "purpose":  "List KoreRAG chunk metadata.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  100
-                                                                                         },
-                                                                               "offset":  {
-                                                                                              "type":  "integer",
-                                                                                              "default":  0
-                                                                                          },
-                                                                               "db":  {
-                                                                                          "type":  "string",
-                                                                                          "default":  "default"
-                                                                                      }
-                                                                           }
-                                                        },
-                                         "returns":  "A page of RAG chunks.",
-                                         "invoke_path":  "/api/skills/korerag_chunks_list/invoke"
-                                     }
-                                 ]
-                   }
-               ]
+    "schema_version": 2,
+    "service": "korerag",
+    "service_label": "KoreRAG",
+    "skills": [
+        {
+            "name": "korerag",
+            "purpose": "Search indexed document passages with optional source and tag filters.",
+            "selection_description": "Search indexed document passages with optional source and tag filters.",
+            "tools": [
+                {
+                    "name": "korerag_search",
+                    "purpose": "Search indexed KoreRAG chunks.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "q": {
+                                "type": "string",
+                                "description": "Search terms for this collection."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 20,
+                                "description": "Maximum results to return."
+                            },
+                            "source": {
+                                "type": "string",
+                                "description": "Filter by source."
+                            },
+                            "tags": {
+                                "type": "string",
+                                "description": "Restrict results to matching tags."
+                            },
+                            "db": {
+                                "type": "string",
+                                "default": "default",
+                                "description": "Optional index identifier if supplied by the user or discovery."
+                            }
+                        },
+                        "required": [
+                            "q"
+                        ]
+                    },
+                    "returns": "Matching RAG chunks.",
+                    "invoke_path": "/api/skills/korerag_search/invoke"
+                },
+                {
+                    "name": "korerag_chunks_list",
+                    "purpose": "List KoreRAG chunk metadata.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "limit": {
+                                "type": "integer",
+                                "default": 100,
+                                "description": "Maximum results to return."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Number of records to skip."
+                            },
+                            "db": {
+                                "type": "string",
+                                "default": "default",
+                                "description": "Optional index identifier if supplied by the user or discovery."
+                            }
+                        }
+                    },
+                    "returns": "A page of RAG chunks.",
+                    "invoke_path": "/api/skills/korerag_chunks_list/invoke"
+                }
+            ]
+        }
+    ]
 }

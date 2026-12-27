@@ -82,17 +82,20 @@ def register_log_routes(
 
     @app.get("/api/logs/stream")
     @app.get("/logs/stream", include_in_schema=False)
-    def stream_logs():
+    def stream_logs(snapshot: bool = False):
         backfill = get_log_backfill()
 
         def _generate():
-            for item in backfill:
-                yield sse(item)
-
             subscriber: queue.Queue = queue.Queue(maxsize=1000)
             with log_subscribers_lock:
                 log_subscribers.append(subscriber)
             try:
+                if snapshot:
+                    yield sse({"type": "history", "path": backfill[-1].get("path") if backfill else None,
+                               "lines": [item["text"] for item in backfill]})
+                else:
+                    for item in backfill:
+                        yield sse(item)
                 while True:
                     shutdown_event = shutdown_event_getter()
                     if shutdown_event.is_set():
@@ -115,7 +118,7 @@ def register_log_routes(
 
     @app.get("/api/logs/file")
     @app.get("/logs/file", include_in_schema=False)
-    def stream_log_file(path: str):
+    def stream_log_file(path: str, snapshot: bool = False):
         try:
             requested = Path(path).resolve()
             requested.relative_to(log_dir.resolve())
@@ -125,17 +128,20 @@ def register_log_routes(
             raise HTTPException(status_code=404, detail="Log file not found")
 
         def _generate():
+            # Resume from the bytes actually read. Writes during snapshot delivery
+            # must be picked up on the first live poll.
             try:
-                content = requested.read_text(encoding="utf-8", errors="replace")
-                for line in content.splitlines():
-                    yield sse({"type": "log", "text": line, "ts": ""})
-            except Exception:
-                pass
-
-            try:
-                offset = requested.stat().st_size
+                with requested.open("rb") as handle:
+                    lines  = handle.read().decode("utf-8", errors="replace").splitlines()
+                    offset = handle.tell()
             except OSError:
-                offset = 0
+                return
+            if snapshot:
+                yield sse({"type": "history", "lines": lines})
+            else:
+                for line in lines:
+                    yield sse({"type": "log", "text": line, "ts": ""})
+            del lines
 
             try:
                 while True:
@@ -148,7 +154,7 @@ def register_log_routes(
                             with requested.open("rb") as handle:
                                 handle.seek(offset)
                                 new_bytes = handle.read()
-                            offset = size
+                                offset    = handle.tell()
                             for line in new_bytes.decode("utf-8", errors="replace").splitlines():
                                 if line:
                                     yield sse({"type": "log", "text": line, "ts": datetime.now().isoformat(timespec="seconds")})

@@ -1,7 +1,7 @@
 # CodeExecute Skill
 
 ## Purpose
-- Execute a small, self-contained Python calculation and return its stdout.
+- Execute a small, self-contained Python calculation only on an explicit execution request (e.g. `Run Python: print(2 + 2)`) and return its stdout.
 - Use only when code is essential to establish an exact mechanical result: arithmetic, statistics, conversions, or an explicit algorithm.
 - Never use Python to copy, parse, reconstruct, inspect, rank, select, or format Working Data. Use the `working_data_*` tools for that.
 - Never use Python for editorial synthesis: reports, summaries, news digests, emails, prose, HTML, bullet points, or selecting stories. Write those outputs directly from the retrieved material.
@@ -28,7 +28,7 @@
 - `python_execute(...)` - returns captured stdout as a plain string. Returns `"Error: ..."` if the snippet raises an exception, times out, or produces no output.
 
 ## Appropriate uses
-Use `python_execute` when code is needed to establish a deterministic result:
+Only after explicit execution permission, these are examples of deterministic operations:
 
 **Arithmetic and maths**
 - Any calculation, formula, or numeric result: `calculate`, `compute`, `what is X`, `evaluate`

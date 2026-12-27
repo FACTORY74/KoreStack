@@ -221,6 +221,8 @@ async function loadNetwork(networkId) {
 function render({ inspector = true } = {}) {
   const network = state.network;
   if (!network) return;
+  // Keep the live drag elements intact during status updates. Drop renders the latest state.
+  if (state.dragging?.network === network) return;
   network.nodes.forEach(ensureNodeShape);
   $('#network-title').value = network.title;
   $('#canvas-hint').hidden  = network.nodes.length > 0;
@@ -432,7 +434,9 @@ const WIRE_PALETTE = Array.from({ length: 32 }, (_, i) => `hsl(${(((i * 11) % 32
 
 const colourMemory = new Map();
 
+const drawnWires = [];
 function drawEdges() {
+  drawnWires.length = 0;
   layout = measureLayout();
   try { drawWires(); } finally { layout = null; }
 }
@@ -548,6 +552,7 @@ function drawWires() {
       if (gaps) hopWires.push({ path, gaps });
       if (state.run?.nodes?.[wire.edge.source_node]?.status === 'completed') path.classList.add('kan-edge-live');
     }
+    drawnWires.push({ path, ...wire.spec });
     edgeLayer.append(path);
   });
   // Break the crossed wire under each hop so the hopping wire visibly passes over it.
@@ -803,12 +808,33 @@ graphStage.addEventListener('pointerdown', (event) => {
 });
 
 function beginDrag(event, node) {
+  if (event.button !== 0 || state.dragging) return;
   event.preventDefault();
   if (isProtected()) return;
+  const element = event.currentTarget.closest('.kan-node');
+  if (state.selectedNodeId !== node.id) {
+    nodeLayer.querySelector('.kan-node.selected')?.classList.remove('selected');
+    element.classList.add('selected');
+    state.selectedNodeId = node.id;
+    renderInspector();
+    renderData();
+    showTab('nodes');
+  }
   const bounds = graphStage.getBoundingClientRect();
-  state.dragging = { node, offsetX: (event.clientX - bounds.left + graphStage.scrollLeft) / zoom - node.position.x, offsetY: (event.clientY - bounds.top + graphStage.scrollTop) / zoom - node.position.y };
+  state.dragging = {
+    node, element, network: state.network, pointerId: event.pointerId,
+    origin: { ...node.position }, boxes: measureLayout().boxes,
+    wires: drawnWires.filter(w => w.sourceId === node.id || w.targetId === node.id),
+    offsetX: (event.clientX - bounds.left + graphStage.scrollLeft) / zoom - node.position.x,
+    offsetY: (event.clientY - bounds.top + graphStage.scrollTop) / zoom - node.position.y,
+    frame: 0, pending: null,
+  };
+  // Crossing masks belong to the routed layout, not the drag preview.
+  edgeLayer.querySelectorAll('.kan-edge-gap').forEach(gap => gap.style.display = 'none');
   window.addEventListener('pointermove', moveDrag);
-  window.addEventListener('pointerup', endDrag, { once: true });
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+  window.addEventListener('blur', endDrag);
 }
 // PowerPoint-style snapping: pull a block into line with nearby block edges and with the ports it is wired to.
 const SNAP_DISTANCE = 8;
@@ -867,29 +893,42 @@ function showGuides(guides) {
   });
 }
 function moveDrag(event) {
-  if (!state.dragging) return;
+  const drag = state.dragging;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  drag.pending = event;
+  if (!drag.frame) drag.frame = requestAnimationFrame(paintDrag);
+}
+function paintDrag() {
+  const drag = state.dragging;
+  if (!drag || drag.network !== state.network) return;
+  const { node, element, origin, pending: event } = drag;
+  drag.frame   = 0;
+  drag.pending = null;
   const bounds = graphStage.getBoundingClientRect();
-  const node = state.dragging.node;
-  let x = Math.max(10, Math.round((event.clientX - bounds.left + graphStage.scrollLeft) / zoom - state.dragging.offsetX));
-  let y = Math.max(10, Math.round((event.clientY - bounds.top + graphStage.scrollTop) / zoom - state.dragging.offsetY));
+  let x = Math.max(10, Math.round((event.clientX - bounds.left + graphStage.scrollLeft) / zoom - drag.offsetX));
+  let y = Math.max(10, Math.round((event.clientY - bounds.top + graphStage.scrollTop) / zoom - drag.offsetY));
   let guides = [];
   if (!event.altKey) ({ x, y, guides } = snapPosition(node, x, y));
-  x = keepWireGap(node, x, y);
+  x = keepWireGap(node, x, y, drag.boxes);
   showGuides(guides);
   node.position.x = x;
   node.position.y = y;
-  const element = nodeLayer.querySelector(`[data-node-id="${CSS.escape(state.dragging.node.id)}"]`);
-  if (element) { element.style.left = `${state.dragging.node.position.x}px`; element.style.top = `${state.dragging.node.position.y}px`; }
-  scheduleWireRedraw();
+  const dx = x - origin.x, dy = y - origin.y;
+  element.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+  // Only move the endpoints attached to this node. Full routing runs once on drop.
+  for (const { path, from, to, sourceId, targetId } of drag.wires) {
+    const start = sourceId === node.id ? { x: from.x + dx, y: from.y + dy } : from;
+    const end   = targetId === node.id ? { x: to.x + dx, y: to.y + dy } : to;
+    path.setAttribute('d', `M${start.x} ${start.y} L${end.x} ${end.y}`);
+  }
 }
 // Blocks side by side keep a minimum gap so several wires always have clean lanes between them.
 const MIN_BLOCK_GAP = 100;
-function keepWireGap(node, x, y) {
-  const own = nodeBox(node), width = own.right - own.left, height = own.bottom - own.top;
+function keepWireGap(node, x, y, boxes) {
+  const own = boxes.get(node.id), width = own.right - own.left, height = own.bottom - own.top;
   let result = x;
-  state.network.nodes.forEach((other) => {
-    if (other.id === node.id) return;
-    const box = nodeBox(other);
+  boxes.forEach((box) => {
+    if (box.id === node.id) return;
     if (y >= box.bottom + WIRE_MARGIN || y + height <= box.top - WIRE_MARGIN) return;
     if (result + width + MIN_BLOCK_GAP <= box.left || result >= box.right + MIN_BLOCK_GAP) return;
     const left = box.left - MIN_BLOCK_GAP - width, right = box.right + MIN_BLOCK_GAP;
@@ -898,25 +937,19 @@ function keepWireGap(node, x, y) {
   return result;
 }
 
-// The block follows the pointer immediately; wires catch up at a rate scaled to how long the last redraw took.
-let wireTimer = 0, wireCost = 0;
-function scheduleWireRedraw() {
-  if (wireTimer) return;
-  wireTimer = setTimeout(() => {
-    wireTimer = 0;
-    const started = performance.now();
-    edgeLayer.innerHTML = '';
-    drawEdges();
-    wireCost = performance.now() - started;
-  }, Math.max(16, wireCost * 2));
-}
-function endDrag() {
-  clearTimeout(wireTimer);
-  wireTimer = 0;
-  if (state.dragging) { recentre(); persist(); }
-  state.dragging = null;
-  showGuides([]);
+function endDrag(event) {
+  const drag = state.dragging;
+  if (!drag || (event.type !== 'blur' && event.pointerId !== drag.pointerId)) return;
   window.removeEventListener('pointermove', moveDrag);
+  window.removeEventListener('pointerup', endDrag);
+  window.removeEventListener('pointercancel', endDrag);
+  window.removeEventListener('blur', endDrag);
+  cancelAnimationFrame(drag.frame);
+  if (drag.pending) paintDrag();
+  state.dragging = null;
+  if (drag.network !== state.network) return;
+  recentre();
+  persist();
 }
 
 function renderInspector() {

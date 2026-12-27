@@ -1,0 +1,5 @@
+{
+  "base_url": "http://localhost:11434",
+  "chat_model": "hf.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF:MXFP4",
+  "decision_model": "clef-flash:latest"
+}

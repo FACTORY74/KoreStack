@@ -32,6 +32,15 @@ from app.database import get_incoming_entries, insert_entry, list_domains, relea
 
 
 class IncomingEntryLedgerTests(unittest.TestCase):
+    def test_search_includes_end_day_but_honours_exact_cutoff(self):
+        domain = f"dated-{uuid.uuid4().hex}"
+        for i, stamp in enumerate(("2025-01-02 10:00:00", "2025-01-02T23:59:59Z", "2025-01-03", "bad")):
+            insert_entry(domain, "Example", f"Energy {i}", f"https://example.test/{i}", stamp, {}, "body")
+        for end, expected in (("2025-01-02", 2), ("2025-01-02T10:00:00Z", 1)):
+            rows, errors = feed_database.search_entries_detailed(domain, "Energy", since="2025-01-02", until=end)
+            self.assertFalse(errors)
+            self.assertEqual(len(rows), expected)
+
     def test_source_filter_applies_before_pagination_and_excludes_deleted_entries(self):
         domain = f"filtered-{uuid.uuid4().hex}"
         source = "News & Reports + 100%"

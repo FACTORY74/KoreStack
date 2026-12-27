@@ -997,9 +997,9 @@ def main() -> int:
     manager = StackManager(services, child_env, stack_paths, log_dir)
     agent_spec       = all_services.get("koreagent")
     agent_status_url = (
-        f"{agent_spec.url.rstrip('/')}/api/status/ollama"
+        f"{agent_spec.url.rstrip('/')}/api/status/llm"
         if agent_spec is not None
-        else "http://127.0.0.1:11434/api/status/ollama"
+        else "http://127.0.0.1:29601/api/status/llm"
     )
     ollama_control   = OllamaControl(agent_status_url, log_dir)
     stop_event = threading.Event()

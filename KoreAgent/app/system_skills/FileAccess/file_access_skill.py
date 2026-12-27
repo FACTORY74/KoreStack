@@ -13,7 +13,6 @@
 #   - absolute paths are allowed only when they resolve inside the datauser directory
 # MARK: FUNCTIONS
 # Function inventory:
-# - _suspicious_document_write_reason: Implements the  suspicious document write reason operation for this module.
 # - file_write: Implements the file write operation for this module.
 # - file_append: Implements the file append operation for this module.
 # - file_read: Implements the file read operation for this module.
@@ -32,7 +31,6 @@
 # MARK: IMPORTS
 # ====================================================================================================
 import json
-import re
 from pathlib import Path
 
 from KoreCommon.datauser_fs import DataUserPathError
@@ -50,14 +48,8 @@ from sessions.tool_state import set_file_cwd
 
 
 # ====================================================================================================
-# MARK: CONSTANTS
+# MARK: PATHS
 # ====================================================================================================
-_REMAINING_RECORDS_RE = re.compile(r"\bremaining\s+\d+\s+records?\b", re.IGNORECASE)
-_SAME_SCHEMA_RE = re.compile(r"\bfollow\s+the\s+same\s+schema\b|\bsame\s+schema\b", re.IGNORECASE)
-_SAMPLE_SNIPPET_RE = re.compile(r"\bsample\s+snippet\b|\bexample\s+snippet\b", re.IGNORECASE)
-_PLACEHOLDER_RE = re.compile(r"\bplaceholder\b", re.IGNORECASE)
-
-
 def _is_datauser_rooted_path(path: str) -> bool:
     cleaned = str(path or "").strip().replace("\\", "/")
     lowered = cleaned.lower()
@@ -88,23 +80,12 @@ def _resolve_directory_path(path: str = "") -> Path:
 
 
 
-def _suspicious_document_write_reason(target_path: Path, content: str) -> str:
-    if target_path.suffix.lower() != ".koredoc":
+def _document_issue(target_path: Path, content: str) -> str:
+    if target_path.suffix.casefold() != ".koredoc":
         return ""
-
-    text = str(content or "")
-    lowered = text.lower()
-    record_block_like = "## record " in lowered or "### record " in lowered
-
-    if _REMAINING_RECORDS_RE.search(text):
-        return "contains a remaining-records summary instead of full output"
-    if _SAME_SCHEMA_RE.search(text):
-        return "contains a same-schema summary instead of full output"
-    if record_block_like and _SAMPLE_SNIPPET_RE.search(text):
-        return "contains sample snippet placeholder text"
-    if record_block_like and _PLACEHOLDER_RE.search(text):
-        return "contains placeholder text"
-    return ""
+    from agent.orchestration.planning import document_review
+    check = document_review.get()
+    return check(display_datauser_path(target_path), content) if check else ""
 
 
 # ====================================================================================================
@@ -120,12 +101,9 @@ def file_write(path: str, content: str, skip_content_guard: bool = False) -> str
         return f"Error: {err}"
     text_to_write = str(content)
     if not skip_content_guard:
-        reason = _suspicious_document_write_reason(target_path, text_to_write)
+        reason = _document_issue(target_path, text_to_write)
         if reason:
-            return (
-                f"Error: refusing to write suspicious placeholder content to {display_datauser_path(target_path)}; {reason}. "
-                "Use working_data_export or retrieve the real Working Data records first."
-            )
+            return f"Error: document review blocked the write. {reason}"
     target_path = write_text_file(target_path, text_to_write, ensure_trailing_newline=True)
     return f"Wrote {display_datauser_path(target_path)}"
 
@@ -388,21 +366,18 @@ def file_write_from_working_data(working_data_name: str, path: str, skip_content
     (e.g. a large page fetch that was auto-saved), to avoid putting large content into tool
     call arguments where JSON encoding can cause errors.
     """
-    from working_data import working_data_get
+    from working_data import get_working_data_value
 
-    content = working_data_get(working_data_name)
-    if "not found" in content.lower() and len(content) < 200:
+    content = get_working_data_value(working_data_name)
+    if content is None:
         return f"Error: Working Data item {working_data_name!r} does not exist"
     try:
         target_path = _resolve_file_path(path)
     except DataUserPathError as err:
         return f"Error: {err}"
     if not skip_content_guard:
-        reason = _suspicious_document_write_reason(target_path, content)
+        reason = _document_issue(target_path, content)
         if reason:
-            return (
-                f"Error: refusing to write suspicious placeholder content to {display_datauser_path(target_path)}; {reason}. "
-                "Use working_data_export or retrieve the real Working Data records first."
-            )
+            return f"Error: document review blocked the write. {reason}"
     target_path = write_text_file(target_path, content)
     return f"Wrote {display_datauser_path(target_path)} ({len(content):,} chars from Working Data item {working_data_name!r})"

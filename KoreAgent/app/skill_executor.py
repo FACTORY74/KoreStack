@@ -240,6 +240,15 @@ def _is_skill_error(result: object) -> bool:
 # MARK: EXECUTION (PUBLIC)
 # ====================================================================================================
 
+def python_execution_requested(prompt: str) -> bool:
+    """Only a leading execution directive grants permission for this request."""
+    return bool(re.match(
+        r"^(?:please[ \t]+)?(?:run|execute)[ \t]+(?:(?:this|the following)[ \t]+)?"
+        r"(?:python(?:[ \t]+(?:code|script))?|code)[ \t]*(?::|\r?\n)\s*\S",
+        prompt.lstrip(), re.IGNORECASE,
+    ))
+
+
 def execute_tool_call(
     tool_name: str,
     arguments: dict,
@@ -258,6 +267,8 @@ def execute_tool_call(
     """
     requested_tool_name = str(tool_name or "").strip()
     tool_name = requested_tool_name
+    if tool_name == "python_execute" and not python_execution_requested(user_prompt):
+        raise RuntimeError("Python execution requires an explicit 'Run Python:' request.")
 
     # The schema supplied to the model is deliberately conversation-specific.
     # Enforce that same boundary at dispatch time so a hallucinated (or stale)

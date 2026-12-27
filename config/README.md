@@ -5,7 +5,8 @@ Checked-in configuration for the suite. Services read it through `KoreCommon`; n
 | File | Purpose |
 |---|---|
 | `korestack_config.json` | Authoritative suite config: `paths` (including `dataroot`), `services.<name>` host, port and enablement, and MCP endpoints |
-| `koreagent_config.json` | KoreAgent bootstrap: LLM host URL, chat model, System One decision model, and context window |
+| `koreagent_config.json` | Agent context window and optional temperature and seed settings |
+| `korellm_config.json` | First-start provider URL and model selections. Once initialised, change them in KoreLLM rather than editing this file. |
 | `koreliveweb_config.json` | KoreLiveWeb search provider selection, provider settings, and optional API key |
 
 ## Ports

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Use the separately loaded Ollama System One model for structured decisions over text, JSON, or optional base64 images. This is a decision interface, not a chat model: provide named typed questions and use its probabilities or scores to support the normal chat model's response.
+Use KoreLLM's System One model for structured decisions over text, JSON, or optional base64 images. This is a decision interface, not a chat model: provide named typed questions and use its probabilities or scores to support the normal chat model's response.
 
 ## Interface
 

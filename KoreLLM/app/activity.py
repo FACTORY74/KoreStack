@@ -31,6 +31,12 @@ class Activity:
                 inputs BLOB NOT NULL, outputs BLOB
             )""")
             db.execute("PRAGMA foreign_keys=ON")
+            db.execute("""CREATE TABLE IF NOT EXISTS research_runs (
+                call_id INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+                mode TEXT, success INTEGER, tools INTEGER, tokens INTEGER, seconds REAL,
+                searches INTEGER, failed INTEGER, empty INTEGER, sources INTEGER,
+                questions INTEGER, covered INTEGER
+            )""")
             # There is no reliable finish time for an interrupted request.
             db.execute("UPDATE calls SET status='interrupted', ended=COALESCE(started,queued) WHERE ended IS NULL")
             db.execute("DELETE FROM calls WHERE ended < ?", (time.time() - max(WINDOWS),))
@@ -102,6 +108,15 @@ class Activity:
             self.warning = "Call history could not be updated. Measurements may be incomplete."
             logging.exception(self.warning)
 
+    def record_research(self, key, metrics):
+        """Attach aggregate metrics to the final call, sharing its retention and deletion."""
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            return bool(db.execute("""INSERT OR REPLACE INTO research_runs
+                SELECT id, :mode, :success, :tools, :tokens, :seconds, :searches, :failed, :empty,
+                       :sources, :questions, :covered FROM calls WHERE id=:key AND ended IS NOT NULL""",
+                dict(metrics, key=key)).rowcount)
+
     def snapshot(self, seconds):
         now = time.time()
         midnight = datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -109,7 +124,18 @@ class Activity:
             db.row_factory = sqlite3.Row
             rows = db.execute("""SELECT * FROM calls WHERE ended IS NULL OR ended>=?
                                  ORDER BY queued DESC,id DESC""", (min(midnight, now - seconds),))
-            return summarise(rows, now, seconds, midnight, self.warning)
+            result = summarise(rows, now, seconds, midnight, self.warning)
+            result["research"] = [dict(row) for row in db.execute("""
+                SELECT mode, count(*) AS runs, sum(success) AS completed,
+                       avg(CASE WHEN success THEN tools END) AS tools,
+                       avg(CASE WHEN success THEN tokens END) AS tokens,
+                       avg(CASE WHEN success THEN seconds END) AS seconds,
+                       avg(CASE WHEN success THEN sources END) AS sources,
+                       sum(searches) AS searches, sum(failed) AS failed, sum(empty) AS empty,
+                       sum(covered) AS covered, sum(questions) AS questions
+                FROM research_runs JOIN calls ON calls.id=research_runs.call_id
+                WHERE ended>=? GROUP BY mode ORDER BY mode""", (now - seconds,))]
+            return result
 
 
 def summarise(rows, now, seconds, midnight, warning=""):

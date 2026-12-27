@@ -21,7 +21,7 @@ import json
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from llm_hub import origin
+from korellm_client import origin
 
 
 # ====================================================================================================
@@ -92,7 +92,6 @@ def register_work_packet_routes(
                     state=packet["state"],
                     questions=packet["questions"],
                     images=packet.get("images"),
-                    model_name=model or None,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -120,7 +119,6 @@ def register_work_packet_routes(
 
         try:
             result = call_llm_chat(
-                model_name=model,
                 messages=[{"role": "user", "content": prompt_text}],
                 tools=None,
                 num_ctx=get_active_num_ctx(),

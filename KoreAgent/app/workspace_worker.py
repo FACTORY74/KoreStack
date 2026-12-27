@@ -27,10 +27,8 @@ def needs_split(row):
 
 
 def infer(task, row, messages, limit):
-    import llm_hub
+    import korellm_client
     from task_sources import _get
-    if not llm_hub.enabled():
-        raise RuntimeError("Workspace mode requires KoreLLM.")
     try:
         triggers = _get("korecron", "/api/triggers")["triggers"]
     except (OSError, ValueError, KeyError, RuntimeError):
@@ -57,12 +55,12 @@ def infer(task, row, messages, limit):
             "required": ["result"], "additionalProperties": False,
         }
     try:
-        return llm_hub.request("inference", "POST", dict(
+        return korellm_client.request("inference", "POST", dict(
             source="Persistent", job=f"{task['id']} / item {row['id']} / {row['kind']}",
             kind="chat", priority=4, opportunistic=True, messages=messages,
             format=response_format, options={"num_predict": limit}, timeout=90, queue_timeout=1,
         ), timeout=105)
-    except llm_hub.Deferred as exc:
+    except korellm_client.Deferred as exc:
         raise Deferred(str(exc)) from exc
 
 

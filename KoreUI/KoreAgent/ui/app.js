@@ -14,7 +14,7 @@ const SESSION_STORAGE_KEY   = "maf.activeSession";
 const INPUT_DRAFT_KEY       = "maf.inputDraft";
 const WRAP_STATE_KEY        = "maf.wrapState";
 let   _sessionId        = _restoreSessionId();  // mutable: /chat resume changes this
-const POLL_OLLAMA_MS    = 10_000;
+const POLL_LLM_MS       = 10_000;
 const POLL_QUEUE_MS     = 3_000;
 const POLL_TIMELINE_MS  = 30_000;
 const POLL_LATEST_LOG_MS = 15_000;   // fallback only - /logs/stream SSE handles normal case
@@ -65,7 +65,7 @@ let _logEventSource = null;
 let _inputHistory   = [];     // loaded per conversation from server on init or session switch
 let _historyIdx        = -1;     // -1 = not browsing history
 let _historyDraft      = null;   // unsent text preserved while browsing input history
-let _ollamaReachable   = true;   // updated by refreshOllamaStatus; used in submitPrompt
+let _llmReachable      = true;
 let _queueResizeObserver  = null;
 let _currentLogPath       = "";
 let _logScrollCtl      = null;
@@ -88,9 +88,9 @@ let _suggestBase  = "";   // portion of input before the completion token
 const $ = id => document.getElementById(id);
 
 const dom = {
-    ollamaHost:   () => $("ollama-host"),
-    ollamaModel:  () => $("ollama-model"),
-    ollamaCtx:    () => $("ollama-ctx"),
+    llmHost:      () => $("llm-host"),
+    llmModel:     () => $("llm-model"),
+    llmCtx:       () => $("llm-ctx"),
     log:          () => $("log-body"),
     chat:         () => $("chat-body"),
     chatTitle:    () => $("chat-panel-title"),
@@ -302,34 +302,15 @@ async function apiFetch(path, opts) {
 }
 
 // ====================================================================================================
-// MARK: OLLAMA STATUS
+// MARK: LLM STATUS
 // ====================================================================================================
 
-async function refreshOllamaStatus() {
-    const data = await apiFetch("/status/ollama");
-    if (!data) {
-        dom.ollamaHost().textContent  = "unreachable";
-        dom.ollamaModel().textContent = "";
-        dom.ollamaCtx().textContent   = "";
-        _ollamaReachable = false;
-        return;
-    }
-    // Update text BEFORE dot so the two are never mismatched.
-    const backend   = data.backend || "ollama";
-    const isLMStudio = backend === "lmstudio";
-    const rows  = data.rows || [];
-    const first = rows[0] || {};
-    // For Ollama: prefer the running model name from `ollama ps`.
-    // For LM Studio: `ollama ps` is unavailable; use the configured model name.
-    const modelName = isLMStudio ? (data.model || "") : ((first.name || "").trim() || data.model || "");
-    // For LM Studio the context window is set inside the LM Studio UI and cannot
-    // be read via API, so label it "local ctx" to make the distinction clear.
-    const ctxLabel  = isLMStudio ? "local ctx" : "ctx";
-    const ctxVal    = data.num_ctx ? data.num_ctx.toLocaleString() + " " + ctxLabel : "";
-    dom.ollamaHost().textContent  = (data.host || "") + " (" + backend + ")";
-    dom.ollamaModel().textContent = modelName;
-    dom.ollamaCtx().textContent   = ctxVal;
-    _ollamaReachable = true;
+async function refreshLlmStatus() {
+    const data = await apiFetch("/api/status/llm");
+    _llmReachable = Boolean(data?.llm_running);
+    dom.llmHost().textContent = _llmReachable ? `${data.host} (${data.backend})` : "unreachable";
+    dom.llmModel().textContent = data?.model || "";
+    dom.llmCtx().textContent = data?.num_ctx ? data.num_ctx.toLocaleString() + " ctx" : "";
 }
 
 // ====================================================================================================
@@ -455,14 +436,18 @@ function _logLineClass(text) {
     return "";
 }
 
-function appendLogLine(text) {
-    const el    = dom.log();
+function _logRow(text) {
     const div   = document.createElement("div");
     const t     = text ? text.trim() : "";
     div.className = "log-line " + _logLineClass(text);
     _prevLogWasSep = (t.startsWith("=") && t.endsWith("="));
     div.textContent = text;
-    el.appendChild(div);
+    return div;
+}
+
+function appendLogLine(text) {
+    const div = _logRow(text);
+    dom.log().appendChild(div);
     _logLines.push(div);
     // Trim excess only for aggregate live-stream mode; specific file views keep the full file.
     while (_logLineLimit > 0 && _logLines.length > _logLineLimit) {
@@ -472,10 +457,20 @@ function appendLogLine(text) {
     if (_logScrollCtl) _logScrollCtl.followSoon();
 }
 
-function clearLogLines() {
-    _logLines = [];
+function _showLogHistory(lines) {
+    const panel = dom.log();
+    const rows  = document.createDocumentFragment();
     _prevLogWasSep = false;
-    dom.log().innerHTML = "";
+    _logLines = [];
+    for (const text of lines) {
+        const row = _logRow(text);
+        rows.appendChild(row);
+        _logLines.push(row);
+    }
+    // One paint, already at the tail, even for a manually selected (paused) file.
+    panel.replaceChildren(rows);
+    panel.scrollTo({ top: panel.scrollHeight, behavior: "instant" });
+    panel.removeAttribute("aria-busy");
 }
 
 function _displayLogPath(path) {
@@ -493,65 +488,67 @@ function _setLogPanelTitle(path) {
 
 
 function startLogStream() {
-    if (_logEventSource) _logEventSource.close();
-    _currentLogPath = "";
-    _logLineLimit = MAX_LOG_LINES_LIVE;
-    _logEventSource = new EventSource(API_BASE + "/logs/stream");
-    _logEventSource.onmessage = e => {
-        try {
-            const data = JSON.parse(e.data);
-            // When the active log file changes, switch to tailing that file directly.
-            if (data.path && data.path !== _currentLogPath && _logScrollCtl && _logScrollCtl.live) {
-                _switchLogStream(data.path);
-                return;
-            }
-            if (data.path) {
-                _currentLogPath = data.path;
-                _setLogPanelTitle(data.path);
-            }
-            if (data.text !== undefined) appendLogLine(data.text);
-        } catch { appendLogLine(e.data); }
-    };
-    _logEventSource.onerror = () => {
-        // Reconnect after a short wait.
-        setTimeout(startLogStream, 3000);
-    };
+    _openLogStream("");
 }
 
-// ----------------------------------------------------------------------------------------------------
-
 function _switchLogStream(path) {
-    if (!path) return;
+    if (path && path !== _currentLogPath) _openLogStream(path);
+}
+
+function _openLogStream(path) {
+    _logEventSource?.close();
+    _logEventSource = null;
     _currentLogPath = path;
-    _logLineLimit = 0;
+    _logLineLimit   = path ? 0 : MAX_LOG_LINES_LIVE;
     _setLogPanelTitle(path);
 
-    clearLogLines();
-    if (_logEventSource) {
-        _logEventSource.close();
-        _logEventSource = null;
-    }
-    _logEventSource = new EventSource(API_BASE + "/logs/file?path=" + encodeURIComponent(path));
-    _logEventSource.onmessage = e => {
-        try {
-            const data = JSON.parse(e.data);
-            if (data.path) {
-                _currentLogPath = data.path;
-                _setLogPanelTitle(data.path);
-            }
-            if (data.text !== undefined) appendLogLine(data.text);
-        } catch { appendLogLine(e.data); }
+    const panel = dom.log();
+    panel.setAttribute("aria-busy", "true");
+    panel.textContent = "Loading...";
+    _logLines = [];
+
+    // Let the loading state paint before parsing and laying out a large snapshot.
+    requestAnimationFrame(() => {
+        if (_currentLogPath === path && !_logEventSource) _connectLogStream(path, panel);
+    });
+}
+
+function _connectLogStream(path, panel) {
+    const url = path ? "/logs/file?snapshot=true&path=" + encodeURIComponent(path)
+                     : "/logs/stream?snapshot=true";
+    const source = new EventSource(API_BASE + url);
+    _logEventSource = source;
+    source.onmessage = e => {
+        if (source !== _logEventSource) return;
+        const data = JSON.parse(e.data);
+        if (!path && data.path && _logScrollCtl?.live) {
+            _switchLogStream(data.path);
+            return;
+        }
+        if (data.type === "history") {
+            _showLogHistory(data.lines);
+        } else if (data.text !== undefined) {
+            appendLogLine(data.text);
+        }
     };
-    _logEventSource.onerror = () => {
-        // Let the latest-log poller reopen the active file if this connection drops.
-        _currentLogPath = "";
+    source.onerror = () => {
+        if (source !== _logEventSource) return;
+        // EventSource retries transient failures and sends a fresh snapshot.
+        if (source.readyState === EventSource.CLOSED) {
+            _currentLogPath = "";
+            panel.removeAttribute("aria-busy");
+            if (!_logLines.length) panel.textContent = "Unable to load log.";
+        } else if (panel.hasAttribute("aria-busy")) {
+            panel.textContent = "Reconnecting...";
+        }
     };
 }
 
 async function refreshLatestLogFile() {
     if (!_logScrollCtl || !_logScrollCtl.live) return;
-    const data = await apiFetch("/logs/latest");
-    if (!data || !data.path) return;
+    const source = _logEventSource;
+    const data   = await apiFetch("/logs/latest");
+    if (!data?.path || source !== _logEventSource || !_logScrollCtl.live) return;
     if (data.path === _currentLogPath) return;
     _switchLogStream(data.path);
 }
@@ -684,6 +681,20 @@ async function makePersistent() {
     window.location.assign("/tasks#delegate");
 }
 
+function responseMetrics(metrics) {
+    if (!metrics) return "Metrics unavailable";
+    const parts = [];
+    const input = metrics.context_tokens ?? metrics.tokens;
+    const speed = Number(metrics.tokens_per_second ?? metrics.tps);
+    if (Number.isFinite(input)) parts.push(input.toLocaleString("en-US") + " in");
+    if (Number.isFinite(metrics.completion_tokens)) {
+        parts.push(metrics.completion_tokens.toLocaleString("en-US") + " out");
+    }
+    if (Number.isFinite(speed) && speed > 0) parts.push(speed.toFixed(1) + " tok/s");
+    if (Number.isFinite(metrics.elapsed_ms)) parts.push((metrics.elapsed_ms / 1000).toFixed(1) + "s");
+    return parts.join(" | ") || "Metrics unavailable";
+}
+
 function appendChatMessage(role, text, meta) {
     const el    = dom.chat();
     const wrap  = document.createElement("div");
@@ -789,7 +800,7 @@ function listenRun(runId, sessionId) {
                 }
             } else if (ev.type === "response") {
                 removeThinking(runId);
-                const meta = ev.tokens ? ev.tokens.toLocaleString() + " ctx" + (ev.tps && ev.tps !== "0" ? " | " + ev.tps + " tok/s" : "") : "";
+                const meta = responseMetrics(ev);
                 const sessionSwitch = ev.session_switch;
                 if (sessionSwitch && typeof sessionSwitch.session_id === "string" && sessionSwitch.session_id.trim()) {
                     _applySessionSwitch(sessionSwitch.session_id, sessionSwitch.name || "").then(() => {
@@ -843,7 +854,7 @@ function _renderSessionTurns(turns) {
         if (turn.role === "user") {
             appendChatMessage("user", turn.content);
         } else if (turn.role === "assistant") {
-            appendChatMessage("agent", turn.content);
+            appendChatMessage("agent", turn.content, responseMetrics(turn.telemetry));
         }
     }
 }
@@ -927,11 +938,10 @@ function submitPrompt() {
     if (!text) return;
     _hideSuggest();
 
-    // Slash commands are handled directly by the server and don't need Ollama - always allow.
-    // Real prompts are discarded with a message if Ollama is unreachable.
+    // Slash commands are handled directly by the server and don't need inference.
     const isSlash = text.startsWith("/");
-    if (!isSlash && !_ollamaReachable) {
-        appendChatMessage("agent", "[Ollama is unreachable - prompt discarded]");
+    if (!isSlash && !_llmReachable) {
+        appendChatMessage("agent", "[Inference unavailable - prompt discarded]");
         dom.input().value = "";
         return;
     }
@@ -1240,12 +1250,12 @@ function _resizeTextarea() {
 // ====================================================================================================
 
 function startPolling() {
-    refreshOllamaStatus();
+    refreshLlmStatus();
     refreshQueue();
     refreshLatestLogFile();
     _loadCompletions();
 
-    setInterval(refreshOllamaStatus,  POLL_OLLAMA_MS);
+    setInterval(refreshLlmStatus,     POLL_LLM_MS);
     setInterval(refreshQueue,         POLL_QUEUE_MS);
     setInterval(refreshLatestLogFile, POLL_LATEST_LOG_MS);
     setInterval(_loadCompletions,     30_000);
@@ -1263,9 +1273,9 @@ function init() {
         brandLabel:     "KoreAgent",
         brandIcon:      "koreagent",
         chips: [
-            { label: "Host",    value: "", valueId: "ollama-host",  tone: "info" },
-            { label: "Model",   value: "", valueId: "ollama-model", tone: "info" },
-            { label: "Context", value: "", valueId: "ollama-ctx",   tone: "info" },
+            { label: "Host",    value: "", valueId: "llm-host",  tone: "info" },
+            { label: "Model",   value: "", valueId: "llm-model", tone: "info" },
+            { label: "Context", value: "", valueId: "llm-ctx",   tone: "info" },
         ],
         actions: [
             { kind: "tag", id: "btn-tasks", action: "tasks", label: "persistent tasks", className: "kcui-tag kcui-tag--purple" },

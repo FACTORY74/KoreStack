@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provide runtime system information including OS name, Python and Ollama versions, RAM usage, and disk usage. Use it for a current machine, hardware, runtime, or resource reading. Do not use it for web or file queries.
+Provide runtime system information including OS name, Python version, RAM usage, and disk usage. Use it for a current machine, hardware, runtime, or resource reading. Do not use it for web or file queries.
 
 ## Interface
 

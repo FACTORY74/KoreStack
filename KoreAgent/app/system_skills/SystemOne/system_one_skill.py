@@ -1,7 +1,7 @@
 # ====================================================================================================
 # MARK: OVERVIEW
 # ====================================================================================================
-# Built-in agent tool for typed Ollama System One decisions. It intentionally exposes a compact
+# Built-in agent tool for typed KoreLLM System One decisions. It intentionally exposes a compact
 # boundary: the chat model supplies a state and explicit question schema, while Clef returns the
 # scored answers without producing conversational text.
 # ====================================================================================================
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from llm_client import call_system_one
+from korellm_client import call_system_one
 
 
 # ====================================================================================================

@@ -47,7 +47,6 @@
 # - _build_prompt: Implements the  build prompt operation for this module.
 # - _build_conversation_history: Builds bounded historical messages for the current turn.
 # - _invalid_model_response_reason: Returns the reason a model response cannot be persisted.
-# - _normalise_strict_json_response: Removes model prose from an explicitly JSON-only response.
 # - _handle_compress_needed: Implements the  handle compress needed operation for this module.
 # - _handle_event: Implements the  handle event operation for this module.
 # - start_koreconv_loop: Starts koreconv loop for this module.
@@ -80,7 +79,7 @@ from context_compactor import compact_summary_text
 from context_compactor import select_compaction_batch
 from context_compactor import split_messages_for_compaction
 from input_layer.slash_processing import process_slash_prompt
-from llm_client import call_llm_chat
+from korellm_client import call_llm_chat
 from sessions.session_factory import make_task_session
 from working_data import build_persisted_working_data_payload
 from working_data import coerce_persisted_working_data_payload
@@ -104,10 +103,6 @@ _KORECODE_INTERNAL_SENDER = "__korecode_internal__"
 _COMPACTION_STATUS_TAG  = "[compacting]"
 _COMPACTION_THRESHOLD   = 0.80
 _PLACEHOLDER_OUTPUT_RE  = re.compile(r"(?:<unused\d+>){4,}", re.IGNORECASE)
-_STRICT_JSON_REQUEST_RE = re.compile(
-    r"\b(?:just|only)\s+(?:the\s+)?json\b|\bno\s+(?:explanations|preamble|markdown)\b",
-    re.IGNORECASE,
-)
 
 
 def _invalid_model_response_reason(response: str) -> str | None:
@@ -118,21 +113,6 @@ def _invalid_model_response_reason(response: str) -> str | None:
     if _PLACEHOLDER_OUTPUT_RE.search(content):
         return "placeholder-token output"
     return None
-
-
-def _normalise_strict_json_response(prompt: str, response: str) -> str:
-    """Return JSON alone when the inbound prompt explicitly forbids surrounding prose."""
-    if not _STRICT_JSON_REQUEST_RE.search(prompt):
-        return response
-    match     = re.search(r"```(?:json)?\s*(.*?)\s*```", response, flags=re.IGNORECASE | re.DOTALL)
-    candidate = match.group(1) if match else response.strip()
-    try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError:
-        return response
-    if not isinstance(parsed, (dict, list)):
-        return response
-    return json.dumps(parsed, ensure_ascii=False, indent=2)
 
 
 def _latest_message(messages: list[dict]) -> dict | None:
@@ -560,7 +540,6 @@ def _handle_compress_needed(
 
     try:
         result = call_llm_chat(
-            model_name = config.resolved_model,
             messages   = build_compaction_messages(previous_summary, archived_messages),
             tools      = None,
             num_ctx    = compaction_ctx,
@@ -824,10 +803,6 @@ def _handle_event(
                 token_pressure       = token_pressure,
             )
             reply                   = response.strip()
-            normalised_reply        = _normalise_strict_json_response(inbound_prompt, reply)
-            if normalised_reply != reply:
-                push_log_line(f"[KORECHAT] Conv {conv_id}: removed prose around an explicitly JSON-only response")
-                reply = normalised_reply
             invalid_response_reason = _invalid_model_response_reason(reply)
             tps_str                 = f"{tps:.1f}" if tps > 0 else "0"
             push_log_line(

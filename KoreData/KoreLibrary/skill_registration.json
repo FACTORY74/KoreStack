@@ -1,81 +1,122 @@
 {
-    "schema_version":  2,
-    "service":  "korelibrary",
-    "service_label":  "KoreLibrary",
-    "skills":  [
-                   {
-                       "name":  "korelibrary",
-                       "purpose":  "KoreLibrary tools.",
-                       "selection_description":  "Research books, compare passages and cite exact quotations from local library collections.",
-                       "tools":  [
-                                     {
-                                         "name":  "korelibrary_search",
-                                         "purpose":  "Rank books by text and filters. Supply book_id instead of filters to retrieve multiple passages containing query terms in one work. Cite the returned quote, citation and passage_url, not the highlighted snippet.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "q":  {
-                                                                                         "type":  "string"
-                                                                                     },
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  50
-                                                                                         },
-                                                                               "catalog":  {
-                                                                                               "type":  "string"
-                                                                                           },
-                                                                               "catalogs": {"type":"array","items":{"type":"string"}},
-                                                                               "author": {"type":"string"},
-                                                                               "genre": {"type":"string"},
-                                                                               "subject": {"type":"string"},
-                                                                               "century": {"type":"integer"},
-                                                                               "book_id": {"type":"string","description":"Collection-qualified route_id, e.g. local:1"}
-                                                                           },
-                                                            "required":  [
-                                                                             "q"
-                                                                         ]
-                                                        },
-                                         "returns":  "Books or passages with book_url, chapter_url where known, passage_url, exact quote and chunk offsets for verification. Metadata-only matches are not evidence.",
-                                         "invoke_path":  "/api/skills/korelibrary_search/invoke"
-                                     },
-                                     {
-                                         "name": "korelibrary_collection_review",
-                                         "purpose": "List library collections, or give a catalog ID for quality issues and overlaps. Supply exact author name and language to check the local Gutenberg catalogue for missing editions. Offer the returned build_url for review; never claim a book was imported.",
-                                         "parameters": {
-                                             "type": "object",
-                                             "properties": {
-                                                 "catalog": {"type":"string"},
-                                                 "author": {"type":"string","description":"Exact Gutenberg name, e.g. Charles Dickens"},
-                                                 "language": {"type":"string","default":"en"},
-                                                 "limit": {"type":"integer","default":30}
-                                             }
-                                         },
-                                         "returns": "Collections or an advisory quality report with possible overlaps, edition candidates and review links. Not a write operation.",
-                                         "invoke_path": "/api/skills/korelibrary_collection_review/invoke"
-                                     },
-                                     {
-                                         "name":  "korelibrary_books_list",
-                                         "purpose":  "List KoreLibrary book metadata.",
-                                         "parameters":  {
-                                                            "type":  "object",
-                                                            "properties":  {
-                                                                               "limit":  {
-                                                                                             "type":  "integer",
-                                                                                             "default":  100
-                                                                                         },
-                                                                               "offset":  {
-                                                                                              "type":  "integer",
-                                                                                              "default":  0
-                                                                                          },
-                                                                               "catalog":  {
-                                                                                               "type":  "string"
-                                                                                           }
-                                                                           }
-                                                        },
-                                         "returns":  "A page of book metadata.",
-                                         "invoke_path":  "/api/skills/korelibrary_books_list/invoke"
-                                     }
-                                 ]
-                   }
-               ]
+    "schema_version": 2,
+    "service": "korelibrary",
+    "service_label": "KoreLibrary",
+    "skills": [
+        {
+            "name": "korelibrary",
+            "purpose": "Search local books and cited passages by text or metadata. Review collection coverage and editions.",
+            "selection_description": "Search local books and cited passages by text or metadata. Review collection coverage and editions.",
+            "tools": [
+                {
+                    "name": "korelibrary_search",
+                    "purpose": "Rank books by text and filters. Supply book_id instead of filters to retrieve multiple passages containing query terms in one work. Cite the returned quote, citation and passage_url, not the highlighted snippet.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "q": {
+                                "type": "string",
+                                "description": "Search terms for this collection."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 50,
+                                "description": "Maximum results to return."
+                            },
+                            "catalog": {
+                                "type": "string",
+                                "description": "Optional collection identifier."
+                            },
+                            "catalogs": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Optional list of collection identifiers."
+                            },
+                            "author": {
+                                "type": "string",
+                                "description": "Filter by author."
+                            },
+                            "genre": {
+                                "type": "string",
+                                "description": "Filter by genre."
+                            },
+                            "subject": {
+                                "type": "string",
+                                "description": "Filter by subject."
+                            },
+                            "century": {
+                                "type": "integer",
+                                "description": "Filter by publication century."
+                            },
+                            "book_id": {
+                                "type": "string",
+                                "description": "Use route_id to search passages within one book instead of filtering the collection."
+                            }
+                        },
+                        "required": [
+                            "q"
+                        ]
+                    },
+                    "returns": "Books or passages with book_url, chapter_url where known, passage_url, exact quote and chunk offsets for verification. Metadata-only matches are not evidence.",
+                    "invoke_path": "/api/skills/korelibrary_search/invoke"
+                },
+                {
+                    "name": "korelibrary_collection_review",
+                    "purpose": "List library collections, or give a catalog ID for quality issues and overlaps. Supply exact author name and language to check the local Gutenberg catalogue for missing editions. Offer the returned build_url for review; never claim a book was imported.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "catalog": {
+                                "type": "string",
+                                "description": "Optional collection identifier."
+                            },
+                            "author": {
+                                "type": "string",
+                                "description": "Filter by author."
+                            },
+                            "language": {
+                                "type": "string",
+                                "default": "en",
+                                "description": "Filter by language."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "default": 30,
+                                "description": "Maximum results to return."
+                            }
+                        }
+                    },
+                    "returns": "Collections or an advisory quality report with possible overlaps, edition candidates and review links. Not a write operation.",
+                    "invoke_path": "/api/skills/korelibrary_collection_review/invoke"
+                },
+                {
+                    "name": "korelibrary_books_list",
+                    "purpose": "List KoreLibrary book metadata.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "limit": {
+                                "type": "integer",
+                                "default": 100,
+                                "description": "Maximum results to return."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "default": 0,
+                                "description": "Number of records to skip."
+                            },
+                            "catalog": {
+                                "type": "string",
+                                "description": "Optional collection identifier."
+                            }
+                        }
+                    },
+                    "returns": "A page of book metadata.",
+                    "invoke_path": "/api/skills/korelibrary_books_list/invoke"
+                }
+            ]
+        }
+    ]
 }

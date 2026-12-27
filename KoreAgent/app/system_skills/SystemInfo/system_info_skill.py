@@ -5,7 +5,7 @@
 #
 # Provides a callable tool function the model can invoke when a user prompt requires
 # information about the runtime environment:
-#   - get_system_info_dict()    -- returns OS, Python/Ollama versions, RAM and disk usage as a
+#   - get_system_info_dict()    -- returns OS, Python version, RAM and disk usage as a
 #                                  structured dict.
 #
 # get_system_info_string() is an internal formatting helper (not a callable tool) used by
@@ -25,7 +25,6 @@
 # Function inventory:
 # - _get_python_version: Implements the  get python version operation for this module.
 # - _get_os_name: Implements the  get os name operation for this module.
-# - _get_ollama_version: Implements the  get ollama version operation for this module.
 # - _format_bytes: Implements the  format bytes operation for this module.
 # - _get_memory_usage_bytes: Implements the  get memory usage bytes operation for this module.
 # - _get_disk_usage_bytes: Implements the  get disk usage bytes operation for this module.
@@ -41,13 +40,10 @@
 # ====================================================================================================
 import datetime
 import os
-import re
 import shutil
-import subprocess
 import sys
 import platform
 from pathlib import Path
-from functools import lru_cache
 
 from utils.suite_version import SUITE_VERSION as _FRAMEWORK_VERSION
 
@@ -85,34 +81,6 @@ def _get_os_name() -> str:
     return "unknown"
 
 
-# ----------------------------------------------------------------------------------------------------
-def _hidden_windows_creation_flags() -> int:
-    """Suppress a transient console when a system-information probe runs on Windows."""
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-
-
-# ----------------------------------------------------------------------------------------------------
-@lru_cache(maxsize=1)
-def _get_ollama_version() -> str:
-    try:
-        result = subprocess.run(
-            ["ollama", "--version"],
-            capture_output = True,
-            text           = True,
-            check          = False,
-            creationflags  = _hidden_windows_creation_flags(),
-        )
-        raw_output = f"{result.stdout} {result.stderr}".strip()
-        if result.returncode != 0:
-            return "unknown"
-
-        match = re.search(r"(\d+\.\d+\.\d+)", raw_output)
-        if match:
-            return match.group(1)
-
-        return raw_output or "unknown"
-    except Exception:
-        return "unknown"
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -179,7 +147,6 @@ def get_system_info_dict() -> dict:
     Keys and types:
       os               (str)   - OS name, e.g. "Windows"
       python_version   (str)   - Python version string, e.g. "3.10.11"
-      ollama_version   (str)   - Ollama version string, e.g. "0.18.0"
       ram_used_gb      (float) - RAM in use, GiB rounded to 2 dp
       ram_available_gb (float) - RAM free, GiB rounded to 2 dp
       disk_used_gb     (float) - Disk used, GiB rounded to 2 dp
@@ -197,7 +164,6 @@ def get_system_info_dict() -> dict:
         "framework_version": _FRAMEWORK_VERSION,
         "os":                _get_os_name(),
         "python_version":    _get_python_version(),
-        "ollama_version":    _get_ollama_version(),
         "ram_used_gb":       _to_gb(ram_used_bytes),
         "ram_available_gb":  _to_gb(ram_available_bytes),
         "disk_used_gb":      _to_gb(disk_used_bytes),
@@ -216,7 +182,7 @@ def get_system_info_string() -> str:
     """
     d = get_system_info_dict()
     return (
-        f"System info: framework={d['framework_version']}; os={d['os']}; python={d['python_version']}; ollama={d['ollama_version']}; "
+        f"System info: framework={d['framework_version']}; os={d['os']}; python={d['python_version']}; "
         f"ram_used={d['ram_used_gb']} GiB; ram_available={d['ram_available_gb']} GiB; "
         f"disk_used={d['disk_used_gb']} GiB; disk_available={d['disk_available_gb']} GiB"
     )
@@ -231,5 +197,5 @@ def get_static_system_info_string() -> str:
     d    = get_system_info_dict()
     date = datetime.date.today().isoformat()
     return (
-        f"System info: framework={d['framework_version']}; os={d['os']}; python={d['python_version']}; ollama={d['ollama_version']}; date={date}"
+        f"System info: framework={d['framework_version']}; os={d['os']}; python={d['python_version']}; date={date}"
     )

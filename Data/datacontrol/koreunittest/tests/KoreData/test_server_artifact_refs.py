@@ -23,6 +23,7 @@
 # ====================================================================================================
 
 import sys
+import json
 import tempfile
 import os
 from pathlib import Path
@@ -41,6 +42,49 @@ from app import server  # noqa: E402
 
 
 class ArtifactRefTests(unittest.IsolatedAsyncioTestCase):
+    def test_feed_exclusion_warning_does_not_rewrite_queries(self) -> None:
+        for query, expected in (("a OR b NOT c", True), ("(a OR b) NOT c", False), ('"a or b" NOT c', False)):
+            raw = dict(query=query, domains_searched=["feeds"], warnings=[], results=[])
+            tool = server._search_tool_result(raw)
+            self.assertEqual(expected, bool(tool["warnings"]))
+            self.assertEqual(query, tool["query"])
+            self.assertEqual([], raw["warnings"])
+
+    def test_research_manifests_match_domains_and_keep_writes_separate(self) -> None:
+        skills = {}
+        for name in ("KoreDataGateway", "KoreGraph"):
+            path = SERVICE_ROOT.parent / name / "skill_registration.json"
+            for skill in json.loads(path.read_text(encoding="utf-8"))["skills"]:
+                skills[skill["name"]] = {tool["name"]: tool for tool in skill["tools"]}
+        search = skills["koredatagateway"]["koredata_search"]
+        props = search["parameters"]["properties"]
+        self.assertEqual(list(server.SEARCH_DOMAINS), props["domains"]["items"]["enum"])
+        self.assertTrue(all(prop.get("description") for prop in props.values()))
+        self.assertIn("koredata_get_full_text", skills["koredatagateway"])
+        self.assertIn("koredata_update_library_book", skills["korelibrary_edit"])
+        self.assertIn("graph_connection_delete", skills["koregraph_edit"])
+        self.assertFalse(set(skills["koregraph"]) & set(skills["koregraph_edit"]))
+        self.assertFalse(set(skills["koredatagateway"]) & set(skills["korelibrary_edit"]))
+
+    def test_search_tools_keep_evidence_and_failure_metadata_without_duplicate_rows(self) -> None:
+        rows = [
+            dict(domain="reference", artifact_ref="reference_article|title=A", snippet="a" * 900, summary="full"),
+            dict(domain="graph", start="a", connection="relates", end="b"),
+            dict(domain="library", route_id="book", citation="page", offset_chars=150, quote="quote"),
+        ]
+        payload = dict(results=rows, results_by_domain={"reference": rows[:1]}, status="partial",
+                       domain_statuses={"feeds": {"status": "error", "error": "offline"}, "library": {"status": "ok"}},
+                       warnings=["offline"], result_counts_by_domain={"reference": 1, "feeds": 0})
+        compact = server._search_tool_result(payload)
+        self.assertNotIn("results_by_domain", compact)
+        self.assertEqual(3, compact["returned"])
+        self.assertEqual({"library", "graph", "text"}, set(compact["follow_up"]))
+        self.assertEqual("offline", compact["domain_statuses"]["feeds"]["error"])
+        self.assertEqual(rows[1:], compact["results"][1:])
+        self.assertEqual(400, len(compact["results"][0]["snippet"]))
+        self.assertEqual(900, len(payload["results_by_domain"]["reference"][0]["snippet"]))
+        self.assertEqual("full", rows[0]["summary"])
+
     async def test_recent_search_enforces_exact_published_at_boundary(self) -> None:
         now = datetime.now(timezone.utc)
         original = server.api_search
@@ -53,6 +97,7 @@ class ArtifactRefTests(unittest.IsolatedAsyncioTestCase):
                 "query": request.query,
                 "results": [
                     {"title": "Fresh", "published_at": (now - timedelta(hours=1)).isoformat()},
+                    {"title": "Future", "published_at": (now + timedelta(hours=1)).isoformat()},
                     {"title": "Stale", "published_at": (now - timedelta(hours=49)).isoformat()},
                     {"title": "Unknown date", "published_at": ""},
                 ],

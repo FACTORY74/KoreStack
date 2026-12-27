@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "KoreAgent" / "app")]
 os.environ.setdefault("KORESTACK_ROOT", str(ROOT))
 
-import llm_hub
+import korellm_client
 from persistent_tasks import TaskRequest, TaskStore
 from task_workspace import digest, sources
 from workspace_worker import infer
@@ -24,7 +24,7 @@ def run(folder, label, model, brief, wait, records):
     calls = []
 
     def measured(task, row, messages, limit):
-        if llm_hub.request("config").get("chat_model") != model:
+        if korellm_client.request("config").get("chat_model") != model:
             raise SystemExit("The configured model changed. Stop rather than mix model measurements.")
         before = time.monotonic()
         reply = infer(task, row, messages, limit)
@@ -58,8 +58,8 @@ def main():
     parser.add_argument("--reverse", action="store_true", help="Run the structured arm first")
     parser.add_argument("--seconds", default=1800, type=int, help="Elapsed allowance per arm")
     args = parser.parse_args()
-    llm_hub.configure("")
-    model = llm_hub.request("config")["chat_model"]
+    korellm_client.configure()
+    model = korellm_client.request("config")["chat_model"]
     brief = json.loads(args.brief.read_text(encoding="utf-8-sig"))
     brief.setdefault("interval", 1)
     brief.setdefault("max_total_tokens", 50000)

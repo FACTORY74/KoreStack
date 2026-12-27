@@ -1,9 +1,5 @@
 {
-  "model": "hf.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF:MXFP4",
-  "system_one_model": "clef-flash:latest",
   "ctx": 100000,
-  "max_predict": 4096,
-  "llmhost": "http://localhost:11434",
   "temperature": 0.8,
   "temperature_enabled": false,
   "seed": 0,

@@ -1,0 +1,11 @@
+{
+  "skill_name": "DateTime Skill",
+  "relative_path": "app/system_skills/DateTime/skill.md",
+  "purpose": "Read the computer clock to report the current local time, calendar date or day of the week. Select only if answering the request depends on knowing what time or day it is right now.",
+  "module": "KoreAgent2/app/system_skills/DateTime/datetime_skill.py",
+  "functions": [
+    "get_datetime_data()"
+  ],
+  "param_descriptions": {},
+  "is_system_skill": true
+}

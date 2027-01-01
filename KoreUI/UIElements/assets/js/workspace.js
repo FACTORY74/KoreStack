@@ -64,7 +64,7 @@ class WorkspaceLayout {
   }
 
   init() {
-    this.captureBaseTracks();
+    if (!this.isResponsiveDisabled()) this.captureBaseTracks();
     this.bindSplitters();
     this.reapply();
     window.addEventListener('resize', this._resizeHandler);
@@ -103,10 +103,9 @@ class WorkspaceLayout {
       const tracks = [...startTracks];
       const minBefore = this.getTrackMin(axis, beforeIndex);
       const minAfter = this.getTrackMin(axis, afterIndex);
-      const proposedBefore = Math.max(minBefore, startTracks[beforeIndex] + delta);
-      const proposedAfter = Math.max(minAfter, startTracks[afterIndex] - delta);
-      tracks[beforeIndex] = proposedBefore;
-      tracks[afterIndex] = proposedAfter;
+      const total = startTracks[beforeIndex] + startTracks[afterIndex];
+      tracks[beforeIndex] = Math.max(minBefore, Math.min(total - minAfter, startTracks[beforeIndex] + delta));
+      tracks[afterIndex]  = total - tracks[beforeIndex];
       this.applyTracks(axis, tracks);
       this.saveFractions(axis, tracks);
     };
@@ -205,13 +204,15 @@ class WorkspaceLayout {
     const target = available > minimumSum ? available : minimumSum;
 
     let used = 0;
+    let remainingMin = minimumSum;
     for (let index = 0; index < contentTracks.length; index += 1) {
       const trackIndex = contentTracks[index];
       const min = mins[index] ?? 48;
+      remainingMin -= min;
       if (index === contentTracks.length - 1) {
         baseTracks[trackIndex] = Math.max(min, target - used);
       } else {
-        const size = Math.max(min, Math.round((fractions[index] || 0) * target));
+        const size = Math.min(target - used - remainingMin, Math.max(min, Math.round((fractions[index] || 0) * target)));
         baseTracks[trackIndex] = size;
         used += size;
       }
@@ -226,6 +227,7 @@ class WorkspaceLayout {
       this.element.style.removeProperty('grid-template-rows');
       return;
     }
+    if (!this.baseColumns.length && !this.baseRows.length) this.captureBaseTracks();
     this.reapplyAxis('columns');
     this.reapplyAxis('rows');
   }

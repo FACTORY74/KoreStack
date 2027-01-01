@@ -30,7 +30,7 @@
 .ktopbar-main {
 	display: flex;
 	align-items: stretch;
-	min-width: 0;
+	min-width: max-content;
 	flex: 1 1 auto;
 }
 

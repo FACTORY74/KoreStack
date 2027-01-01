@@ -53,8 +53,9 @@ _PROFILE_DEFAULTS: dict[str, str] = {
 }
 _FALLBACK_PROFILE = "external"
 
+AGENT_VERSIONS = {"agent": 1, "agent2": 2}
 _CLAIMABLE_EVENT_TYPES: dict[str, tuple[str, ...]] = {
-    "agent":     ("response_needed", "compress_needed", "conversation_closed"),
+    **dict.fromkeys(AGENT_VERSIONS, ("response_needed", "compress_needed", "conversation_closed")),
     "korecomms": ("outbound_ready", "conversation_deleted"),
 }
 

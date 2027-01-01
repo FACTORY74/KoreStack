@@ -101,6 +101,8 @@
   --kcui-action-restart: #7ab7ff;
 
   --kcui-service-koreagent:       #66f0c9;
+  --kcui-service-koreagent2:      #ffab91;
+  --kcui-service-koredirect:      #5cdad0;
   --kcui-service-korellm:         #e59aff;
   --kcui-service-koreagentnetwork: #ff9138;
   --kcui-service-korechat:        #59d7ff;

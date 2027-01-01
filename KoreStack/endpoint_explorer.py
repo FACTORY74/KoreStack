@@ -31,7 +31,8 @@ DEFAULT_TIMEOUT = 2.5
 SERVICE_LABELS: dict[str, str] = {
     "korestack":         "KoreStack",
     "korellm":           "KoreLLM",
-    "koreagent":         "KoreAgent",
+    "koredirect":        "KoreDirect",
+    "koreagent2":        "KoreAgent2",
     "korechat":          "KoreChat",
     "koredatagateway":   "KoreDataGateway",
     "korefeed":          "KoreFeed",
@@ -51,7 +52,8 @@ SERVICE_LABELS: dict[str, str] = {
 SERVICE_ORDER = [
     "korestack",
     "korellm",
-    "koreagent",
+    "koredirect",
+    "koreagent2",
     "korechat",
     "koredatagateway",
     "korefeed",

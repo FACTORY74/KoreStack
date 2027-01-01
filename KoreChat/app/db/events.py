@@ -35,6 +35,7 @@ from .common import _conn
 from .common import _now
 from .common import _row_to_dict
 from .common import CLAIM_TIMEOUT_SECS
+from .common import AGENT_VERSIONS
 from .messages import _conversation_has_unanswered_inbound_tx
 
 
@@ -61,11 +62,18 @@ def event_claim_next(claimed_by: str) -> dict | None:
     now             = _now()
     claimable_types = _claimable_event_types_for_consumer(claimed_by)
     type_clause     = " AND event_type != 'conversation_deleted'"
-    type_params: list[str] = []
+    type_params: list[str | int] = []
     if claimable_types:
         placeholders = ", ".join("?" for _ in claimable_types)
         type_clause  = f" AND event_type IN ({placeholders})"
         type_params  = list(claimable_types)
+    agent_version = AGENT_VERSIONS.get(claimed_by.strip().lower())
+    if agent_version is not None:
+        type_clause += """ AND EXISTS (
+            SELECT 1 FROM conversations c
+            WHERE c.id = events.conversation_id AND c.agent_version = ?
+        )"""
+        type_params.append(agent_version)
     with _conn() as connection:
         # Claim under an immediate transaction so two consumers cannot observe the
         # same pending row and both proceed as if they own it.
@@ -116,10 +124,18 @@ def event_claim_next(claimed_by: str) -> dict | None:
     return _row_to_dict(updated)
 
 
-def event_complete(event_id: int, status: str = "completed") -> dict | None:
+def event_complete(event_id: int, status: str = "completed", agent_version: int | None = None) -> dict | None:
     now = _now()
     with _conn() as connection:
-        connection.execute("UPDATE events SET status=?, completed_at=? WHERE id=?", (status, now, event_id))
+        updated = connection.execute(
+            """UPDATE events SET status=?, completed_at=? WHERE id=?
+               AND (? IS NULL OR EXISTS (
+                   SELECT 1 FROM conversations c WHERE c.id=events.conversation_id AND c.agent_version=?
+               ))""",
+            (status, now, event_id, agent_version, agent_version),
+        )
+        if not updated.rowcount:
+            return None
         row = connection.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
     return _row_to_dict(row) if row else None
 
@@ -156,7 +172,10 @@ def release_stale_claims() -> int:
         return cur.rowcount
 
 
-def event_list(conversation_id: int | None = None, status: str | None = None, limit: int = 200) -> list[dict]:
+def event_list(
+    conversation_id: int | None = None, status: str | None = None, limit: int = 200,
+    agent_version: int | None = None,
+) -> list[dict]:
     clauses: list[str] = []
     params: list = []
     if conversation_id is not None:
@@ -165,6 +184,9 @@ def event_list(conversation_id: int | None = None, status: str | None = None, li
     if status is not None:
         clauses.append("status = ?")
         params.append(status)
+    if agent_version is not None:
+        clauses.append("EXISTS (SELECT 1 FROM conversations c WHERE c.id=events.conversation_id AND c.agent_version=?)")
+        params.append(agent_version)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     params.append(limit)
     with _conn() as connection:

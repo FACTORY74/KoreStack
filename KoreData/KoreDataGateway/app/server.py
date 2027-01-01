@@ -122,6 +122,7 @@ from app.gateway_search import run_search as _run_search
 from app.gateway_api import FullTextRequest as _FullTextRequest
 from app.gateway_api import SearchRequest as _SearchRequest
 from app.gateway_api import register_gateway_api_routes
+from app.coverage import register_coverage
 from app.saved_searches import delete_saved_searches as _delete_saved_searches
 from app.saved_searches import find_saved_search as _find_saved_search
 from app.saved_searches import load_saved_searches as _load_saved_searches
@@ -1059,6 +1060,7 @@ async def koredata_get_full_text(refid: str) -> dict:
     return {"error": f"Unsupported artifact ref kind: {kind!r}"}
 
 
+register_coverage(app, lambda: _ui_service_cards)
 register_gateway_api_routes(
     app,
     search        = api_search,

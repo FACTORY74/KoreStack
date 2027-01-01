@@ -59,7 +59,7 @@ def default_network() -> dict:
                 "position": {"x": 90, "y": 130},
                 "inputs":   [],
                 "outputs":  [{"name": "status"}, {"name": "model"}],
-                "code":     'status = api_get("koreagent", "/status")\noutputs["status"] = status\noutputs["model"] = status.get("runtime", {}).get("model")',
+                "code":     'status = api_get("koreagent2", "/status")\noutputs["status"] = status\noutputs["model"] = status.get("runtime", {}).get("model")',
             },
             {
                 "id":       "status_summary",

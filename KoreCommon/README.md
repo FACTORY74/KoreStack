@@ -13,7 +13,7 @@ Without KoreCommon, each subsystem would duplicate the same suite-level plumbing
 | `suite_paths.py`, `suite_config.py` | Suite root, data root, datacontrol and datauser paths, and the shared config loader |
 | `datauser_fs.py`, `datauser_script_runner.py` | User-space file access and script running |
 | `service_app.py`, `service_logging.py` | Common FastAPI app setup, `/status`, and logging |
-| `endpoint_manifest.py`, `skill_service.py`, `skill_registration.py` | Endpoint and skill manifests that services publish to KoreAgent |
+| `endpoint_manifest.py`, `skill_service.py`, `skill_registration.py` | Endpoint and skill manifests that services publish to KoreAgent2 |
 | `stack_watchdog.py` | Supervision helper used by KoreStack |
 | `dbutil.py`, `compress.py` | Database and compression helpers |
 

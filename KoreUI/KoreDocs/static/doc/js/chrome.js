@@ -5,7 +5,6 @@ export function initChrome() {
     app:        'koredoc',
     overline: 'Document Editor',
     brandLabel: 'KoreDoc',
-    brandIcon: 'koredoc',
     urls:       window.__koreSuiteUrls || {},
   });
 

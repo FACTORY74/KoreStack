@@ -5,7 +5,7 @@ KoreTest2 is the system-test subsystem. It runs prompts and commands against the
 ## Role in the suite
 
 - **Drives KoreAgent** with the prompts in each case through the same API users call.
-- **Judges answers** with the System One model through KoreAgent's `POST /api/work-packet`.
+- **Judges answers** with the System One model through KoreLLM's `POST /api/inference`.
 - **Triggered by KoreCron** with `POST /api/sessions`.
 - Companion to **KoreUnitTest**, which covers internal code rather than whole-stack behaviour.
 

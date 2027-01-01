@@ -22,6 +22,7 @@ if _KORECOMMON_PARENT is not None and str(_KORECOMMON_PARENT) not in sys.path:
 
 from KoreCommon.service_app import register_endpoint_manifest
 from app import database as db
+from app.db.common import AGENT_VERSIONS
 from app.api.routes_conversations import router as conversations_router
 from app.api.routes_events import router as events_router
 from app.api.routes_messages import router as messages_router
@@ -41,6 +42,7 @@ async def status():
     return await asyncio.to_thread(
         lambda: {
             "status":        "ok",
+            "agent_versions": sorted(AGENT_VERSIONS.values()),
             "conversations": db.conversation_counts(),
             "events":        db.event_counts(),
         }

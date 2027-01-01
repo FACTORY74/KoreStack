@@ -28,6 +28,7 @@ from fastapi import Query
 from fastapi.responses import Response
 
 from app import database as db
+from app.api.conversation_scope import AgentVersion, require_conversation
 from app.api.state import INPUT_HISTORY_MAX
 from app.models.api_models import ConversationCreateRequest
 from app.models.api_models import ConversationPatchRequest
@@ -40,42 +41,30 @@ from app.runtime.stream import push_event
 router = APIRouter()
 
 
-def _require_conversation(conversation_id: int) -> dict:
-    conversation = db.conversation_get(conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return conversation
-
-
 @router.post("/api/conversations", status_code=201)
 @router.post("/conversations", status_code=201, include_in_schema=False)
 def create_conversation(req: ConversationCreateRequest):
-    result = db.conversation_create(
-        channel_type       = req.channel_type,
-        subject            = req.subject,
-        protected          = req.protected,
-        background_context = req.background_context,
-        profile            = req.profile,
-        external_id        = req.external_id,
-        tools_active       = req.tools_active,
-    )
+    try:
+        result = db.conversation_create(**req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     push_event("conv_created", result["id"])
     return result
 
 
 @router.get("/api/conversations/by-external-id/{external_id}")
 @router.get("/conversations/by-external-id/{external_id}", include_in_schema=False)
-def get_conversation_by_external_id(external_id: str):
+def get_conversation_by_external_id(external_id: str, agent_version: AgentVersion = None):
     conversation = db.conversation_get_by_external_id(external_id)
-    if conversation is None:
+    if conversation is None or (agent_version is not None and conversation["agent_version"] != agent_version):
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
 
 
 @router.get("/api/conversations/by-external-id/{external_id}/turns")
 @router.get("/conversations/by-external-id/{external_id}/turns", include_in_schema=False)
-def get_conversation_turns_by_external_id(external_id: str):
-    messages = db.conversation_get_turns_by_external_id(external_id)
+def get_conversation_turns_by_external_id(external_id: str, agent_version: AgentVersion = None):
+    messages = db.conversation_get_turns_by_external_id(external_id, agent_version)
     if messages is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"messages": messages}
@@ -88,8 +77,10 @@ def list_conversations(
     channel_type: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    agent_version: AgentVersion = None,
 ):
     return db.conversation_list(
+        agent_version = agent_version,
         status       = status,
         channel_type = channel_type,
         limit        = limit,
@@ -99,8 +90,8 @@ def list_conversations(
 
 @router.get("/api/conversations/{conversation_id}")
 @router.get("/conversations/{conversation_id}", include_in_schema=False)
-def get_conversation(conversation_id: int):
-    conversation = db.conversation_get_with_messages(conversation_id)
+def get_conversation(conversation_id: int, agent_version: AgentVersion = None):
+    conversation = db.conversation_get_with_messages(conversation_id, agent_version)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conversation
@@ -108,8 +99,8 @@ def get_conversation(conversation_id: int):
 
 @router.get("/api/conversations/{conversation_id}/detail")
 @router.get("/conversations/{conversation_id}/detail", include_in_schema=False)
-def get_conversation_detail(conversation_id: int):
-    detail = db.conversation_get_detail(conversation_id)
+def get_conversation_detail(conversation_id: int, agent_version: AgentVersion = None):
+    detail = db.conversation_get_detail(conversation_id, agent_version)
     if detail is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return detail
@@ -117,7 +108,9 @@ def get_conversation_detail(conversation_id: int):
 
 @router.patch("/api/conversations/{conversation_id}")
 @router.patch("/conversations/{conversation_id}", include_in_schema=False)
-def patch_conversation(conversation_id: int, req: ConversationPatchRequest):
+def patch_conversation(conversation_id: int, req: ConversationPatchRequest, agent_version: AgentVersion = None):
+    if agent_version is not None:
+        require_conversation(conversation_id, agent_version)
     result = db.conversation_update(
         conversation_id    = conversation_id,
         channel_type       = req.channel_type,
@@ -143,7 +136,9 @@ def patch_conversation(conversation_id: int, req: ConversationPatchRequest):
 
 @router.delete("/api/conversations/{conversation_id}/history", status_code=204)
 @router.delete("/conversations/{conversation_id}/history", status_code=204, include_in_schema=False)
-def clear_conversation_history(conversation_id: int):
+def clear_conversation_history(conversation_id: int, agent_version: AgentVersion = None):
+    if agent_version is not None:
+        require_conversation(conversation_id, agent_version)
     if not db.conversation_clear_history(conversation_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     push_event("conv_updated", conversation_id)
@@ -152,7 +147,9 @@ def clear_conversation_history(conversation_id: int):
 
 @router.delete("/api/conversations/{conversation_id}", status_code=204)
 @router.delete("/conversations/{conversation_id}", status_code=204, include_in_schema=False)
-def delete_conversation(conversation_id: int):
+def delete_conversation(conversation_id: int, agent_version: AgentVersion = None):
+    if agent_version is not None:
+        require_conversation(conversation_id, agent_version)
     if not db.conversation_delete(conversation_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     push_event("conv_deleted", conversation_id)
@@ -186,15 +183,17 @@ def cleanup_retention(req: RetentionCleanupRequest):
 
 @router.get("/api/conversations/{conversation_id}/input-history")
 @router.get("/conversations/{conversation_id}/input-history", include_in_schema=False)
-def get_conversation_input_history(conversation_id: int):
-    _require_conversation(conversation_id)
+def get_conversation_input_history(conversation_id: int, agent_version: AgentVersion = None):
+    require_conversation(conversation_id, agent_version)
     return {"entries": db.conversation_get_input_history(conversation_id)}
 
 
 @router.patch("/api/conversations/{conversation_id}/input-history")
 @router.patch("/conversations/{conversation_id}/input-history", include_in_schema=False)
-def patch_conversation_input_history(conversation_id: int, req: InputHistoryAppendRequest):
-    _require_conversation(conversation_id)
+def patch_conversation_input_history(
+    conversation_id: int, req: InputHistoryAppendRequest, agent_version: AgentVersion = None,
+):
+    require_conversation(conversation_id, agent_version)
     text = str(req.text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="text cannot be empty")

@@ -6,7 +6,7 @@
                    {
                        "name":  "koreliveweb",
                        "purpose":  "KoreLiveWeb tools.",
-                       "selection_description":  "Use KoreLiveWeb capabilities.",
+                       "selection_description":  "Verify current public facts using live websites, even when the user does not explicitly ask to browse. Use for up-to-date lists, what is currently in service, who holds a position, recent changes, official sources or a supplied URL. Open known websites, follow links and read page text. Not for local-only research or rewriting supplied text.",
                        "tools":  [
                                      {
                                          "name":  "search_web",

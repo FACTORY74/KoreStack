@@ -28,6 +28,22 @@ KoreAgent reasons and acts without owning thread storage. KoreComms turns extern
 
 Conversation and event routes without the `/api` prefix are retained for older callers.
 
+## Agent versions
+
+`GET /status` advertises `"agent_versions": [1, 2]`. An Agent2 worker must check for `2` before polling: older servers may treat an unknown claimant as a general consumer.
+
+`POST /api/conversations` takes `agent_version` **in the JSON body**, e.g. `{"channel_type":"webchat","external_id":"webchat2_demo","agent_version":2}`. Only integers 1 and 2 are accepted (422 otherwise). Omission and migration of existing conversations both select 1. External IDs remain globally unique and opaque; the `webchat2_` prefix does not select a version. Repeating creation for the same external ID returns the existing conversation for the same version, or 409 for another version. Conversation objects include `agent_version`; supplying it in a PATCH body returns 422.
+
+Both API prefixes accept the optional query `?agent_version=1` or `?agent_version=2`:
+
+- `GET /conversations` filters before pagination. Omit the query to list both versions.
+- All operations on `/conversations/{id}` and its `/detail`, `/history`, `/input-history`, `/messages` and `/turns` routes, plus `GET /conversations/by-external-id/{external_id}` and its `/turns`, return 404 on a version mismatch, without writing.
+- The same guard applies to `PATCH /messages/{id}`, `POST /events` (requires a matching conversation when guarded), and `POST /events/{id}/complete`. `GET /events` filters by version, or returns 404 for a specified `conversation_id` outside that version.
+
+Invalid versions return 422. Omission preserves unguarded access; this is a client consistency check, not authentication.
+
+`GET /events/next` routes by **claimed_by**, not the optional query. `agent` claims only version 1, `agent2` only version 2. Both claim `response_needed`, `compress_needed` and `conversation_closed` for existing conversations, returning 204 when none qualify. Correlated responses include only the targeted inbound message, other responses the latest 500 messages, and compression and closure the full history. KoreComms continues to claim `outbound_ready` and `conversation_deleted` across versions; other consumers retain their previous rules.
+
 ## Conversation retention
 
 KoreChat stores one retention period in SQLite: 1, 3, 7 (default), or 30 days. The server checks hourly, starting one hour after startup, even with no browser open. Saving the setting does not delete anything. The former browser-triggered `default-chat-cull` endpoint is retired.

@@ -21,7 +21,6 @@ if str(APP_ROOT) not in sys.path:
 
 import korellm_client as client
 from agent.tool_runtime.loop import run_tool_loop
-from api.routes_work_packet import register_work_packet_routes
 from input_layer.routes_status import register_status_routes
 from utils.runtime_logger import SessionLogger
 
@@ -126,27 +125,6 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.http.call_count, 4)
         for call in self.http.call_args_list:
             self.assertEqual(call.args[0].full_url, "http://hub:29619/api/inference")
-
-    def test_work_packets_use_hub_models_and_priority(self):
-        app = FastAPI()
-        register_work_packet_routes(app, call_llm_chat=client.call_llm_chat, call_system_one=client.call_system_one,
-                                    get_active_num_ctx=lambda: 512, get_active_model=lambda: "cached",
-                                    get_active_system_one_model=lambda: "cached-decision")
-        self.http.side_effect = [
-            response({"model": "chat", "message": {"content": "reply"}}),
-            response({"model": "decision", "answers": {"ready": True}, "prompt_tokens": 5}),
-        ]
-        decision = {"route": "system_one", "state": {"a": 1}, "images": ["abc"],
-                    "questions": {"ready": {"type": "noul", "instructions": "Ready?"}}}
-        with TestClient(app) as api:
-            for kind, packet in (("chat", {"prompt": "hello"}), ("decision", decision)):
-                reply = api.post("/api/work-packet", json={"json_text": json.dumps(packet)})
-                self.assertEqual(reply.status_code, 200, reply.text)
-                self.assertEqual(reply.json()["model"], kind)
-                data = json.loads(self.http.call_args.args[0].data)
-                self.assertNotIn("model", data)
-                self.assertEqual((data["kind"], data["source"], data["priority"]), (kind, "Work packet", 2))
-        self.assertEqual((data["images"], data["state"], reply.json()["prompt_tokens"]), (["abc"], {"a": 1}, 5))
 
     def test_model_selection_follows_hub_without_writing_settings(self):
         config = SimpleNamespace(num_ctx=512)

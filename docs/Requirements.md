@@ -99,7 +99,7 @@ The following criteria turn these requirements into reviewable project outcomes:
 | Requirement | Evidence of satisfaction |
 |---|---|
 | R1 | Service inventory, ownership, and readiness states are available from the supervisor. |
-| R2 | A test proves all agent and work-packet inference uses configured local models; an attempted unconfigured override fails explicitly. |
+| R2 | A test proves all agent and KoreDirect inference uses configured local models; an attempted unconfigured override fails explicitly. |
 | R3 | An egress inventory identifies every external destination and its data classes; outbound operations have documented approval and logging behavior. |
 | R4 | Default network exposure, authentication, and execution authority are documented and regression-tested. |
 | R5 | Each inter-service API has a versioned schema and documented errors, retry, and idempotency behavior. |

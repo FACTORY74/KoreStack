@@ -48,7 +48,6 @@ initKoreDocsShell({
   app:        'korefile',
   overline: 'File Manager',
   brandLabel: 'KoreFile',
-  brandIcon: 'korefile',
   urls:       window.__koreSuiteUrls || {},
 });
 

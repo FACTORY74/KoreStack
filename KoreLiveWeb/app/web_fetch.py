@@ -44,7 +44,7 @@ from typing import TypedDict
 # KoreLiveWeb owns the web logic, but query-focused extraction still reuses the
 # agent LLM adapter and scratchpad-compatible behavior during the transition.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_AGENT_APP = _REPO_ROOT / "KoreAgent" / "app"
+_AGENT_APP = _REPO_ROOT / "KoreAgent2" / "app"
 if str(_AGENT_APP) not in sys.path:
     sys.path.insert(0, str(_AGENT_APP))
 

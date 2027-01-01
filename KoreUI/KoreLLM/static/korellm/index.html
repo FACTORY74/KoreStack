@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>KoreLLM · Inference activity</title>
-  <link rel="icon" href="/ui-elements/assets/icons/favicon.ico">
   <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css">
   <link rel="stylesheet" href="/static/korellm/activity.css?v=chat-select">
   <script src="/suite-config.js"></script>
@@ -18,6 +17,7 @@
         <div>
           <h1>Inference activity</h1>
           <div class="note" id="provider">Connecting to KoreLLM…</div>
+          <div class="note" id="resident" title="Models currently in memory on the configured Ollama server, as reported by ollama ps." hidden></div>
         </div>
         <div class="kcui-toolbar">
           <span id="updated" class="note"></span>
@@ -153,6 +153,6 @@
     <div class="kcui-dialog-body" role="status" id="call-message"></div>
     <pre id="call-log" tabindex="0" aria-label="Full call log" hidden></pre>
   </dialog>
-  <script type="module" src="/static/korellm/activity.js?v=research-1"></script>
+  <script type="module" src="/static/korellm/activity.js?v=resident-1"></script>
 </body>
 </html>

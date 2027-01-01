@@ -10,9 +10,14 @@ import { initWorkspaceLayouts, resetWorkspaceLayout } from "/ui-elements/assets/
 // MARK: CONFIG
 // ====================================================================================================
 const API_BASE          = "";           // same origin
-const SESSION_STORAGE_KEY   = "maf.activeSession";
-const INPUT_DRAFT_KEY       = "maf.inputDraft";
-const WRAP_STATE_KEY        = "maf.wrapState";
+const SERVICE = document.documentElement.dataset.agentService;
+const AGENT2 = SERVICE === "koreagent2";
+const AGENT_VERSION = AGENT2 ? 2 : 1;
+const STORAGE_PREFIX = AGENT2 ? "koreagent2" : "maf";
+const SESSION_STORAGE_KEY   = `${STORAGE_PREFIX}.activeSession`;
+const INPUT_DRAFT_KEY       = `${STORAGE_PREFIX}.inputDraft`;
+const WRAP_STATE_KEY        = `${STORAGE_PREFIX}.wrapState`;
+const HISTORY_PREFIX        = `${STORAGE_PREFIX}_history_`;
 let   _sessionId        = _restoreSessionId();  // mutable: /chat resume changes this
 const POLL_LLM_MS       = 10_000;
 const POLL_QUEUE_MS     = 3_000;
@@ -28,14 +33,15 @@ const CSS_LIVE_FOLLOW  = "kcui-panel-body--live-follow";
 const CSS_WRAP_ACTIVE  = "is-on";
 
 // All registered slash commands - used for command-name tab completion.
+const V1_COMMANDS = ["/shadow", "/reskill", "/tools", "/comms"];
 const _ALL_COMMANDS = [
-    "/help", "/rounds", "/stoprun",
+    "/help", "/rounds", "/stoprun", "/shadow",
     "/clearmemory", "/reskill", "/sandbox", "/tools",
     "/deletelogs",
     "/workflow", "/workflows",
     "/version", "/chat", "/kccompress", "/workspace",
     "/comms",
-];
+].filter(cmd => !AGENT2 || !V1_COMMANDS.includes(cmd));
 
 // Sub-commands for /chat.
 const _CHAT_SUBS = ["new", "name", "list", "resume", "resumecopy", "park", "delete", "info"];
@@ -51,6 +57,13 @@ const _COMMS_SUBS          = ["delivery"];
 const _COMMS_DELIVERY_SUBS = ["bind"];
 const _COMMS_BIND_OPTIONS  = ["--connection", "--to", "--to-list", "--subject", "--chat"];
 const _WORKSPACE_SUBS      = ["clear"];
+
+// Keep completions and their hints together. Only the option key is inserted.
+const _SHADOW_HINTS = {
+    on:     "Compare routing in this chat without changing execution.",
+    off:    "Stop comparisons and clear this chat’s counters.",
+    status: "Show counters, category scores and mapped tools.",
+};
 
 // Pre-compiled log line classification patterns.
 const RE_LOG_TOOL_ROUND = /^TOOL ROUND\s+\d+/i;
@@ -341,7 +354,7 @@ function _applySessionSwitch(sessionId, name) {
 }
 
 function resetLayout() {
-    resetWorkspaceLayout("koreagent-main-v1");
+    resetWorkspaceLayout($("main-grid").dataset.kcuiLayoutKey);
 }
 
 function initSplitters() {
@@ -815,7 +828,7 @@ function listenRun(runId, sessionId) {
                             _setChatPanelTitle(_resolveSessionTitle(_sessionId, d.title));
                         }
                         if (Array.isArray(d.turns)) {
-                            try { localStorage.setItem("maf_history_" + sessionId, JSON.stringify(d.turns)); } catch (_) {}
+                            try { localStorage.setItem(HISTORY_PREFIX + sessionId, JSON.stringify(d.turns)); } catch (_) {}
                         }
                     });
                 }
@@ -864,7 +877,7 @@ async function _loadSessionHistory(sessionId, refresh = false) {
     clearTimeout(_replyTimer);
     _setChatPanelTitle(_resolveSessionTitle(sessionId, _sessionTitle));
     // Render from cache immediately so the panel is populated before the network responds.
-    const cacheKey = "maf_history_" + sessionId;
+    const cacheKey = HISTORY_PREFIX + sessionId;
     const cached = (() => { try { const r = localStorage.getItem(cacheKey); return r ? JSON.parse(r) : null; } catch (_) { return null; } })();
     if (!refresh && Array.isArray(cached)) {
         _renderSessionTurns(cached);
@@ -963,7 +976,7 @@ async function _dispatchPrompt(text) {
     const data = await apiFetch("/sessions/" + encodeURIComponent(_sessionId) + "/prompt", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ prompt: text }),
+        body:    JSON.stringify({ prompt: text, agent_version: AGENT_VERSION }),
     });
     _pushHistory(text);
     refreshQueue();
@@ -982,7 +995,18 @@ async function _dispatchPrompt(text) {
 
 async function _loadCompletions() {
     const data = await apiFetch("/completions");
-    if (data) _completions = data;
+    if (!data) return;
+    // The scoped endpoint returns names; also support versioned conversation rows.
+    const sessions = (data.sessions || []).flatMap(item => {
+        if (typeof item === "string") return [item];
+        if (!item || Number(item.agent_version ?? 1) !== AGENT_VERSION) return [];
+        const prefix = AGENT2 ? "webchat2_" : "webchat_";
+        const id = item.external_id || "";
+        if (id && !id.startsWith(prefix)) return [];
+        const name = item.subject?.trim() || item.name || id.slice(prefix.length);
+        return name ? [name] : [];
+    });
+    _completions = { ...data, sessions };
 }
 
 // Parse the current input value and return the completion context, or null.
@@ -1002,6 +1026,7 @@ function _parseSuggestContext(value) {
 
     const cmd  = value.slice(0, firstSpace);   // e.g. "/chat"
     const rest = value.slice(firstSpace + 1);  // everything after first space
+    if (AGENT2 && V1_COMMANDS.includes(cmd)) return null;
 
     if (cmd === "/chat" || cmd === "/session") {
         const subSpace = rest.indexOf(" ");
@@ -1025,6 +1050,10 @@ function _parseSuggestContext(value) {
             return null;
         }
         return null;
+    }
+
+    if (cmd === "/shadow" && !rest.includes(" ")) {
+        return { pool: Object.keys(_SHADOW_HINTS), prefix: rest, base: "/shadow " };
     }
 
     if (cmd === "/workspace") {
@@ -1102,6 +1131,16 @@ function _renderSuggest() {
         const row = document.createElement("div");
         row.className  = "suggest-item" + (i === _suggestIdx ? " active" : "");
         row.textContent = item;
+        if (!_suggestBase && item === "/shadow") {
+            row.title = "Compare tool choices without changing execution. Use on, off or status. Defaults to status.";
+        }
+        if (_suggestBase === "/shadow ") {
+            const hint = document.createElement("span");
+            hint.className   = "suggest-hint";
+            hint.textContent = _SHADOW_HINTS[item];
+            row.title        = hint.textContent;
+            row.appendChild(hint);
+        }
         row.addEventListener("mousedown", e => {
             e.preventDefault();   // prevent textarea from losing focus
             _selectSuggest(i);
@@ -1113,7 +1152,7 @@ function _renderSuggest() {
     // Width: longest item in ch units (monospace) + padding allowance, capped at textarea width.
     const rect      = dom.input().getBoundingClientRect();
     const longest   = _suggestItems.reduce((m, s) => Math.max(m, s.length), 0);
-    const fitWidth  = longest * 7.5 + 56;   // ~7.5px per char at 12px mono + 56px padding/scrollbar
+    const fitWidth  = _suggestBase === "/shadow " ? 520 : longest * 7.5 + 56;
     el.style.left   = rect.left + "px";
     el.style.width  = Math.min(fitWidth, rect.width) + "px";
     el.style.bottom = (window.innerHeight - rect.top) + "px";
@@ -1266,19 +1305,20 @@ function startPolling() {
 // ====================================================================================================
 
 function init() {
-    initTopbar({ currentService: "koreagent", urls: window.__koreSuiteUrls || {} });
+    initTopbar({ currentService: SERVICE, urls: window.__koreSuiteUrls || {} });
     initAppBar({
-        currentService: "koreagent",
+        currentService: SERVICE,
         overline:       "Agent Control",
-        brandLabel:     "KoreAgent",
-        brandIcon:      "koreagent",
+        brandLabel:     document.title,
         chips: [
             { label: "Host",    value: "", valueId: "llm-host",  tone: "info" },
             { label: "Model",   value: "", valueId: "llm-model", tone: "info" },
             { label: "Context", value: "", valueId: "llm-ctx",   tone: "info" },
         ],
         actions: [
-            { kind: "tag", id: "btn-tasks", action: "tasks", label: "persistent tasks", className: "kcui-tag kcui-tag--purple" },
+            ...(AGENT2 ? [] : [
+                { kind: "tag", id: "btn-tasks", action: "tasks", label: "persistent tasks", className: "kcui-tag kcui-tag--purple" },
+            ]),
             { kind: "tag", id: "btn-skills-catalog", action: "skills-catalog", label: "skill catalog",  className: "kcui-tag kcui-tag--dim kcui-tag--skills-catalog" },
             { kind: "tag", id: "btn-reset-layout",   action: "reset-layout",   label: "default layout", className: "kcui-tag kcui-tag--dim" },
         ],
@@ -1316,8 +1356,10 @@ function init() {
     $("sandbox-btn")?.addEventListener("click", toggleSandbox);
     $("webskills-btn")?.addEventListener("click", toggleWebSkills);
     $("wrap-btn-chat")?.addEventListener("click", () => { toggleWrap("chat-body", "wrap-btn-chat"); });
-    $("btn-tasks")?.addEventListener("click", () => window.location.assign("/tasks"));
-    $("make-persistent")?.addEventListener("click", makePersistent);
+    if (!AGENT2) {
+        $("btn-tasks")?.addEventListener("click", () => window.location.assign("/tasks"));
+        $("make-persistent")?.addEventListener("click", makePersistent);
+    }
     $("btn-skills-catalog")?.addEventListener("click", () => {
         window.location.href = "/skills-catalog";
     });

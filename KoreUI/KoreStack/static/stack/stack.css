@@ -56,6 +56,7 @@ a { color: inherit; }
 .llm-panel .eyebrow { color: var(--accent); }
 #llm-status { flex: 1 1 160px; color: var(--stack-success); font-size: var(--kcui-text-label); }
 #llm-status.is-warning { color: var(--stack-warn); }
+.service-koredirect { --service-accent: var(--kcui-service-koredirect); }
 .service-korellm { --service-accent: var(--kcui-service-korellm); }
 .paths-panel, .llm-panel, .services-panel { overflow: hidden; }
 
@@ -308,6 +309,7 @@ code {
 }
 
 .service-koreagent { --service-accent: var(--service-koreagent); }
+.service-koreagent2 { --service-accent: var(--kcui-service-koreagent2); }
 .service-koreagentnetwork { --service-accent: var(--service-koreagentnetwork); }
 .service-korechat { --service-accent: var(--service-korechat); }
 .service-koredatagateway { --service-accent: var(--service-koredatagateway); }

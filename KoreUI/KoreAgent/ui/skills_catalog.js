@@ -253,7 +253,9 @@
     }
 
     function renderStats(stats) {
-        $("stats").textContent = `${stats.entry_count} functions • ${stats.provider_count} providers • ${stats.active_count} active`;
+        const counts = `${stats.entry_count} functions • ${stats.provider_count} providers`;
+        $("stats").textContent = document.documentElement.dataset.agentService === "koreagent2"
+            ? counts : `${counts} • ${stats.active_count} active`;
     }
 
     function renderList() {
@@ -401,18 +403,7 @@
         });
     }
 
-    function initShell() {
-        if (window.KoreChrome && typeof window.KoreChrome.initShell === "function") {
-            window.KoreChrome.initShell({
-                serviceLabel: "KoreAgent Skills Catalog",
-                serviceLinks: [{ label: "KoreAgent", href: "/" }],
-                activeService: "KoreAgent",
-            });
-        }
-    }
-
     function init() {
-        initShell();
         wireEvents();
         loadCatalog().catch((err) => {
             $("invoke-result").textContent = `Initial load failed: ${err.message}`;

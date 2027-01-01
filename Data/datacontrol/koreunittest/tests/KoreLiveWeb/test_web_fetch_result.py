@@ -10,6 +10,14 @@ from KoreLiveWeb.app import web_fetch
 
 
 class WebFetchResultTests(unittest.TestCase):
+    def test_directory_preserves_repeated_status_labels_with_their_titles(self):
+        html = "<main>" + "".join(
+            f'<div><a href="/{i}"><h2>Clinic {i}</h2><span>{status}</span></a></div>'
+            for i, status in enumerate(["Open", "Closed", "Open"])) + "</main>"
+        with patch.object(web_fetch, "_fetch_html", return_value=(html, "https://example.org/")):
+            result = web_fetch.fetch_page_text("https://example.org/")
+        self.assertIn("Clinic 0 | Open\nClinic 1 | Closed\nClinic 2 | Open", result["content"])
+
     def assert_error(self, result, code):
         if result["status"] != "error":
             self.fail(f"Expected an error result, got {result}")

@@ -6,7 +6,7 @@ initServiceShell({
   urls:           window.__koreSuiteUrls || {},
   path:           '/ui',
   section:        'cron',
-  shellMeta:      { cron: { brandLabel: 'KoreCron', overline: 'Scheduled Triggers', brandIcon: 'korecron' } },
+  shellMeta:      { cron: { brandLabel: 'KoreCron', overline: 'Scheduled Triggers' } },
   shellTabs:      [{ key: 'cron', label: 'Triggers', href: '/ui' }],
 });
 initDialogHost();

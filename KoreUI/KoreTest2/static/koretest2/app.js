@@ -114,7 +114,7 @@ initServiceShell({
   urls:           window.__koreSuiteUrls || {},
   path:           '/ui',
   section:        'results',
-  shellMeta:      { results: { brandLabel: 'KoreTest2', overline: 'Build-keyed prompt testing', brandIcon: 'koretest' } },
+  shellMeta:      { results: { brandLabel: 'KoreTest2', overline: 'Build-keyed prompt testing' } },
   shellTabs:      [{ key: 'results', label: 'Results', href: '/ui' }],
 });
 refresh().catch((error) => { statusNode.textContent = error.message; statusNode.className = 'kcui-tag kcui-tag--danger'; });

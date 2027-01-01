@@ -3,7 +3,7 @@ import { initServiceShell, initDialogHost, kcuiConfirm, KCUI_POLL_MS } from '/ui
 initServiceShell({
   currentService: 'korellm',
   urls: window.__koreSuiteUrls || {},
-  appBarOptions: { brandLabel: 'KoreLLM', brandIcon: 'korellm', overline: 'Inference' },
+  appBarOptions: { brandLabel: 'KoreLLM', overline: 'Inference' },
 });
 initDialogHost();
 
@@ -279,7 +279,13 @@ function queue({ paused, active, queue, now }) {
 
 function render(data) {
   const { provider, models, today, active, queue: waiting, concurrency } = data;
-  $('provider').textContent = `${provider} · Chat: ${models.chat} · Decision: ${models.decision || models.chat}`;
+  const decision = provider === 'ollama' ? models.decision || 'Not configured' : 'Unavailable';
+  $('provider').textContent = `${provider} defaults · Chat: ${models.chat || 'Not configured'} · Decision: ${decision}`;
+  if (provider !== 'ollama' && lastResident !== null) {
+    residentPoll = null;
+    showResident(null);
+    if (!$('inventory').hidden) renderInventory();
+  }
   message('pending-model', models.pending_chat ? `Saved: ${models.pending_chat}. Waiting for active prompts to finish.` : '');
   $('active').textContent = `${active.length} / ${concurrency}`;
   $('waiting').textContent = number(waiting.length);
@@ -363,10 +369,11 @@ rangeSelect.onchange = () => {
   inspect(null);
   refresh();
 };
-$('refresh').onclick = refresh;
+$('refresh').onclick = () => { refresh(); refreshResident(); };
 const poll = () => {
   if (document.hidden) return;
   if (!pending && !changingQueue) refresh();
+  refreshResident();
   if (selectedCall?.active) refreshLog();
 };
 document.addEventListener('visibilitychange', poll);
@@ -377,6 +384,9 @@ const form = $('config');
 const chatModel = form.elements.chat_model;
 const decisionModel = form.elements.decision_model;
 let saved = {};
+let installed = [];
+let lastResident;
+let residentPoll;
 
 async function manage(area, action) {
   $('management').inert = true;
@@ -450,17 +460,62 @@ form.onsubmit = async event => {
 };
 
 async function loadModels() {
-  const { models, resident } = await api('models');
+  // Explicit management actions supersede an older background snapshot.
+  residentPoll = null;
+  const { models, resident } = await api('models').catch(error => {
+    if (saved.provider === 'ollama') residentUnavailable(error);
+    throw error;
+  });
+  installed = models;
   const names = [...new Set([...models, ...resident])];
   modelOptions(chatModel, names, saved.chat_model);
   modelOptions(decisionModel, names, decisionModel.value);
-  return { names, resident };
+  showResident(saved.provider === 'ollama' ? resident : null);
+}
+
+function showResident(resident) {
+  lastResident = resident;
+  message('resident', resident === null ? '' : `Loaded now: ${resident.join(' · ') || 'None'}`);
+  $('inventory').inert = false;
+}
+
+function residentUnavailable(error) {
+  lastResident = undefined;
+  message('resident', `Loaded models unavailable: ${error.message}`);
+  $('inventory').inert = true;
+  if (!$('inventory').hidden) {
+    table('inventory', [], [], 'Loaded model status unavailable. Retrying…');
+  }
+}
+
+async function refreshResident() {
+  if (residentPoll || $('management').inert || snapshot?.provider !== 'ollama') return;
+  const id = residentPoll = Symbol();
+  try {
+    const { resident } = await api('models/resident');
+    if (id !== residentPoll || $('management').inert) return;
+    // Avoid rebuilding controls under the pointer or resetting unsaved edits.
+    if (JSON.stringify(resident) === JSON.stringify(lastResident)) return;
+    showResident(resident);
+    if (!$('inventory').hidden) renderInventory();
+  } catch (error) {
+    if (id !== residentPoll || $('management').inert) return;
+    residentUnavailable(error);
+  } finally {
+    if (id === residentPoll) residentPoll = null;
+  }
 }
 
 async function inventory() {
-  const { names, resident } = await loadModels();
+  await loadModels();
+  renderInventory();
+}
+
+function renderInventory() {
+  const resident = lastResident ?? [];
+  const names = [...new Set([...installed, ...resident])];
   const rows = names.map(name => {
-    if (saved.provider !== 'ollama') return [name, 'Available', 'Ollama only'];
+    if (lastResident === null) return [name, 'Available', 'Ollama only'];
     const loaded = resident.includes(name);
     const verb = loaded ? 'Unload' : 'Preload';
     const button = element('button', verb, 'kcui-btn');
@@ -471,7 +526,7 @@ async function inventory() {
         await inventory();
       });
     };
-    return [name, loaded ? 'Resident' : 'Available', button];
+    return [name, loaded ? 'Loaded' : 'Available', button];
   });
   table('inventory', ['Model', 'State', ''], rows, 'No models reported by the provider.');
   $('inventory').hidden = false;

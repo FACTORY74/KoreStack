@@ -145,6 +145,18 @@ def create_app(state_dir=None):
         scheduler.dispatch()
         return settings
 
+    @app.get("/api/models/resident")
+    def resident_models():
+        # The dashboard polls this independently of activity. Avoid fetching
+        # every installed model or tying queue visibility to provider health.
+        settings = app.state.scheduler.settings.model_dump()
+        if settings["provider"] != "ollama":
+            return {"resident": None}
+        try:
+            return {"resident": providers.resident_models(settings)}
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise HTTPException(502, str(exc)) from exc
+
     @app.get("/api/models")
     def models():
         settings = app.state.scheduler.settings.model_dump()

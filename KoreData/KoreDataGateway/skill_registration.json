@@ -6,7 +6,7 @@
         {
             "name": "koredatagateway",
             "purpose": "Research several questions with cited passages and coverage checks, search individual collections, read sources or run saved searches.",
-            "selection_description": "Research several questions with cited passages and coverage checks, search individual collections, read sources or run saved searches.",
+            "selection_description": "Research questions requiring sources or verification using locally indexed news, books, reference articles, archived websites and document passages. Search across collections, read sources, find citations or run saved searches. Local copies may not reflect the latest changes. Not for general knowledge, simple examples, opening a supplied URL or checking a specific live website.",
             "tools": [
                 {
                     "name": "koredata_search",

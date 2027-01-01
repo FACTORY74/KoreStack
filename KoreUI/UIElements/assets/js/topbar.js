@@ -2,7 +2,7 @@
  * topbar.js — shared top bar for Kore suite applications.
  */
 
-import { SUITE_ICONS, resolveIcon } from './icons.js';
+import { SUITE_ICONS, resolveIcon, setServiceFavicon } from './icons.js';
 import { SUITE_VERSION } from './suiteMeta.js';
 import { applyTheme, themeFor } from './theme.js';
 import { KCUI_STORAGE_KEYS } from './constants.js';
@@ -20,15 +20,16 @@ function cachedSuiteUrls() {
 }
 
 const DEFAULT_SERVICES = [
-	{ key: 'korestack',        label: 'Stack',   path: '/',   icon: 'korestack'        },
-	{ key: 'koreagent',        label: 'Agent',   path: '/',   icon: 'koreagent'        },
-    { key: 'korellm',          label: 'LLM',     path: '/ui', icon: 'korellm'          },
-	{ key: 'koreagentnetwork', label: 'Network', path: '/ui', icon: 'koreagentnetwork' },
-	{ key: 'korechat',         label: 'Chat',    path: '/ui', icon: 'korechat'         },
-	{ key: 'koredata',         label: 'Data',    path: '/',   icon: 'koredata'         },
-	{ key: 'koredocs',         label: 'Docs',    path: '/ui', icon: 'koredocs'         },
-	{ key: 'korecode',         label: 'Code',    path: '/ui', icon: 'korecode'         },
-	{ key: 'korecomms',        label: 'Comms',   path: '/',   icon: 'korecomms'         },
+	{ key: 'korestack',        label: 'Stack',   path: '/' },
+	{ key: 'koreagent2',       label: 'Agent2',  path: '/' },
+	{ key: 'koredirect',       label: 'Direct',  path: '/ui' },
+	{ key: 'korellm',          label: 'LLM',     path: '/ui' },
+	{ key: 'koreagentnetwork', label: 'Network', path: '/ui' },
+	{ key: 'korechat',         label: 'Chat',    path: '/ui' },
+	{ key: 'koredata',         label: 'Data',    path: '/' },
+	{ key: 'koredocs',         label: 'Docs',    path: '/ui' },
+	{ key: 'korecode',         label: 'Code',    path: '/ui' },
+	{ key: 'korecomms',        label: 'Comms',   path: '/' },
 ];
 
 const SUITE_VERSION_RE = /export\s+const\s+SUITE_VERSION\s*=\s*['\"]([^'\"]+)['\"]/;
@@ -51,7 +52,7 @@ function serviceUrl(service, currentService, urls) {
 }
 
 function serviceIcon(service, iconSize) {
-	return resolveIcon(SUITE_ICONS, service.icon, iconSize);
+	return resolveIcon(SUITE_ICONS, service.key, iconSize);
 }
 
 function serviceItemHtml(service, currentService, urls, iconSize) {
@@ -137,6 +138,7 @@ export function initTopbar(options = {}) {
 
 	if (currentService) {
 		applyTheme(document.documentElement, currentService);
+		setServiceFavicon(options.subsystem || currentService);
 	}
 
 	host.style.setProperty('--topbar-pad-x', padX);

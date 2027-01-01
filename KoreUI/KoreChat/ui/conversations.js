@@ -201,6 +201,7 @@ function renderConvList(conversations) {
     <div class="conv-item-mid">
         ${pill(displayStatus.label)}
         ${pill(c.profile)}
+        ${pill(c.agent_version === 2 ? "Agent2" : "Agent")}
         ${pill(Number(c.protected) === 1 ? "Protected" : "Unprotected")}
     </div>
     <div class="conv-item-bot">${ts}</div>
@@ -340,6 +341,7 @@ function renderMeta(conv) {
         ["name",            nameRow],
         ["status",          pill(displayStatus.label)],
         ["profile",         pill(conv.profile)],
+        ["agent",           pill(conv.agent_version === 2 ? "KoreAgent2" : "KoreAgent")],
         ["protected",       `<span class="meta-protected-row">${protectedButton}<span class="meta-protected-until">${escHtml(_protectUntilLabel(conv))}</span></span>`],
         ["turn_count",      conv.turn_count ?? 0],
         ["token_estimate",  (conv.token_estimate ?? 0).toLocaleString()],
@@ -676,9 +678,10 @@ async function sendMessage() {
 async function agentResume() {
     if (_selectedId === null || !_selectedConv) return;
 
-    const agentUrl = (window.__koreSuiteUrls || {}).koreagent;
+    const agent = _selectedConv.agent_version === 2 ? "KoreAgent2" : "KoreAgent";
+    const agentUrl = (window.__koreSuiteUrls || {})[agent.toLowerCase()];
     if (!agentUrl) {
-        await window.kcuiAlert("KoreAgent Unavailable", "KoreAgent URL is not known. Is KoreStack running?");
+        await window.kcuiAlert(`${agent} Unavailable`, `${agent} URL is not known. Is KoreStack running?`);
         return;
     }
 
@@ -686,7 +689,7 @@ async function agentResume() {
     const subject    = String(_selectedConv.subject || "").trim();
     const externalId = String(_selectedConv.external_id || "");
     const name = subject
-        || (externalId.startsWith("webchat_") ? externalId.slice("webchat_".length) : externalId)
+        || externalId.replace(/^webchat2?_/, "")
         || "";
     if (!name) {
         await window.kcuiAlert("Resume Failed", "This conversation has no name.");

@@ -41,16 +41,17 @@ This is the only place the suite's command line is documented. The root `main.py
 | `python .\main.py --host H --ui-port P` | Override the bind host and landing-page port |
 | `python .\main.py --open-browser` | Open the landing page once started |
 
-Valid service names: `korechat`, `korellm`, `koreagent`, `koredatagateway`, `koredocs`, `korecode`, `korecomms`, `koreliveweb`, `korecron`, `koretest2`, `koreunittest`, `koreagentnetwork`.
+Default service names: `korechat`, `korellm`, `koredirect`, `koreagent2`, `koredatagateway`, `koredocs`, `korecode`, `korecomms`, `koreliveweb`, `korecron`, `koretest2`, `koreunittest`, `koreagentnetwork`.
 
-For a partial stack with agent inference, select `--services korechat,korellm,koreagent`. KoreStack launches KoreLLM before KoreAgent when both are selected.
+For a partial stack with agent inference, select `--services korechat,korellm,koreagent2`. KoreStack launches KoreChat and KoreLLM before KoreAgent2. The original KoreAgent is disabled and excluded from bulk startup.
 
 ## The subsystems
 
 | Subsystem | Port | What it does | How it contributes |
 |---|---|---|---|
 | [KoreStack](KoreStack/README.md) | 29600 | Supervisor and landing page | Starts, probes, and links every other service; shows Ollama state |
-| [KoreAgent](KoreAgent/README.md) | 29601 | Agent runtime: sessions, tool loop, skills, slash commands, System One | Coordinates agent work and tools |
+| [KoreAgent2](KoreAgent2/README.md) | 29622 | Agent runtime: sessions, decision-driven tool loop, skills and slash commands | Coordinates agent work and tools |
+| [KoreDirect](KoreDirect/README.md) | 29621 | Stateless prompt testing | Send one input to the configured LLM or decision model |
 | [KoreLLM](KoreLLM/) | 29619 | Shared model inference and activity | Routes inference requests to model providers |
 | [KoreChat](KoreChat/README.md) | 29602 | Canonical conversation, message, and event store | Shared thread record for the agent and the comms layer |
 | [KoreData](KoreData/README.md) | 29603 + children | Gateway over feed, library, RAG, reference, graph, and scrape services | One search and retrieval surface for agents and browsers |
@@ -77,20 +78,20 @@ Shared support:
                      KoreStack (29600) supervisor + landing page
                                    | starts / probes /health/ready
    +-----------+-----------+-------+-------+-----------+------------+
- KoreChat   KoreAgent    KoreData     KoreDocs/Code   KoreComms   KoreLiveWeb
+ KoreChat   KoreAgent2   KoreData     KoreDocs/Code   KoreComms   KoreLiveWeb
  threads    orchestration gateway     user content    channels    web tools
      ^         ^   ^         ^
      |         |   +---------+---- MCP tools, skills
      |         |
- KoreCron -> KoreAgentNetwork runs  KoreAgentNetwork -> /api/work-packet
- KoreCron -> Test/UnitTest sessions KoreTest2 judge  -> /api/work-packet
+ KoreCron -> KoreAgentNetwork runs  KoreAgentNetwork -> /api/inference
+ KoreCron -> Test/UnitTest sessions KoreTest2 judge  -> /api/inference
                                     KoreUnitTest     -> runs repo test files
 ```
 
 - **Control plane**: KoreStack resolves config, launches services, and polls each `/health/ready`.
-- **Agent runtime**: KoreAgent owns orchestration and tools. KoreChat owns durable conversation state. KoreComms owns external channels.
+- **Agent runtime**: KoreAgent2 owns orchestration and tools. KoreChat owns durable conversation state. KoreComms owns external channels.
 - **Data services**: KoreData and KoreDocs stay domain services that the agent reaches through MCP and HTTP, never internal libraries.
-- **LLM models**: KoreLLM serves `POST /api/inference` and exposes activity and configuration at `/api/activity` and `/api/config`. KoreAgent provides higher-level workflows via `/api/work-packet`.
+- **LLM models**: KoreLLM serves `POST /api/inference` and exposes activity and configuration at `/api/activity` and `/api/config`. KoreDirect calls KoreLLM directly for single-turn prompt testing.
 - **Automation and testing**: KoreCron triggers time-based work; KoreAgentNetwork builds visual pipelines; KoreTest2 and KoreUnitTest verify each new build.
 
 ### Shared service contract

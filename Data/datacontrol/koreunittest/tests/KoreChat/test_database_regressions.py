@@ -335,9 +335,7 @@ class MessageWindowTests(unittest.TestCase):
         self.assertEqual(db.message_list(self.key, direction="outbound"), [])
 
 
-class RetentionTests(unittest.TestCase):
-    path = "/api/maintenance/retention"
-
+class ChatApiTestCase(unittest.TestCase):
     def setUp(self):
         from fastapi.testclient import TestClient
         from app.api import app
@@ -358,6 +356,100 @@ class RetentionTests(unittest.TestCase):
         db.init_db()
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
+
+
+class AgentVersionTests(ChatApiTestCase):
+    def test_upgrade_defaults_existing_conversation_and_queued_work_to_v1(self):
+        key = db.conversation_create("webchat")["id"]
+        db.event_create(key, "compress_needed")
+        with db._conn() as conn:
+            conn.execute("DROP TRIGGER immutable_agent_version")
+            conn.execute("ALTER TABLE conversations DROP COLUMN agent_version")
+            conn.execute("PRAGMA user_version = 2")
+        db.init_db()
+        self.assertEqual(db.conversation_get(key)["agent_version"], 1)
+        self.assertIsNone(db.event_claim_next("agent2"))
+        self.assertEqual(db.event_claim_next("agent")["conversation_id"], key)
+        with self.assertRaises(sqlite3.IntegrityError), db._conn() as conn:
+            conn.execute("UPDATE conversations SET agent_version=2")
+
+    def test_create_filter_and_immutable_external_id(self):
+        self.assertEqual(self.client.get("/status").json()["agent_versions"], [1, 2])
+        url = "/api/conversations"
+        body = {"channel_type": "webchat", "external_id": "webchat2_demo"}
+        for invalid in (True, "2", 2.0, None, 0, 3):
+            self.assertEqual(self.client.post(url, json={**body, "agent_version": invalid}).status_code, 422)
+        second = self.client.post(url, json={**body, "agent_version": 2}).json()
+        self.assertEqual(second["agent_version"], 2)
+        self.assertEqual(self.client.post(url, json=body).status_code, 409)
+        first = self.client.post("/conversations", json={"channel_type": "webchat"}).json()
+        self.assertEqual(first["agent_version"], 1)
+        self.assertEqual(len(self.client.get(url).json()), 2)
+        self.assertEqual(self.client.get(url + "?agent_version=2&limit=1").json(), [second])
+        self.assertEqual(self.client.get(url + "?agent_version=3").status_code, 422)
+        path = f"{url}/{second['id']}"
+        self.assertEqual(self.client.patch(path, json={"agent_version": 1, "subject": "bad"}).status_code, 422)
+        self.assertIsNone(db.conversation_get(second["id"])["subject"])
+        self.assertEqual(self.client.patch(path + "?agent_version=2", json={"subject": "ok"}).json()["agent_version"], 2)
+
+    def test_mismatched_guards_block_reads_and_writes(self):
+        key = db.conversation_create("webchat", external_id="webchat2_guard", agent_version=2)["id"]
+        message = db.message_append(key, "inbound", "hello")
+        event = db.event_create(key, "compress_needed")
+        path = f"/api/conversations/{key}"
+        external = "/conversations/by-external-id/webchat2_guard"
+        for url in (path, path + "/detail", path + "/messages", path + "/input-history",
+                    external, external + "/turns", f"/events?conversation_id={key}"):
+            with self.subTest(url=url):
+                sep = "&" if "?" in url else "?"
+                self.assertEqual(self.client.get(url + sep + "agent_version=1").status_code, 404)
+                self.assertEqual(self.client.get(url + sep + "agent_version=2").status_code, 200)
+        for method, url, body in (
+            ("PATCH", path, {"subject": "bad"}),
+            ("PATCH", path + "/input-history", {"text": "bad"}),
+            ("POST", path + "/messages", {"direction": "outbound", "content": "bad"}),
+            ("POST", path + "/turns", {"inbound_content": "bad", "outbound_content": "bad"}),
+            ("PATCH", f"/messages/{message['id']}", {"status": "bad"}),
+            ("POST", "/events", {"conversation_id": key, "event_type": "compress_needed"}),
+            ("POST", f"/events/{event['id']}/complete", {}),
+            ("DELETE", path + "/history", None),
+            ("DELETE", path, None),
+        ):
+            with self.subTest(method=method, url=url):
+                response = self.client.request(method, url + "?agent_version=1", json=body)
+                self.assertEqual(response.status_code, 404)
+        self.assertEqual(db.message_list(key), [message])
+        self.assertEqual(db.event_list(key), [event])
+        self.assertIsNone(db.conversation_get(key)["subject"])
+
+    def test_claims_partition_response_compression_and_closure_before_priority(self):
+        one = db.conversation_create("email")["id"]
+        two = db.conversation_create("email", agent_version=2)["id"]
+        db.event_create(two, "outbound_ready", priority=100)
+        db.event_create(None, "compress_needed", priority=100)
+        for key in (one, two):
+            db.message_append(key, "inbound", "old")
+            target = db.message_append(key, "inbound", "target")
+            db.message_append(key, "inbound", "later")
+            db.event_create(key, "response_needed", priority=key, payload={"inbound_id": target["id"]})
+            db.event_create(key, "compress_needed")
+            db.event_create(key, "conversation_closed")
+        for worker, key in (("agent", one), ("agent2", two)):
+            url = "/api/events/next?claimed_by=" + worker
+            response = self.client.get(url).json()
+            self.assertEqual(response["conversation_id"], key)
+            self.assertEqual([m["content"] for m in response["conversation"]["messages"]], ["target"])
+            for kind in ("compress_needed", "conversation_closed"):
+                event = self.client.get(url).json()
+                self.assertEqual((event["conversation_id"], event["event_type"]), (key, kind))
+                self.assertEqual(len(event["conversation"]["messages"]), 3)
+            self.assertEqual(self.client.get(url).status_code, 204)
+        self.assertEqual(db.event_claim_next("korecomms")["conversation_id"], two)
+        self.assertEqual(db.event_claim_next("other")["event_type"], "compress_needed")
+
+
+class RetentionTests(ChatApiTestCase):
+    path = "/api/maintenance/retention"
 
     def age(self, key):
         with db._conn() as conn:

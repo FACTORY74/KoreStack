@@ -206,7 +206,7 @@ def get_suite_urls_map() -> dict[str, str]:
                 for key, value in parsed.items():
                     name = str(key).strip().lower()
                     url = str(value).strip()
-                    if name and url:
+                    if name and name != "koreagent" and url:
                         normalized[name] = url
         except Exception:
             pass
@@ -226,7 +226,8 @@ def get_suite_urls_map() -> dict[str, str]:
     port_map = {
         "korestack":       _port("korestack"),
         "korellm":         _port("korellm"),
-        "koreagent":       _port("koreagent"),
+        "koredirect":      _port("koredirect"),
+        "koreagent2":      _port("koreagent2"),
         "korechat":        _port("korechat"),
         "koredata":        _port("koredatagateway"),
         "koredatagateway": _port("koredatagateway"),
@@ -251,11 +252,11 @@ def get_suite_urls_map() -> dict[str, str]:
         if port is None:
             continue
         service_host = host
-        if name == "korellm":
+        if name in {"korellm", "koredirect", "koreagent2"}:
             if services[name].get("enabled") is False:
                 continue
             service_host = str(services[name].get("host") or host).strip()
         base_url = f"http://{service_host}:{port}"
-        urls[name] = f"{base_url}/ui" if name in {"korellm", "korechat", "koredocs", "korecode"} else f"{base_url}/"
+        urls[name] = f"{base_url}/ui" if name in {"korellm", "koredirect", "korechat", "koredocs", "korecode"} else f"{base_url}/"
 
     return {**urls, **normalized}

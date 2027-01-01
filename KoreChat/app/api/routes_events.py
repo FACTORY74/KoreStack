@@ -21,6 +21,8 @@ from fastapi import Query
 from fastapi.responses import Response
 
 from app import database as db
+from app.api.conversation_scope import AgentVersion, require_conversation
+from app.db.common import AGENT_VERSIONS
 from app.models.api_models import EventCompleteRequest
 from app.models.api_models import EventCreateRequest
 from app.runtime.stream import push_event
@@ -35,8 +37,12 @@ def list_events(
     conversation_id: int | None = Query(default=None),
     status: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
+    agent_version: AgentVersion = None,
 ):
+    if agent_version is not None and conversation_id is not None:
+        require_conversation(conversation_id, agent_version)
     return db.event_list(
+        agent_version   = agent_version,
         conversation_id = conversation_id,
         status          = status,
         limit           = limit,
@@ -45,8 +51,10 @@ def list_events(
 
 @router.post("/api/events", status_code=201)
 @router.post("/events", status_code=201, include_in_schema=False)
-def create_event(req: EventCreateRequest):
-    if req.conversation_id is not None and db.conversation_get(req.conversation_id) is None:
+def create_event(req: EventCreateRequest, agent_version: AgentVersion = None):
+    if req.conversation_id is not None:
+        require_conversation(req.conversation_id, agent_version)
+    elif agent_version is not None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return db.event_create(
         conversation_id = req.conversation_id,
@@ -65,7 +73,7 @@ def get_next_event(claimed_by: str = Query(..., description="Identifier of the c
     result = dict(event)
     if result.get("conversation_id"):
         conversation_id = result["conversation_id"]
-        if result["event_type"] == "response_needed" and claimed_by == "agent":
+        if result["event_type"] == "response_needed" and claimed_by.strip().lower() in AGENT_VERSIONS:
             conversation = db.conversation_get(conversation_id)
             if conversation:
                 target = json.loads(result["payload"] or "{}").get("inbound_id")
@@ -80,8 +88,8 @@ def get_next_event(claimed_by: str = Query(..., description="Identifier of the c
 
 @router.post("/api/events/{event_id}/complete")
 @router.post("/events/{event_id}/complete", include_in_schema=False)
-def complete_event(event_id: int, req: EventCompleteRequest):
-    result = db.event_complete(event_id, status=req.status)
+def complete_event(event_id: int, req: EventCompleteRequest, agent_version: AgentVersion = None):
+    result = db.event_complete(event_id, status=req.status, agent_version=agent_version)
     if result is None:
         raise HTTPException(status_code=404, detail="Event not found")
     push_event("event_completed", result.get("conversation_id"))

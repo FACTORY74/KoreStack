@@ -48,7 +48,7 @@ html, body {
     display: grid;
     height: 100vh;
     grid-template-rows: var(--topbar-h, var(--tab-h, 38px)) var(--header-h) 1fr;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 #topbar {
@@ -202,13 +202,6 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
 }
 .kcui-tag--skills-catalog:hover {
     background: rgba(234, 170, 0, 0.15);
-}
-.kcui-tag--work-packet {
-    border-color: #51b7c8;
-    color: #51b7c8;
-}
-.kcui-tag--work-packet:hover {
-    background: rgba(81, 183, 200, 0.15);
 }
 #wrap-btn-chat.is-on {
     color: var(--yellow); border-color: var(--yellow);
@@ -456,6 +449,18 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
     white-space: nowrap;
 }
 
+.suggest-item:has(.suggest-hint) {
+    display:               grid;
+    grid-template-columns: 7ch minmax(0, 1fr);
+    gap:                   8px;
+    padding-block:         3px;
+}
+
+.suggest-hint {
+    white-space: normal;
+    font-family: system-ui, sans-serif;
+}
+
 .suggest-item:hover,
 .suggest-item.active {
     background: rgba(255,255,255,0.07);
@@ -463,7 +468,7 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
 }
 
 #panel-chat .panel-header { flex-wrap: wrap; }
-#chat-panel-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#log-panel-title, #chat-panel-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #make-persistent { border-radius: 0; }
 
 #send-btn {

@@ -308,9 +308,15 @@ def message_update(
     message_id: int,
     status:     str | None = None,
     tags:       list[str] | None = None,
+    agent_version: int | None = None,
 ) -> dict | None:
     with _conn() as connection:
-        row = connection.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        row = connection.execute(
+            """SELECT * FROM messages WHERE id = ? AND (? IS NULL OR EXISTS (
+                SELECT 1 FROM conversations c WHERE c.id=messages.conversation_id AND c.agent_version=?
+            ))""",
+            (message_id, agent_version, agent_version),
+        ).fetchone()
         if row is None:
             return None
         message = _message_to_dict(row)

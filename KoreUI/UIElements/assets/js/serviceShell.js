@@ -42,7 +42,8 @@ export function initServiceShell(options = {}) {
 
   initTopbar({
     currentService,
-    urls: suiteUrls,
+    subsystem: sectionMeta.subsystem,
+    urls:      suiteUrls,
     ...topbarOptions,
   });
 
@@ -83,14 +84,14 @@ export function initKoreDataShell(options = {}) {
   const texBase       = baseUrl(suiteUrls.koretex         || gatewayBase);
 
   const shellMeta = {
-    home:      { brandLabel: 'KoreData',      overline: 'Data Gateway',    brandIcon: 'koredata' },
-    feeds:     { brandLabel: 'KoreFeed',      overline: 'News Feeds',      brandIcon: 'korefeed' },
-    library:   { brandLabel: 'KoreLibrary',   overline: 'Books',           brandIcon: 'korelibrary' },
-    reference: { brandLabel: 'KoreReference', overline: 'Reference',       brandIcon: 'korereference' },
-    rag:       { brandLabel: 'KoreRAG',       overline: 'RAG Chunks',      brandIcon: 'korerag' },
-    scrape:    { brandLabel: 'KoreScrape',    overline: 'Web Snapshots',   brandIcon: 'korescrape' },
-    graph:     { brandLabel: 'KoreGraph',     overline: 'Knowledge Graph', brandIcon: 'koregraph' },
-    tex:       { brandLabel: 'KoreTex',       overline: 'Text Processing', brandIcon: 'koretex' },
+    home:      { brandLabel: 'KoreData',      overline: 'Data Gateway' },
+    feeds:     { brandLabel: 'KoreFeed',      overline: 'News Feeds',      subsystem: 'korefeed' },
+    library:   { brandLabel: 'KoreLibrary',   overline: 'Books',           subsystem: 'korelibrary' },
+    reference: { brandLabel: 'KoreReference', overline: 'Reference',       subsystem: 'korereference' },
+    rag:       { brandLabel: 'KoreRAG',       overline: 'RAG Chunks',      subsystem: 'korerag' },
+    scrape:    { brandLabel: 'KoreScrape',    overline: 'Web Snapshots',   subsystem: 'korescrape' },
+    graph:     { brandLabel: 'KoreGraph',     overline: 'Knowledge Graph', subsystem: 'koregraph' },
+    tex:       { brandLabel: 'KoreTex',       overline: 'Text Processing', subsystem: 'koretex' },
   };
 
   const shellTabs = [
@@ -141,10 +142,10 @@ export function initKoreCommsShell(options = {}) {
     path,
     section,
     shellMeta: {
-      conversations: { brandLabel: 'KoreComms', overline: 'External Messaging', brandIcon: 'korecomms' },
-      compose:       { brandLabel: 'KoreComms', overline: 'External Messaging', brandIcon: 'korecomms' },
-      connections:   { brandLabel: 'KoreComms', overline: 'External Messaging', brandIcon: 'korecomms' },
-      activity:      { brandLabel: 'KoreComms', overline: 'External Messaging', brandIcon: 'korecomms' },
+      conversations: { brandLabel: 'KoreComms', overline: 'External Messaging' },
+      compose:       { brandLabel: 'KoreComms', overline: 'External Messaging' },
+      connections:   { brandLabel: 'KoreComms', overline: 'External Messaging' },
+      activity:      { brandLabel: 'KoreComms', overline: 'External Messaging' },
     },
     shellTabs: [
       { key: 'conversations', label: 'Conversations', href: '/' },
@@ -178,9 +179,9 @@ export function initKoreLiveWebShell(options = {}) {
     path,
     section,
     shellMeta: {
-      monitor: { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP', brandIcon: 'koreliveweb' },
-      mcp:     { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP', brandIcon: 'koreliveweb' },
-      status:  { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP', brandIcon: 'koreliveweb' },
+      monitor: { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP' },
+      mcp:     { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP' },
+      status:  { brandLabel: 'KoreLiveWeb', overline: 'Live Web MCP' },
     },
     shellTabs: [
       { key: 'monitor', label: 'Monitor', href: '/ui' },
@@ -208,7 +209,6 @@ export function initKoreDocsShell(options = {}) {
     app,
     overline,
     brandLabel,
-    brandIcon = app,
     urls,
     topbarOptions = {},
     appBarOptions = {},
@@ -223,6 +223,7 @@ export function initKoreDocsShell(options = {}) {
 
   initTopbar({
     currentService: 'koredocs',
+    subsystem:      app,
     urls:           suiteUrls,
     ...topbarOptions,
   });
@@ -232,7 +233,7 @@ export function initKoreDocsShell(options = {}) {
     currentService: 'koredocs',
     overline,
     brandLabel,
-    brandIcon,
+    subsystem: app,
     editorTabsSlot: tabsSlot,
     ...appBarOptions,
   });

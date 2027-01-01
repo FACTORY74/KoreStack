@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from fastapi import Query
 
 from app import database as db
+from app.api.conversation_scope import AgentVersion, require_conversation
 from app.models.api_models import MessageAppendRequest
 from app.models.api_models import MessagePatchRequest
 from app.models.api_models import TurnAppendRequest
@@ -28,15 +29,10 @@ from app.runtime.stream import push_event
 router = APIRouter()
 
 
-def _require_conversation(conversation_id: int) -> None:
-    if db.conversation_get(conversation_id) is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-
-
 @router.post("/api/conversations/{conversation_id}/messages", status_code=201)
 @router.post("/conversations/{conversation_id}/messages", status_code=201, include_in_schema=False)
-def append_message(conversation_id: int, req: MessageAppendRequest):
-    _require_conversation(conversation_id)
+def append_message(conversation_id: int, req: MessageAppendRequest, agent_version: AgentVersion = None):
+    require_conversation(conversation_id, agent_version)
     correlated = bool((req.response_payload or {}).get("correlate_reply"))
     message = db.message_append(
         conversation_id = conversation_id,
@@ -64,8 +60,8 @@ def append_message(conversation_id: int, req: MessageAppendRequest):
 
 @router.post("/api/conversations/{conversation_id}/turns")
 @router.post("/conversations/{conversation_id}/turns", include_in_schema=False)
-def append_turn(conversation_id: int, req: TurnAppendRequest):
-    _require_conversation(conversation_id)
+def append_turn(conversation_id: int, req: TurnAppendRequest, agent_version: AgentVersion = None):
+    require_conversation(conversation_id, agent_version)
     inbound_content = str(req.inbound_content or "").strip()
     outbound_content = str(req.outbound_content or "").strip()
     if not inbound_content or not outbound_content:
@@ -101,8 +97,9 @@ def list_messages(
     through_id: int | None = Query(default=None, ge=1),
     reply_to: int | None = Query(default=None, ge=1),
     status: str | None = None,
+    agent_version: AgentVersion = None,
 ):
-    _require_conversation(conversation_id)
+    require_conversation(conversation_id, agent_version)
     return db.message_list(
         conversation_id = conversation_id,
         direction       = direction,
@@ -118,8 +115,9 @@ def list_messages(
 
 @router.patch("/api/messages/{message_id}")
 @router.patch("/messages/{message_id}", include_in_schema=False)
-def patch_message(message_id: int, req: MessagePatchRequest):
+def patch_message(message_id: int, req: MessagePatchRequest, agent_version: AgentVersion = None):
     result = db.message_update(
+        agent_version = agent_version,
         message_id = message_id,
         status     = req.status,
         tags       = req.tags,

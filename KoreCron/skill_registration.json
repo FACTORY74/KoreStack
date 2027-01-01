@@ -6,7 +6,7 @@
                    {
                        "name":  "korecron",
                        "purpose":  "KoreCron tools.",
-                       "selection_description":  "Use KoreCron capabilities.",
+                       "selection_description":  "List scheduled jobs, inspect their triggers and run status, or run an existing scheduled job on explicit request. Not for checking the current time or drafting a schedule.",
                        "tools":  [
                                      {
                                          "name":  "cron_list",

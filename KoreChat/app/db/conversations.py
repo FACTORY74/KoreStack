@@ -62,7 +62,10 @@ def conversation_create(
     external_id: str | None = None,
     protected: bool | None = None,
     tools_active: list[str] | None = None,
+    agent_version: int = 1,
 ) -> dict:
+    if type(agent_version) is not int or agent_version not in (1, 2):
+        raise ValueError("agent_version must be 1 or 2")
     now             = _now()
     profile         = profile or _default_profile(channel_type)
     protected_value = int(bool(protected))
@@ -74,21 +77,24 @@ def conversation_create(
                 INSERT INTO conversations
                     (channel_type, profile, status, subject, protected, external_id, thread_summary, scratchpad, datasets,
                      tools_active, background_context, token_estimate, turn_count,
-                     last_activity_at, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     last_activity_at, created_at, updated_at, agent_version)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
-                (channel_type, profile, "active", subject, protected_value, external_id, "", "{}", "{}", tools_active_payload, background_context, 0, 0, now, now, now),
+                (channel_type, profile, "active", subject, protected_value, external_id, "", "{}", "{}",
+                 tools_active_payload, background_context, 0, 0, now, now, now, agent_version),
             )
             row_id = cur.lastrowid
         except sqlite3.IntegrityError:
             if external_id is None:
                 raise
             existing = connection.execute(
-                "SELECT id FROM conversations WHERE external_id = ? LIMIT 1",
+                "SELECT id, agent_version FROM conversations WHERE external_id = ? LIMIT 1",
                 (external_id,),
             ).fetchone()
             if existing is None:
                 raise
+            if existing["agent_version"] != agent_version:
+                raise ValueError("external_id belongs to another agent version") from None
             row_id = existing["id"]
     return conversation_get(row_id)
 
@@ -113,10 +119,12 @@ def conversation_get(conversation_id: int) -> dict | None:
     return result
 
 
-def conversation_get_turns_by_external_id(external_id: str) -> list[dict] | None:
+def conversation_get_turns_by_external_id(external_id: str, agent_version: int | None = None) -> list[dict] | None:
     with _conn() as connection:
-        conv_row = connection.execute("SELECT id FROM conversations WHERE external_id = ? LIMIT 1", (external_id,)).fetchone()
-        if conv_row is None:
+        conv_row = connection.execute(
+            "SELECT id, agent_version FROM conversations WHERE external_id = ?", (external_id,)
+        ).fetchone()
+        if conv_row is None or (agent_version is not None and conv_row["agent_version"] != agent_version):
             return None
         msg_rows = connection.execute(
             "SELECT * FROM (SELECT * FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1000) ORDER BY id",
@@ -125,10 +133,10 @@ def conversation_get_turns_by_external_id(external_id: str) -> list[dict] | None
     return [_message_to_dict(row) for row in msg_rows]
 
 
-def conversation_get_detail(conversation_id: int) -> dict | None:
+def conversation_get_detail(conversation_id: int, agent_version: int | None = None) -> dict | None:
     with _conn() as connection:
         conv_row = connection.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
-        if conv_row is None:
+        if conv_row is None or (agent_version is not None and conv_row["agent_version"] != agent_version):
             return None
         conv = _row_to_dict(conv_row)
         _decode_session_state_fields(conv, label=f"conversation {conversation_id}")
@@ -147,9 +155,9 @@ def conversation_get_detail(conversation_id: int) -> dict | None:
     }
 
 
-def conversation_get_with_messages(conversation_id: int) -> dict | None:
+def conversation_get_with_messages(conversation_id: int, agent_version: int | None = None) -> dict | None:
     conv = conversation_get(conversation_id)
-    if conv is None:
+    if conv is None or (agent_version is not None and conv["agent_version"] != agent_version):
         return None
     with _conn() as connection:
         rows = connection.execute(
@@ -169,6 +177,7 @@ def conversation_list(
     channel_type: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    agent_version: int | None = None,
 ) -> list[dict]:
     query  = "SELECT * FROM conversations WHERE 1=1"
     params: list = []
@@ -178,6 +187,9 @@ def conversation_list(
     if channel_type:
         query += " AND channel_type = ?"
         params.append(channel_type)
+    if agent_version is not None:
+        query += " AND agent_version = ?"
+        params.append(agent_version)
     query += " ORDER BY last_activity_at DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
     with _conn() as connection:
@@ -360,7 +372,7 @@ def _retention_days(connection: sqlite3.Connection) -> int:
 
 def _eligible_rows(connection: sqlite3.Connection, cutoff: str) -> list[sqlite3.Row]:
     return connection.execute("""
-        SELECT id, external_id, subject, channel_type, last_activity_at
+        SELECT id, external_id, subject, channel_type, agent_version, last_activity_at
         FROM conversations c
         WHERE julianday(coalesce(last_activity_at, created_at)) < julianday(?)
           AND protected = 0 AND status NOT IN ('waiting_agent', 'agent_processing')

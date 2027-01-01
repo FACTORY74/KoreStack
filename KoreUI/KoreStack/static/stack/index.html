@@ -19,7 +19,6 @@
       min-height: 0;
     }
   </style>
-  <link rel="icon" type="image/svg+xml" href="/ui-elements/assets/icons/dazzle-line/layer-group-svgrepo-com.svg">
   <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
   <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
   <link rel="stylesheet" href="/static/stack/stack.css">
@@ -68,18 +67,24 @@
             </div>
           </section>
         </div>
+        {% set supporting = ('koretest2', 'koreunittest', 'koreliveweb', 'korellm') %}
+        {% set panels = [
+          ('Core Services',       service_rows | rejectattr('slug', 'in', supporting) | list),
+          ('Supporting Services', service_rows | selectattr('slug', 'in', supporting) | list),
+        ] %}
+        {% for title, services in panels if services %}
         <div class="kcui-workspace__region stack-region">
-          <section class="panel kcui-panel services-panel">
+          <section class="panel kcui-panel services-panel" aria-label="{{ title }}">
             <div class="services-header kcui-panel-header">
-              <p class="eyebrow">Services</p>
-              <p>Unified panel cards with live status and controls.</p>
+              <h2 class="eyebrow">{{ title }}</h2>
+              <p>{{ services | length }} {{ 'service' if services | length == 1 else 'services' }}</p>
             </div>
             <div class="kcui-panel-body">
               <section class="services-grid kcui-service-grid kcui-card-grid kcui-card-grid--tiles">
-              {% for service in service_rows %}
+              {% for service in services %}
                 <article class="kcui-service-card kcui-card service-card service-{{ service.slug }} {{ service.css_state }}" data-service-card="{{ service.slug }}">
                   <div class="kcui-service-banner service-banner">
-                    <span class="kcui-service-banner-icon service-banner-icon" aria-hidden="true" data-suite-icon="{{ service.icon_key }}"></span>
+                    <span class="kcui-service-banner-icon service-banner-icon" aria-hidden="true" data-suite-icon="{{ service.slug }}"></span>
                     <span class="kcui-service-banner-text">
                       <span class="kcui-service-banner-overline">{{ service.slug_upper }}</span>
                       <span class="kcui-service-banner-title">{{ service.label }}</span>
@@ -110,6 +115,7 @@
             </div>
           </section>
         </div>
+        {% endfor %}
       </section>
 
       <section class="panel kcui-panel footer">

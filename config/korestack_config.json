@@ -6,6 +6,7 @@
     "korecomms": "korecomms",
     "koredata":  "koredata",
     "koreagent": "koreagent",
+    "koreagent2": "koreagent2",
     "koredocs":  "koredocs"
   },
   "network": {
@@ -13,7 +14,7 @@
   },
   "services": {
     "korestack":       { "port": 29600, "enabled": true },
-    "koreagent":       { "port": 29601, "enabled": true },
+    "koreagent":       { "port": 29601, "enabled": false },
     "korechat":        { "port": 29602, "enabled": true },
     "koredatagateway": { "port": 29603, "enabled": true },
     "korefeed":        { "port": 29604, "enabled": true },
@@ -31,6 +32,8 @@
     "koretest2":       { "port": 29616, "enabled": true },
     "koreagentnetwork": { "port": 29617, "enabled": true },
     "koreunittest":    { "port": 29618, "enabled": true },
-    "korellm":         { "port": 29619, "enabled": true }
+    "korellm":         { "port": 29619, "enabled": true },
+    "koredirect":      { "port": 29621, "enabled": true },
+    "koreagent2":      { "port": 29622, "enabled": true }
   }
 }

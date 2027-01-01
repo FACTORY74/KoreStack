@@ -1,0 +1,15 @@
+{
+  "skill_name": "CodeExecute Skill",
+  "relative_path": "app/system_skills/CodeExecute/skill.md",
+  "purpose": "- Execute a small, self-contained Python calculation only on an explicit execution request (e.g. `Run Python: print(2 + 2)`) and return its stdout.\n- Use only when code is essential to establish an exact mechanical result: arithmetic, statistics, conversions, or an explicit algorithm.\n- Never use Python to copy, parse, reconstruct, inspect, rank, select, or format Working Data. Use the `working_data_*` tools for that.\n- Never use Python for editorial synthesis: reports, summaries, news digests, emails, prose, HTML, bullet points, or selecting stories. Write those outputs directly from the retrieved material.\n- Do not create or read files merely to run code. Use FileAccess only when the user explicitly asks to create, modify, or inspect a file.\n- Only Python stdlib is available. Code must use `print()` for output and should be short and linear.",
+  "module": "KoreAgent2/app/system_skills/CodeExecute/code_execute_skill.py",
+  "functions": [
+    "python_execute(code: str)"
+  ],
+  "param_descriptions": {
+    "python_execute": {
+      "code": "a complete, self-contained Python snippet as a string. Must use `print()` for all output."
+    }
+  },
+  "is_system_skill": true
+}

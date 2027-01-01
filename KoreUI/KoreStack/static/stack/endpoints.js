@@ -372,7 +372,6 @@ async function initChrome() {
       currentService: 'korestack',
       overline: 'Inspect And Probe',
       brandLabel: 'Endpoint Explorer',
-      brandIcon: 'korestack',
       chips: bootstrap.chips || [],
     });
   } catch (_error) {

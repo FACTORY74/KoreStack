@@ -1,0 +1,53 @@
+{
+  "skill_name": "FileAccess Skill",
+  "relative_path": "app/system_skills/FileAccess/skill.md",
+  "purpose": "Use only when the user explicitly requests a file or directory operation, such as reading a named file, writing a file or listing a folder. Searching indexed content or downloaded articles uses the collection's own service, not workspace files.",
+  "module": "KoreAgent/app/system_skills/FileAccess/file_access_skill.py",
+  "functions": [
+    "file_write(path: str, content: str)",
+    "file_append(path: str, content: str)",
+    "file_read(path: str, max_chars: int = 8000)",
+    "file_pwd()",
+    "file_cd(path: str)",
+    "file_ls(path: str = \"\")",
+    "folder_ls(path: str = \"\", include_hidden: bool = True, offset: int = 0, limit: int = 100)",
+    "file_write_from_working_data(working_data_name: str, path: str)",
+    "file_find(keywords: list[str], search_root: str = \"\")",
+    "folder_find(keywords: list[str], search_root: str = \"\")",
+    "folder_create(path: str)",
+    "folder_exists(path: str)"
+  ],
+  "param_descriptions": {
+    "file_write_from_working_data": {
+      "working_data_name": "Working Data item holding the content to write, e.g. `\"_wd_r5_fetch_page_text\"`. Reads the stored value directly without requiring a separate `working_data_get` call.",
+      "path": "destination path; same resolution rules as `file_write`."
+    },
+    "folder_create": {
+      "path": "path of the directory to create, resolved under `datauser/`, e.g. `\"webresearch/01-Mine/2026-03-22\"`. Creates all missing parent directories. Safe to call if the folder already exists."
+    },
+    "folder_exists": {
+      "path": "datauser-relative path to check."
+    },
+    "file_write": {
+      "path": "relative to the current virtual directory. A bare name like `\"x.txt\"` resolves there; explicit `datauser/x.txt` remains rooted at `datauser/`.",
+      "content": "content to write. Overwrites the file if it exists. Supports `{working_data:key}` token substitution."
+    },
+    "file_append": {
+      "path": "same path rules as `file_write`.",
+      "content": "content to append. A newline is added automatically if missing. Supports `{working_data:key}` token substitution."
+    },
+    "file_read": {
+      "path": "same path rules as `file_write`.",
+      "max_chars": "maximum characters to return; content is truncated with `[truncated]` if exceeded."
+    },
+    "file_find": {
+      "keywords": "list of case-insensitive fragments that must ALL appear in the file name, e.g. `[\"pulse\", \"2026\"]`.",
+      "search_root": "datauser-relative directory to restrict the search, e.g. `\"RadarData\"`. Leave empty to search the whole `datauser/` tree. Legacy aliases like `\"KoreDocs/RadarData\"` are accepted."
+    },
+    "folder_find": {
+      "keywords": "list of case-insensitive fragments that must ALL appear in the folder name.",
+      "search_root": "datauser-relative directory to restrict the search. Leave empty to search the whole `datauser/` tree. Legacy aliases like `\"KoreDocs/RadarData\"` are accepted."
+    }
+  },
+  "is_system_skill": true
+}

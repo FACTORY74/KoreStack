@@ -104,6 +104,18 @@ class KoreTest2ServiceTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertEqual([item["passed"] for item in detail["asserts"]], [True, False])
 
+    def test_judge_calls_korellm_directly(self):
+        import io
+        import json
+
+        answer = io.BytesIO(b'{"answers":{"verdict":{"noul":0.95}}}')
+        with patch.object(service, "get_suite_urls_map", return_value={"korellm": "http://hub/ui"}), \
+             patch("urllib.request.urlopen", return_value=answer) as send:
+            self.assertEqual(service._judge("Correct?", "Test", "Answer"), 0.95)
+        request = send.call_args.args[0]
+        self.assertEqual(request.full_url, "http://hub/api/inference")
+        self.assertEqual(json.loads(request.data)["state"], {"prompt": "Test", "response": "Answer"})
+
     def test_judge_assert_uses_probability_threshold(self) -> None:
         case = {"id": "x", "prompt": "Capital of France?", "spec": {"evaluation": {"type": "python", "asserts": ["judge|answers", "judge|not_error||0.9"]}}}
         with patch.object(service, "_judge", side_effect=[0.95, 0.8]) as judge:

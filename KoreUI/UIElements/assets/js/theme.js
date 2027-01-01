@@ -1,6 +1,14 @@
 const SERVICE_THEMES = {
   korestack: { accent: '#6eb5ff', accent2: '#9fd0ff' },
   koreagent: { accent: '#66f0c9', accent2: '#9af7de' },
+  koreagent2: {
+    accent: 'var(--kcui-service-koreagent2)',
+    accent2: 'color-mix(in srgb, var(--kcui-service-koreagent2) 65%, white)',
+  },
+  koredirect: {
+    accent: 'var(--kcui-service-koredirect)',
+    accent2: 'color-mix(in srgb, var(--kcui-service-koredirect) 65%, white)',
+  },
   korellm: {
     accent: 'var(--kcui-service-korellm)',
     accent2: 'color-mix(in srgb, var(--kcui-service-korellm) 65%, white)',

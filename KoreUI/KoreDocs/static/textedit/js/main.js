@@ -44,7 +44,6 @@ initKoreDocsShell({
   app:        'textedit',
   overline: 'Plain Text Inspector',
   brandLabel: 'TextEdit',
-  brandIcon: 'textedit',
   urls:       window.__koreSuiteUrls || {},
   appTabsOptions: {
     typeUrl: { textedit: '/textedit' },

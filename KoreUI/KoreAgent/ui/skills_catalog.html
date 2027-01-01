@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-agent-service="koreagent">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -63,11 +63,11 @@
         </main>
     </div>
 
-    <script src="/static/skills_catalog.js?catalog-total-1"></script>
+    <script src="/static/skills_catalog.js?v=20270101-agent-version"></script>
     <script type="module">
         import { initTopbar } from '/ui-elements/assets/js/chrome.js';
 
-        initTopbar({ currentService: 'koreagent', urls: window.__koreSuiteUrls || {} });
+        initTopbar({ currentService: document.documentElement.dataset.agentService, urls: window.__koreSuiteUrls || {} });
     </script>
 </body>
 </html>

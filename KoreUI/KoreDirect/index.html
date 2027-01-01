@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KoreDirect</title>
+  <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css">
+  <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
+  <link rel="stylesheet" href="/static/direct.css">
+  <script src="/suite-config.js"></script>
+</head>
+<body class="kcui-shell-bg">
+  <div id="topbar"></div>
+  <div id="app-bar"></div>
+  <main>
+    <div class="controls">
+      <div class="modes" role="group" aria-label="Model type">
+        <button id="chat" aria-pressed="true">LLM</button>
+        <button id="decision" aria-pressed="false">Decision</button>
+      </div>
+      <span id="model">Loading models…</span>
+      <button class="kcui-btn kcui-btn-sm" id="refresh" title="Refresh model settings">Refresh</button>
+      <span class="spacer"></span>
+      <span class="hint">Ctrl + Enter</span>
+      <button id="run" class="kcui-btn kcui-btn-primary" disabled>Run prompt</button>
+    </div>
+    <div class="panes kcui-workspace" data-kcui-workspace data-kcui-layout-key="koredirect-main-v1"
+         data-kcui-columns="0,2" data-kcui-columns-min="230,230" data-kcui-disable-below="761">
+      <section class="kcui-panel kcui-workspace__region">
+        <header class="kcui-panel-header">
+          <label id="input-label" for="input">Prompt</label>
+          <span class="spacer"></span>
+          <button class="kcui-btn kcui-btn-sm kcui-btn-quiet" id="clear">Clear</button>
+          <button class="kcui-tag kcui-tag--dim wrap" aria-controls="input" aria-pressed="false">Wrap</button>
+        </header>
+        <textarea id="input" autocomplete="off" spellcheck="false" placeholder="Enter a prompt to test…" autofocus></textarea>
+        <div id="questions" hidden>
+          <div class="row">
+            <label for="question" id="question-label">Yes / no question</label>
+            <span class="spacer"></span>
+            <label><input type="checkbox" id="advanced"> Questions as JSON</label>
+          </div>
+          <textarea id="question" rows="2" placeholder="What should the model decide?"></textarea>
+          <textarea id="json" rows="6" hidden spellcheck="false"></textarea>
+        </div>
+        <footer><span id="count">0 characters</span><span class="spacer"></span>Each run starts fresh</footer>
+      </section>
+      <div class="kcui-workspace__splitter kcui-workspace__splitter--v" id="splitter"
+           data-kcui-splitter data-kcui-axis="columns" data-kcui-before="0" data-kcui-after="2"
+           role="separator" aria-orientation="vertical" aria-label="Resize prompt and output"
+           title="Drag to resize. Double-click to reset."></div>
+      <section class="kcui-panel kcui-workspace__region">
+        <header class="kcui-panel-header">
+          <span>Model output</span>
+          <span class="spacer"></span>
+          <button id="copy" class="kcui-btn kcui-btn-sm kcui-btn-quiet" disabled>Copy</button>
+          <button class="kcui-tag kcui-tag--dim wrap" aria-controls="output" aria-pressed="false">Wrap</button>
+        </header>
+        <pre id="output" aria-label="Model output" tabindex="0"></pre>
+        <footer role="status"><span id="status">Ready</span><span class="spacer"></span><span id="stats"></span></footer>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/static/direct.js"></script>
+</body>
+</html>

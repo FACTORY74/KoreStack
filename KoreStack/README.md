@@ -20,10 +20,13 @@ UI assets are in `KoreUI/KoreStack/` and are served live, so there is no build s
 ## Landing page
 
 - **Paths**: suite root, data root, and the datacontrol and datauser folders in use
+- **KoreDirect** opens a two-pane prompt tester at `http://127.0.0.1:29621/ui`. Each run calls KoreLLM once with no chat history.
 - **KoreLLM**: provider, selected models, queue and daily activity. Open **Activity & models** for the timeline and provider controls.
 - **Services**: one card per service with health, port, and a link to its UI
 
-KoreLLM is the inference service, separate from Ollama process management. The supervisor launches `KoreLLM/main.py` before KoreAgent and publishes the `korellm` UI address (default `http://127.0.0.1:29619/ui`) in `KORE_SUITE_URLS` and `/suite-urls`. The endpoint explorer reads its `/__endpoint_manifest`.
+KoreLLM is the inference service, separate from Ollama process management. The supervisor launches `KoreLLM/main.py` before KoreAgent2 and publishes the `korellm` UI address (default `http://127.0.0.1:29619/ui`) in `KORE_SUITE_URLS` and `/suite-urls`. The endpoint explorer reads its `/__endpoint_manifest`.
+
+KoreAgent2 runs independently of KoreAgent. Select `--services koreagent2` or use its dashboard controls. The supervisor runs `KoreAgent2/main.py` with `KOREAGENT2_HOST`, `KOREAGENT2_PORT` and `KOREAGENT2_DATA_DIR` (default `datacontrol/koreagent2` under the data root). Its UI defaults to `http://127.0.0.1:29622/` and readiness is checked at `/health/ready`.
 
 The supervisor resolves its selected service registry at startup. Restart KoreStack
 after changing the service registry; refreshing the browser alone cannot add a new
@@ -35,7 +38,9 @@ Services expose `/health/live` for process liveness and `/health/ready` for read
 
 ## Configuration
 
-Ports, hosts, and enablement come from `config/korestack_config.json` (`services.<name>`), resolved through `KoreCommon/suite_paths.py`. KoreAgent binds to the configured `network.host`, which defaults to `127.0.0.1`. Change it only when intentionally exposing the suite on another interface; `0.0.0.0` listens on all interfaces. When running KoreAgent directly, use `--agenthost` to select its bind address.
+Ports, hosts, and enablement come from `config/korestack_config.json` (`services.<name>`), resolved through `KoreCommon/suite_paths.py`. KoreAgent2 defaults to `network.host` (`127.0.0.1`). Change it only when intentionally exposing the suite on another interface; `0.0.0.0` listens on all interfaces. When running KoreAgent2 directly, use `--agenthost` to select its bind address.
+
+Legacy KoreAgent is archived in `_KoreAgent/`. It cannot be launched by KoreStack, even with an older configuration that enables it.
 
 ## Troubleshooting
 

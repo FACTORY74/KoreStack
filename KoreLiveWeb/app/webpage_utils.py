@@ -456,6 +456,29 @@ def _extract_structured_bs4(container) -> str:
     return "\n\n".join(items)
 
 
+def _linked_rows(container) -> str:
+    """Keep labels beside their headings on directories made of linked cards.
+
+    A prose extractor drops short headings and repeated labels. Only use this
+    representation where linked records account for most of the visible text.
+    """
+    rows = []
+    words = 0
+    for link in container.select("a[href]"):
+        heading = link.select_one("h1,h2,h3,h4,h5,h6")
+        if not heading:
+            continue
+        title = " ".join(heading.stripped_strings)
+        details = [s.strip() for s in link.find_all(string=True)
+                   if s.strip() and heading not in s.parents and s.parent is not heading]
+        if title and details:
+            rows.append(" | ".join([title, *details]))
+            words += len(link.get_text(" ", strip=True).split())
+    if len(rows) < 3 or words * 2 < len(container.get_text(" ", strip=True).split()):
+        return ""
+    return "Linked entries (title | labels)\n" + "\n".join(rows)
+
+
 def _extract_with_bs4(html_text: str) -> tuple[str, str]:
     """Return (page_title, body_text) using BeautifulSoup."""
     soup  = BeautifulSoup(html_text, "html.parser")
@@ -466,12 +489,18 @@ def _extract_with_bs4(html_text: str) -> tuple[str, str]:
         container = soup.select_one(selector)
         if container:
             _prune_noise_bs4(container)
+            rows = _linked_rows(container)
+            if rows:
+                return title, rows
             body = _extract_structured_bs4(container)
             if len(body.split()) >= 60:
                 return title, body
 
     # Fall back to full-page structured scan.
     _prune_noise_bs4(soup)
+    rows = _linked_rows(soup)
+    if rows:
+        return title, rows
     body = _extract_structured_bs4(soup)
     if not body:
         body = _SPACE_RE.sub(" ", soup.get_text(separator="\n\n", strip=True)).strip()
@@ -501,7 +530,7 @@ def extract_content(html_text: str) -> tuple[str, str]:
     if BS4_AVAILABLE:
         from KoreCommon.article_text import extract_article
         title, formatted = _extract_with_bs4(html_text)
-        if "|" in formatted and "<table" in html_text.lower():
+        if formatted.startswith("Linked entries (title | labels)\n") or ("|" in formatted and "<table" in html_text.lower()):
             return title, formatted
         article = extract_article(html_text, formatted=formatted, title=title)
         return title or article["title"], article["text"]

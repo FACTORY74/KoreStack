@@ -21,6 +21,15 @@ record its source URL and license in the pack manifest.
 Rendered diagrams, graph edges, document content and textual status values are
 not UI icon assets and should not be replaced with pictograms.
 
+## Service icons
+
+Set the SVG filename and optional pack once in the `assets` table in
+[icons.js](../js/icons.js). Use the service slug as the key. KoreStack cards,
+the navigation, the app bar and browser tabs use that same registry.
+Pass `currentService` to the shared shell. For a child app under a shared
+navigation entry, set its `subsystem` in the shell metadata. KoreDocs uses
+the editor's `app` key for this. KoreDirect and KoreTex share the brain asset.
+
 ## Usage
 
 ### URL (HTML/CSS)

@@ -184,6 +184,22 @@ def _add_retention(connection) -> None:
     connection.execute("INSERT INTO retention (id, days) VALUES (1, 7)")
 
 
+def _add_agent_version(connection) -> None:
+    if not any(row[1] == "agent_version" for row in connection.execute("PRAGMA table_info(conversations)")):
+        connection.execute(
+            "ALTER TABLE conversations ADD COLUMN agent_version INTEGER NOT NULL DEFAULT 1 "
+            "CHECK(agent_version IN (1, 2))"
+        )
+    connection.execute("""
+        CREATE TRIGGER IF NOT EXISTS immutable_agent_version
+        BEFORE UPDATE OF agent_version ON conversations
+        WHEN NEW.agent_version IS NOT OLD.agent_version
+        BEGIN
+            SELECT RAISE(ABORT, 'agent_version is immutable');
+        END
+    """)
+
+
 def init_db() -> None:
     with _conn() as connection:
         connection.execute("PRAGMA journal_mode=WAL")
@@ -192,6 +208,7 @@ def init_db() -> None:
             (
                 SQLiteMigration(1, "adopt current conversations and messages schema", _migrate_legacy_schema),
                 SQLiteMigration(2, "persist conversation retention", _add_retention),
+                SQLiteMigration(3, "assign conversations to agent versions", _add_agent_version),
             ),
             database_label="KoreChat",
         )

@@ -68,14 +68,14 @@ class ResilientThreadingHTTPServer(ThreadingHTTPServer):
         log.exception("Unhandled dashboard request error from %s", client_address)
 
 
-def build_suite_urls(manager: Any, dashboard_url: str, service_icon_keys: dict[str, str]) -> dict[str, str]:
+def build_suite_urls(manager: Any, dashboard_url: str, service_url_aliases: dict[str, str]) -> dict[str, str]:
     """Return the topbar URL map keyed by topbar service key, such as 'koreagent'."""
     urls: dict[str, str] = {"korestack": dashboard_url}
     services = manager.snapshot()["services"]
     slugs = {service["slug"] for service in services}
     for service in services:
         urls[service["slug"]] = service["url"]
-        topbar_key = service_icon_keys.get(service["slug"])
+        topbar_key = service_url_aliases.get(service["slug"])
         # An alias must never overwrite another service's own entry (e.g. koreagentnetwork -> koreagent)
         if topbar_key and (topbar_key == service["slug"] or topbar_key not in slugs):
             urls[topbar_key] = service["url"]
@@ -107,7 +107,6 @@ def _service_row_view(service: dict[str, object]) -> dict[str, object]:
         "slug":        str(service["slug"]),
         "slug_upper":  str(service["slug"]).upper(),
         "label":       str(service["label"]),
-        "icon_key":    str(service["iconKey"]),
         "description": str(service["description"]),
         "url":         str(service["url"]),
         "css_state":   css_state,
@@ -162,11 +161,11 @@ def html_page(
     dashboard_url: str,
     stack_static_dir: Path,
     ui_assets_dir: Path,
-    service_icon_keys: dict[str, str],
+    service_url_aliases: dict[str, str],
 ) -> str:
     snapshot       = manager.snapshot()
     stack          = snapshot["stack"]
-    suite_urls     = build_suite_urls(manager, dashboard_url, service_icon_keys)
+    suite_urls     = build_suite_urls(manager, dashboard_url, service_url_aliases)
     bootstrap_json = json.dumps(_dashboard_bootstrap(snapshot, suite_urls, dashboard_url)).replace("</", "<\\/")
     root_command   = f"python .\\main.py --services {','.join(stack['services'])}"
     template       = _template_env(stack_static_dir).get_template("index.html")
@@ -182,11 +181,11 @@ def endpoints_page(
     manager: Any,
     dashboard_url: str,
     stack_static_dir: Path,
-    service_icon_keys: dict[str, str],
+    service_url_aliases: dict[str, str],
     suite_config: dict[str, Any],
 ) -> str:
     snapshot = manager.snapshot()
-    suite_urls = build_suite_urls(manager, dashboard_url, service_icon_keys)
+    suite_urls = build_suite_urls(manager, dashboard_url, service_url_aliases)
     catalog = build_catalog(suite_config, dashboard_url)
     bootstrap_json = json.dumps(
         {
@@ -224,7 +223,7 @@ def build_handler(
     *,
     stack_static_dir: Path,
     ui_assets_dir: Path,
-    service_icon_keys: dict[str, str],
+    service_url_aliases: dict[str, str],
     probe_http_with_retry: Callable[[str], tuple[bool, str]],
     suite_config: dict[str, Any],
     ollama_control: Any,
@@ -252,7 +251,7 @@ def build_handler(
                 return
 
             if request_path in ("/", ""):
-                body = html_page(self.manager_ref, self.dashboard_ref, stack_static_dir, ui_assets_dir, service_icon_keys).encode("utf-8")
+                body = html_page(self.manager_ref, self.dashboard_ref, stack_static_dir, ui_assets_dir, service_url_aliases).encode("utf-8")
                 self._send_bytes(body, "text/html; charset=utf-8")
                 return
 
@@ -261,7 +260,7 @@ def build_handler(
                     self.manager_ref,
                     self.dashboard_ref,
                     stack_static_dir,
-                    service_icon_keys,
+                    service_url_aliases,
                     suite_config,
                 ).encode("utf-8")
                 self._send_bytes(body, "text/html; charset=utf-8")
@@ -281,7 +280,7 @@ def build_handler(
                 return
 
             if request_path == "/suite-urls":
-                body = json.dumps(build_suite_urls(self.manager_ref, self.dashboard_ref, service_icon_keys)).encode("utf-8")
+                body = json.dumps(build_suite_urls(self.manager_ref, self.dashboard_ref, service_url_aliases)).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -453,7 +452,7 @@ def serve_dashboard(
     *,
     stack_static_dir: Path,
     ui_assets_dir: Path,
-    service_icon_keys: dict[str, str],
+    service_url_aliases: dict[str, str],
     probe_http_with_retry: Callable[[str], tuple[bool, str]],
     suite_config: dict[str, Any],
     ollama_control: Any,
@@ -464,7 +463,7 @@ def serve_dashboard(
         dashboard_url,
         stack_static_dir=stack_static_dir,
         ui_assets_dir=ui_assets_dir,
-        service_icon_keys=service_icon_keys,
+        service_url_aliases=service_url_aliases,
         probe_http_with_retry=probe_http_with_retry,
         suite_config=suite_config,
         ollama_control=ollama_control,

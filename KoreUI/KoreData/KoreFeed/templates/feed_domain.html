@@ -26,7 +26,7 @@
         {% endif %}
       </div>
       <div id="sequence-error" class="kcui-alert kcui-alert--danger" role="alert" hidden></div>
-      <div class="panel-body kcui-panel-body" style="padding:0;">
+      <div class="panel-body kcui-panel-body kcui-table-scroll" style="padding:0;">
         {% if feeds %}
         <table>
           <thead>
@@ -45,7 +45,7 @@
             <tr data-feed-id="{{ f.id }}"
                 data-quality="{{ f.quality_summary }}"
                 style="cursor:pointer;" onclick="editFeed(this,'{{ f.name | replace("'","\\'") }}','{{ f.url }}','{{ f.get("type","rss") }}',{{ f.update_rate }})">
-              <td>
+              <td style="overflow-wrap:anywhere; min-width:12ch;">
                 {{ f.name }}
                 {% if f.get('type') == 'web' %}<span class="meta" style="font-size:10px; margin-left:0.4rem; border:1px solid var(--border); border-radius:3px; padding:0 3px;">WEB</span>{% endif %}
               </td>

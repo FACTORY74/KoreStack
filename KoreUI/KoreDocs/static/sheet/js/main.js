@@ -66,7 +66,6 @@ initKoreDocsShell({
   app:        'koresheet',
   overline: 'Spreadsheet',
   brandLabel: 'KoreSheet',
-  brandIcon: 'koresheet',
   urls:       window.__koreSuiteUrls || {},
 });
 initDialogHost();

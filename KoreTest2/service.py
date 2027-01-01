@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from KoreCommon.test_results import result_page
-from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir
+from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir, get_suite_urls_map
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -255,15 +255,19 @@ JUDGE_QUESTIONS = {
 
 
 def _judge(question: str, prompt: str, response: str) -> float:
-    """Ask the System One decision model (via KoreAgent's work-packet route) for P(question is true)."""
+    """Ask KoreLLM for the configured decision model's probability."""
+    hub = get_suite_urls_map().get("korellm")
+    if not hub:
+        raise RuntimeError("KoreLLM is not configured for decision checks.")
     packet = {
-        "route": "system_one",
+        "source": "KoreTest2", "job": "Judge", "kind": "decision", "priority": 2,
         "state": {"prompt": prompt, "response": response},
         "questions": {"verdict": {"type": "noul", "instructions": question}},
     }
-    result = _request("POST", "/api/work-packet", {"json_text": json.dumps(packet)}, timeout=300)
-    answers = json.loads(result["response"])
-    return float(answers["verdict"]["noul"])
+    request = urllib.request.Request(urllib.parse.urljoin(hub, "/api/inference"),
+                                     data=json.dumps(packet).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=300) as reply:
+        return float(json.load(reply)["answers"]["verdict"]["noul"])
 
 
 def _check_turn(assertion: str | list, response: str, prompt: str) -> dict:

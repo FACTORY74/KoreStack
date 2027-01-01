@@ -20,7 +20,7 @@ initServiceShell({
   urls:           window.__koreSuiteUrls || {},
   path:           window.location.pathname,
   section:        'network',
-  shellMeta:      { network: { brandLabel: 'KoreAgentNetwork', overline: 'Visual Processing', brandIcon: 'koreagentnetwork' } },
+  shellMeta:      { network: { brandLabel: 'KoreAgentNetwork', overline: 'Visual Processing' } },
   shellTabs:      [{ key: 'network', label: 'Network editor', href: '/ui' }],
 });
 

@@ -14,10 +14,12 @@ from pydantic import BaseModel
 from pydantic import Field
 from pydantic import StrictInt
 from pydantic import field_validator
+from pydantic import model_validator
 
 
 class ConversationCreateRequest(BaseModel):
     channel_type: str
+    agent_version: StrictInt = Field(default=1, ge=1, le=2)
     subject: str | None = None
     protected: bool | None = None
     background_context: str = ""
@@ -41,6 +43,13 @@ class ConversationPatchRequest(BaseModel):
     summarised_ids: list[int] = Field(default_factory=list, max_length=500)
     token_estimate: int | None = None
     turn_count: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_version_change(cls, data):
+        if isinstance(data, dict) and "agent_version" in data:
+            raise ValueError("agent_version is immutable")
+        return data
 
 
 class RetentionRequest(BaseModel):

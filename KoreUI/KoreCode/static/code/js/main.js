@@ -16,7 +16,6 @@ initAppBar({
   currentService: 'korecode',
   overline: 'Code Editor',
   brandLabel: 'KoreCode',
-  brandIcon: 'korecode',
   editorTabsSlot: 'kc-editor-tabs',
 });
 initDialogHost();

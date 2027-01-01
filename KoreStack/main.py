@@ -117,6 +117,14 @@ class ServiceSpec:
 
 
 SERVICE_META: dict[str, dict[str, object]] = {
+    "koredirect": {
+        "label": "KoreDirect",
+        "cwd": SUITE_ROOT / "KoreDirect",
+        "script": "main.py",
+        "url_suffix": "/ui",
+        "health_suffix": "/health/ready",
+        "description": "Test a single prompt against the language or decision model.",
+    },
     "korellm": {
         "label": "KoreLLM",
         "cwd": SUITE_ROOT / "KoreLLM",
@@ -125,14 +133,14 @@ SERVICE_META: dict[str, dict[str, object]] = {
         "health_suffix": "/health/ready",
         "description": "Shared model inference, provider configuration and request activity.",
     },
-    "koreagent": {
-        "label": "KoreAgent",
-        "cwd": SUITE_ROOT / "KoreAgent",
+    "koreagent2": {
+        "label": "KoreAgent2",
+        "cwd": SUITE_ROOT / "KoreAgent2",
         "script": "main.py",
         "url_suffix": "/",
         "health_suffix": "/health/ready",
-        "port_arg": "--agentport",
-        "description": "KoreAgent web UI and orchestration surface.",
+        "port_env": "KOREAGENT2_PORT",
+        "description": "Second-generation agent and conversation UI.",
     },
     "korechat": {
         "label": "KoreChat",
@@ -199,19 +207,11 @@ SERVICE_META: dict[str, dict[str, object]] = {
     },
 }
 
-SERVICE_ICON_KEYS: dict[str, str] = {
-    "korellm":           "korellm",
-    "koreagent":         "koreagent",
-    "korechat":          "korechat",
-    "koredatagateway":   "koredata",
-    "koredocs":          "koredocs",
-    "korecode":          "korecode",
-    "korecomms":         "korecomms",
-    "koreliveweb":       "koreliveweb",
-    "korecron":          "korecron",
-    "koretest2":         "koretest",
-    "koreunittest":      "koretest",
-    "koreagentnetwork":  "koreagent",
+# URL compatibility aliases only. The UI owns artwork, keyed by service slug.
+SERVICE_URL_ALIASES = {
+    "koredatagateway": "koredata",
+    "koretest2":       "koretest",
+    "koreunittest":    "koretest",
 }
 
 
@@ -236,15 +236,13 @@ def _require_service_port(config: dict, slug: str) -> int:
 def is_service_enabled(config: dict, slug: str) -> bool:
     service_cfg = _service_cfg(config, slug)
     enabled = service_cfg.get("enabled")
-    return bool(enabled) if enabled is not None else True
+    return slug != "koreagent" and (enabled is None or bool(enabled))
 
 
 def _service_host(config: dict, slug: str) -> str:
     network = config.get("network") if isinstance(config.get("network"), dict) else {}
     network_host = str(network.get("host") or "127.0.0.1").strip()
     service_cfg = _service_cfg(config, slug)
-    if slug == "koreagent":
-        return network_host
     return str(service_cfg.get("host") or network_host).strip()
 
 
@@ -299,6 +297,7 @@ def get_stack_paths(config: dict) -> dict[str, Path]:
         "comms_data":       _dc("korecomms", "korecomms"),
         "koredata_data":    _dc("koredata",  "koredata"),
         "koreagent_data":   _dc("koreagent", "koreagent"),
+        "koreagent2_data":  _dc("koreagent2", "koreagent2"),
         "koredocs":         _dc("koredocs",  "koredocs"),
         "korecron":         _dc("korecron",  "korecron"),
         "koretest2":        _dc("koretest2", "koretest2"),
@@ -331,7 +330,7 @@ def build_child_env(config: dict) -> dict[str, str]:
         env["KORECOMMS_HOST"] = str(network["host"])
 
     _network_host = str(network.get("host") or "127.0.0.1")
-    env["KOREAGENT_HOST"] = _service_host(config, "koreagent")
+    env["KOREAGENT2_HOST"] = _service_host(config, "koreagent2")
 
     if connections.get("korechat"):
         env["KORECOMMS_KORECHAT_URL"] = str(connections["korechat"])
@@ -343,6 +342,7 @@ def build_child_env(config: dict) -> dict[str, str]:
     env["KORECOMMS_DATA_DIR"] = str(stack_paths["comms_data"])
     env["KOREDATA_DATA_DIR"] = str(stack_paths["koredata_data"])
     env["KOREAGENT_DATA_DIR"] = str(stack_paths["koreagent_data"])
+    env["KOREAGENT2_DATA_DIR"] = str(stack_paths["koreagent2_data"])
     env["KOREDOCS_CONTROL_DIR"] = str(stack_paths["koredocs"])
     env["KOREDOCS_DATA_DIR"]    = str(stack_paths["datauser"])
     _korestack_cfg = services.get("korestack") if isinstance(services.get("korestack"), dict) else {}
@@ -356,7 +356,7 @@ def build_child_env(config: dict) -> dict[str, str]:
         _port = _require_service_port(config, _slug)
         _host = _service_host(config, _slug)
         _url  = f"http://{_host}:{_port}{_meta['url_suffix']}"
-        _key  = SERVICE_ICON_KEYS.get(_slug)
+        _key  = SERVICE_URL_ALIASES.get(_slug)
         if _key and (_key == _slug or _key not in SERVICE_META):  # an alias must never overwrite another service
             _suite_urls[_key] = _url
         _suite_urls[_slug] = _url
@@ -439,7 +439,8 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
         preferred_order = (
             "korechat",
             "korellm",
-            "koreagent",
+            "koredirect",
+            "koreagent2",
             "koredatagateway",
             "koredocs",
             "korecode",
@@ -457,9 +458,14 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
         valid = ", ".join(sorted(services))
         raise SystemExit(f"Unknown service selection: {', '.join(unknown)}. Valid values: {valid}, all")
 
-    if "korellm" in selected and "koreagent" in selected and selected.index("korellm") > selected.index("koreagent"):
-        selected.remove("korellm")
-        selected.insert(selected.index("koreagent"), "korellm")
+    for dependency, consumers in (
+        ("korechat", ("koreagent2",)),
+        ("korellm", ("koreagent2", "koredirect")),
+    ):
+        if dependency in selected:
+            first = min(selected.index(name) for name in (dependency, *consumers) if name in selected)
+            selected.remove(dependency)
+            selected.insert(first, dependency)
     return [services[name] for name in selected]
 
 
@@ -807,7 +813,7 @@ class StackManager:
             {
                 "slug": spec.slug,
                 "label": spec.label,
-                "iconKey": SERVICE_ICON_KEYS.get(spec.slug, "korestack"),
+                "iconKey": spec.slug,
                 "description": spec.description,
                 "url": spec.url,
                 "healthUrl": spec.health_url,
@@ -880,7 +886,7 @@ class StackManager:
                 {
                     "slug": spec.slug,
                     "label": spec.label,
-                    "iconKey": SERVICE_ICON_KEYS.get(spec.slug, "korestack"),
+                    "iconKey": spec.slug,
                     "description": spec.description,
                     "url": spec.url,
                     "healthUrl": spec.health_url,
@@ -936,6 +942,7 @@ def _bootstrap_data_dirs(stack_paths: dict[str, Path]) -> None:
         stack_paths["comms_data"],
         # KoreAgent
         stack_paths["koreagent_data"],
+        stack_paths["koreagent2_data"],
         # KoreData gateway + sub-services
         kd,
         kd / "Feeds",
@@ -995,11 +1002,11 @@ def main() -> int:
     child_env["KORESTACK_WATCHDOG_FAILURES"]          = "3"
     child_env["KORESTACK_WATCHDOG_GRACE_SECONDS"]     = "30"
     manager = StackManager(services, child_env, stack_paths, log_dir)
-    agent_spec       = all_services.get("koreagent")
+    agent_spec       = all_services.get("koreagent2")
     agent_status_url = (
         f"{agent_spec.url.rstrip('/')}/api/status/llm"
         if agent_spec is not None
-        else "http://127.0.0.1:29601/api/status/llm"
+        else "http://127.0.0.1:29622/api/status/llm"
     )
     ollama_control   = OllamaControl(agent_status_url, log_dir)
     stop_event = threading.Event()
@@ -1030,7 +1037,7 @@ def main() -> int:
         kwargs={
             "stack_static_dir": STACK_STATIC_DIR,
             "ui_assets_dir": get_ui_assets_dir(),
-            "service_icon_keys": SERVICE_ICON_KEYS,
+            "service_url_aliases": SERVICE_URL_ALIASES,
             "probe_http_with_retry": probe_http_with_retry,
             "suite_config": suite_config,
             "ollama_control": ollama_control,

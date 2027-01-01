@@ -1,18 +1,9 @@
 const SHELL_MODULE_URL = '/ui-elements/assets/js/chrome.js';
 
-const SERVICE_KEY_BY_SLUG = {
-  koreagent: 'koreagent',
-  korellm: 'korellm',
-  korechat: 'korechat',
+const URL_ALIASES = {
   koredatagateway: 'koredata',
-  koredocs: 'koredocs',
-  korecode: 'korecode',
-  korecomms: 'korecomms',
-  koreliveweb: 'koreliveweb',
-  korecron: 'korecron',
-  koretest2: 'koretest',
-  koreunittest: 'koretest',
-  koreagentnetwork: 'koreagentnetwork',
+  koretest2:       'koretest',
+  koreunittest:    'koretest',
 };
 
 const STATE_COLOR = {
@@ -60,7 +51,7 @@ function suiteUrlsFromSnapshot(snapshot) {
   const urls = { korestack: `${window.location.origin}/` };
   if (bootstrap.suiteUrls?.korellm) urls.korellm = bootstrap.suiteUrls.korellm;
   for (const service of snapshot.services || []) {
-    const key = SERVICE_KEY_BY_SLUG[service.slug];
+    const key = URL_ALIASES[service.slug];
     urls[service.slug] = service.url;
     if (key && (key === service.slug || !(snapshot.services || []).some((other) => other.slug === key))) urls[key] = service.url;
   }
@@ -88,7 +79,7 @@ function stateLabel(service) {
 function initServicePanelIcons() {
   if (!chromeApi?.resolveIcon || !chromeApi?.SUITE_ICONS) return;
   for (const row of document.querySelectorAll('[data-service-card]')) {
-    const serviceKey = SERVICE_KEY_BY_SLUG[row.dataset.serviceCard];
+    const serviceKey = row.dataset.serviceCard;
     const glyph = row.querySelector('.service-banner-icon');
     if (!serviceKey || !glyph) continue;
     const iconHtml = chromeApi.resolveIcon(chromeApi.SUITE_ICONS, serviceKey, chromeApi.KCUI_ICON_SIZE_LG);
@@ -306,7 +297,6 @@ async function initChrome() {
       currentService: 'korestack',
       overline: 'Landing page & Config',
       brandLabel: 'KoreStack',
-      brandIcon: 'korestack',
       chips: bootstrap.chips || [],
     });
     initServicePanelIcons();

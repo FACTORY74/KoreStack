@@ -34,7 +34,7 @@ separate from local data services because it handles untrusted remote content.
 | Area | Owner | Responsibility | Must not own |
 |---|---|---|---|
 | Process lifecycle and service discovery | KoreStack | Resolve suite configuration, start, stop, probe, and present service state | Domain data or workflow decisions |
-| Agent orchestration and model calls | KoreAgent | Sessions, tool selection, configured model use, work packets | Durable conversation ownership or domain-data implementation |
+| Agent orchestration and model calls | KoreAgent | Sessions, tool selection, configured model use | Durable conversation ownership or domain-data implementation |
 | Conversations | KoreChat | Durable threads, messages, and events | Model selection or external delivery |
 | Data retrieval | KoreData | Gateway and specialist local data services | Agent orchestration |
 | User content | KoreDocs and KoreCode | Documents, files, sheets, diagrams, and scoped code work | Cross-service scheduling or model ownership |
@@ -95,11 +95,11 @@ the suite:
 1. startup reads the configured model identities;
 2. startup verifies that they are installed on the configured local Ollama host;
 3. the models are preloaded and retained where resources permit;
-4. the work-packet interface routes calls only to the configured resident chat or
+4. KoreDirect routes calls only to the configured resident chat or
    System One model; and
 5. unconfigured per-request model overrides fail explicitly.
 
-Other services submit prompts or typed decision questions to KoreAgent. They do not
+Other services submit prompts or typed decision questions to KoreLLM. They do not
 call arbitrary models directly. Any future remote-model support must be an explicit
 opt-in deployment mode with its own data-egress policy, status indicator, and tests.
 

@@ -105,7 +105,6 @@ initKoreDocsShell({
   app:        'korediag',
   overline: 'Diagram Editor',
   brandLabel: 'KoreDiag',
-  brandIcon: 'korediag',
   urls:       window.__koreSuiteUrls || {},
 });
 initDialogHost();

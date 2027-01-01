@@ -21,6 +21,10 @@ slots are active, the scheduler waits for all of them. The latest selection
 then applies to waiting and new chat and generation requests, not decisions.
 Selecting a default does not force a preload or unload.
 
+**Loaded now** and the model inventory follow the configured Ollama server's
+`/api/ps` every two seconds while the dashboard is visible. Compare with
+`ollama ps` against the same host. Models loaded outside KoreLLM appear here too.
+
 ## Reading the chart
 
 **Last** defaults to 24 hours. The browser remembers the selected range across
@@ -42,7 +46,7 @@ provider-reported, credited when requests finish.
 | Priority | Default callers |
 | --- | --- |
 | 1 | Interactive Agent, Chat and Code via the chat observer |
-| 2 | Manually run networks, stateless work packets |
+| 2 | Manually run networks and KoreDirect prompt tests |
 | 3 | KoreCron networks, KoreTex |
 | 4 | Persistent worker |
 
@@ -116,6 +120,8 @@ System One decisions retain their independent timeout. The legacy Agent
   saved default, while activity reports `models.chat` and `models.pending_chat`.
   `GET /api/config?effective=true` reports an empty `decision_model` when the
   provider cannot serve decisions, without changing the saved selection.
+- `GET /api/models/resident` returns the loaded model names in `resident`. An empty
+  list means none are loaded, `null` means unsupported, and HTTP 502 indicates a provider error.
 - `GET /api/models` lists available and resident models. `POST /api/models/preload`
   and `/api/models/unload` take `{"model":"..."}`. Residency control and the
   specialised System One decision API require Ollama; OpenAI-compatible local

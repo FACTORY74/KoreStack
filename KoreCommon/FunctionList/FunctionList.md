@@ -1096,10 +1096,6 @@
 - skill_manager_tool_delete
 - skill_manager_unregister_delete
 
-### KoreAgent/app/api/routes_work_packet.py
-- register_work_packet_routes
-- submit_work_packet
-
 ### KoreAgent/app/api/startup.py
 - _monitor_llm_dependency
 - _can_bind
@@ -1203,7 +1199,6 @@
 - register_static_routes
 - serve_index
 - serve_skills_catalog
-- serve_work_packet
 - serve_app_js
 - serve_style_css
 - serve_static_asset

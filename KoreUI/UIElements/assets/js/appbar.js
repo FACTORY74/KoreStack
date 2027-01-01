@@ -16,7 +16,6 @@ const DEFAULT_APPBAR_TABS_CONFIG = {
   renderBrand: true,
   typeUrl: DEFAULT_TYPE_URL,
   brandLabel: 'KoreDocs',
-  brandIcon: 'koredocs',
   homePath: '/ui',
   homeLabel: 'Files',
   homeTitle: 'KoreFile Explorer',
@@ -164,7 +163,7 @@ export function initAppBar(options = {}) {
     accent = null,
     overline = null,
     brandLabel,
-    brandIcon = currentService,
+    subsystem = currentService,
     iconSize = 16,
     icons = SUITE_ICONS,
     chips = [],
@@ -190,7 +189,7 @@ export function initAppBar(options = {}) {
   const brand = brandLabel
     ? `
       <div class="kappbar-group kappbar-brand">
-        <span class="kappbar-brandmark" aria-hidden="true">${iconMarkup(brandIcon, 18, icons)}</span>
+        <span class="kappbar-brandmark" aria-hidden="true">${resolveIcon(SUITE_ICONS, subsystem, 18)}</span>
         <span class="kappbar-brandtext">
           ${overline ? `<span class="kappbar-overline">${escapeHtml(overline)}</span>` : ''}
           <span class="kappbar-title">${escapeHtml(brandLabel)}</span>
@@ -358,7 +357,7 @@ function renderAppTabs() {
   const current = currentAppTabId();
   const brandHtml = `
     <div id="kd-brand" style="order:1">
-      ${iconMarkup(currentAppTabsConfig.brandIcon, 15, currentAppTabsConfig.icons)}
+      ${resolveIcon(SUITE_ICONS, currentAppTabsConfig.serviceKey, 15)}
       <span>${escapeHtml(currentAppTabsConfig.brandLabel)}</span>
     </div>`;
 

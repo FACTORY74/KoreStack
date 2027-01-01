@@ -276,6 +276,18 @@ class HubTests(unittest.TestCase):
                 self.assertEqual(404, client.post("/api/calls/9999/research", json=payload).status_code)
                 self.assertEqual(422, client.post(f"/api/calls/{key}/research", json=dict(payload, text="unexpected")).status_code)
 
+    def test_residency_tracks_provider_independently_of_defaults_and_inventory(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            settings().save(root / "settings.json")
+            with TestClient(create_app(root)) as client, patch("KoreLLM.app.providers._json") as query:
+                query.side_effect = [{"models": [{"model": "external:latest"}]}, {"models": []}, OSError("offline")]
+                self.assertEqual(client.get("/api/models/resident").json(), {"resident": ["external:latest"]})
+                self.assertEqual(client.get("/api/models/resident").json(), {"resident": []})
+                self.assertEqual(client.get("/api/models/resident").status_code, 502)
+                self.assertEqual([call.args[1] for call in query.call_args_list], ["/api/ps"] * 3)
+                self.assertEqual(client.get("/api/config").json()["chat_model"], "local")
+
     def test_effective_config_hides_unavailable_decision_without_changing_settings(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
@@ -284,6 +296,7 @@ class HubTests(unittest.TestCase):
             with TestClient(create_app(root)) as client:
                 self.assertEqual(client.get("/api/config?effective=true").json()["decision_model"], "")
                 self.assertEqual(client.get("/api/config").json()["decision_model"], "saved")
+                self.assertEqual(client.get("/api/models/resident").json(), {"resident": None})
 
     def test_stream_uses_persisted_local_configuration_and_reports_failure(self):
         def infer(config, payload, on_token):

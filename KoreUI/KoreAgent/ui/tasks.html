@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-agent-service="koreagent">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -187,7 +187,7 @@
     </main>
     <script type="module">
         import { initTopbar } from "/ui-elements/assets/js/chrome.js";
-        initTopbar({ currentService: "koreagent", urls: window.__koreSuiteUrls || {} });
+        initTopbar({ currentService: document.documentElement.dataset.agentService, urls: window.__koreSuiteUrls || {} });
     </script>
     <script type="module" src="/static/tasks.js?v=5"></script>
 </body>

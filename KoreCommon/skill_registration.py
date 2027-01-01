@@ -1,7 +1,7 @@
 # ====================================================================================================
 # MARK: OVERVIEW
 # ====================================================================================================
-# Registers a service-owned, reviewed skill manifest with KoreAgent and keeps that registration
+# Registers a service-owned, reviewed skill manifest with KoreAgent2 and keeps that registration
 # fresh in the background.
 #
 # Public API:
@@ -27,7 +27,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from KoreCommon.suite_paths import load_suite_config
+from KoreCommon.suite_paths import get_suite_urls_map
 
 
 # ====================================================================================================
@@ -40,10 +40,10 @@ REGISTRATION_REFRESH_SECONDS = 30
 # MARK: MANIFEST TRANSLATION (PRIVATE)
 # ====================================================================================================
 def _agent_registration_url() -> str:
-    config = load_suite_config()
-    host = str(config.get("network", {}).get("host") or "127.0.0.1")
-    port = int(config.get("services", {}).get("koreagent", {}).get("port") or 19601)
-    return f"http://{host}:{port}/api/skill-manager/ingest"
+    base = get_suite_urls_map().get("koreagent2")
+    if not base:
+        raise RuntimeError("KoreAgent2 skill registration requires an enabled service URL")
+    return base.rstrip("/") + "/api/skill-manager/ingest"
 
 
 def _build_registration(raw: dict[str, Any], *, manifest_path: Path, service_base_url: str) -> dict[str, Any]:
@@ -101,7 +101,7 @@ def register_manifest(manifest_path: Path, *, service_base_url: str, attempts: i
             last_error = exc
             if attempt + 1 < attempts:
                 time.sleep(min(5, attempt + 1))
-    raise RuntimeError(f"could not register '{payload['service']}' skills with KoreAgent: {last_error}") from last_error
+    raise RuntimeError(f"could not register '{payload['service']}' skills with KoreAgent2: {last_error}") from last_error
 
 
 def start_manifest_registration(
@@ -119,9 +119,9 @@ def start_manifest_registration(
         while True:
             try:
                 result = register_manifest(manifest_path, service_base_url=service_base_url)
-                logger.info("registered %s skills with KoreAgent", result["count"])
+                logger.info("registered %s skills with KoreAgent2", result["count"])
             except Exception as exc:
-                logger.warning("KoreAgent skill registration failed: %s", exc)
+                logger.warning("KoreAgent2 skill registration failed: %s", exc)
             time.sleep(refresh_delay)
 
     thread = threading.Thread(target=_register, daemon=True, name=f"{manifest_path.parent.name.lower()}-skill-registration")

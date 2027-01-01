@@ -14,7 +14,7 @@ Checked-in configuration for the suite. Services read it through `KoreCommon`; n
 | Port | Service | Port | Service |
 |---|---|---|---|
 | 29600 | korestack | 29610 | koredocs |
-| 29601 | koreagent | 29611 | korecode |
+| 29601 | koreagent (legacy, disabled) | 29611 | korecode |
 | 29602 | korechat | 29612 | korescrape |
 | 29603 | koredatagateway | 29613 | koreliveweb |
 | 29604 | korefeed | 29615 | korecron |
@@ -22,12 +22,14 @@ Checked-in configuration for the suite. Services read it through `KoreCommon`; n
 | 29606 | korerag | 29617 | koreagentnetwork |
 | 29607 | korereference | 29618 | koreunittest |
 | 29608 | koregraph | 29619 | korellm |
-| 29609 | korecomms | | |
+| 29609 | korecomms | 29620 | koretex |
+| | | 29621 | koredirect |
+| | | 29622 | koreagent2 |
 
-`network.host` defaults to `127.0.0.1`. KoreAgent uses it as its bind address,
+`network.host` defaults to `127.0.0.1`. KoreAgent2 uses it as its default bind address,
 keeping its privileged UI and API on loopback by default. Change it only when
-you intentionally want KoreAgent reachable on another interface; `0.0.0.0`
-binds all interfaces. When starting KoreAgent directly, `--agenthost` overrides
+you intentionally want KoreAgent2 reachable on another interface; `0.0.0.0`
+binds all interfaces. When starting KoreAgent2 directly, `--agenthost` overrides
 the loopback default.
 
 ## Data root

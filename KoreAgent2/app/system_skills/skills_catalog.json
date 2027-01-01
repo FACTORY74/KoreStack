@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "skills_root": "app/system_skills",
+  "service": "koreagent2",
+  "service_label": "KoreAgent2",
+  "registration_mode": "builtin",
+  "default_skill_name": "system_skills",
+  "purpose": "KoreAgent2 built-in tools.",
+  "selection_description": "Built-in tools available to every conversation by default.",
+  "skills": [
+    {
+      "skill_name": "CodeExecute Skill",
+      "purpose": "- Execute a small, self-contained Python calculation only on an explicit execution request (e.g. `Run Python: print(2 + 2)`) and return its stdout.",
+      "functions": [
+        "python_execute(code: str)"
+      ],
+      "catalog_file": "CodeExecute/skill_catalog.json"
+    },
+    {
+      "skill_name": "DateTime Skill",
+      "purpose": "Read the computer clock to report the current local time, calendar date or day of the week. Select only if answering the request depends on knowing what time or day it is right now.",
+      "functions": [
+        "get_datetime_data()"
+      ],
+      "catalog_file": "DateTime/skill_catalog.json"
+    },
+    {
+      "skill_name": "FileAccess Skill",
+      "purpose": "Use only when the user explicitly requests a file or directory operation, such as reading a named file, writing a file or listing a folder. Searching indexed content or downloaded articles uses the collection's own service, not workspace fi",
+      "functions": [
+        "file_write(path: str, content: str)",
+        "file_append(path: str, content: str)",
+        "file_read(path: str, max_chars: int = 8000)",
+        "file_pwd()",
+        "file_cd(path: str)",
+        "file_ls(path: str = \"\")",
+        "folder_ls(path: str = \"\", include_hidden: bool = True, offset: int = 0, limit: int = 100)",
+        "file_write_from_working_data(working_data_name: str, path: str)",
+        "file_find(keywords: list[str], search_root: str = \"\")",
+        "folder_find(keywords: list[str], search_root: str = \"\")",
+        "folder_create(path: str)",
+        "folder_exists(path: str)"
+      ],
+      "catalog_file": "FileAccess/skill_catalog.json"
+    },
+    {
+      "skill_name": "SystemInfo Skill",
+      "purpose": "Provide runtime system information including OS name, Python version, RAM usage, and disk usage. Use it for a current machine, hardware, runtime, or resource reading. Do not use it for web or file queries.",
+      "functions": [
+        "get_system_info_dict()"
+      ],
+      "catalog_file": "SystemInfo/skill_catalog.json"
+    },
+    {
+      "skill_name": "System One Decision Skill",
+      "purpose": "Use KoreLLM's System One model for structured decisions over text, JSON, or optional base64 images. This is a decision interface, not a chat model: provide named typed questions and use its probabilities or scores to support the normal chat",
+      "functions": [
+        "system_one_decide(state: str | dict | list[object], questions: dict, images: list[str] = None)"
+      ],
+      "catalog_file": "SystemOne/skill_catalog.json"
+    },
+    {
+      "skill_name": "Working Data",
+      "purpose": "List, inspect, search, save or transform this conversation's Working Data collections and named values. Retrieve stored tool results, including full text, across steps. Use for explicit Working Data requests even when the inventory is empty",
+      "functions": [
+        "working_data_save(name: str, value: str | list[dict] | dict, source_tool: str = \"\", source_args: dict = None, replace: bool = False)",
+        "working_data_get(name: str, indices: list[int] = None, max_records: int = 0, fields: list[str] = None, offset: int = 0, limit: int = 0, excerpt_chars: int = 1200)",
+        "working_data_list()",
+        "working_data_inspect(name: str)",
+        "working_data_delete(name: str)",
+        "working_data_clear()",
+        "working_data_search(substring: str)",
+        "working_data_peek(name: str, substring: str, context_chars: int = 250)",
+        "working_data_query(name: str, query: str, save_result_name: str = \"\", instructions: str = \"\")",
+        "working_data_rename(name: str, new_name: str)",
+        "working_data_filter(name: str, prompt: str, save_as: str = \"\", replace: bool = False, fields: list[str] = None, excerpt_chars: int = 300)",
+        "working_data_rank(name: str, criteria: str, count: int = 5, save_as: str = \"\", fields: list[str] = None, excerpt_chars: int = 700, offset: int = 0, limit: int = 0)",
+        "working_data_select(name: str, indices: list[int], save_as: str = \"\")",
+        "working_data_fetch_full_text(name: str, indices: list[int] = None, save_as: str = \"\")",
+        "working_data_drop_where(name: str, predicate: str, save_as: str = \"\", replace: bool = False)",
+        "working_data_expand_full_text(name: str, save_as: str = \"\", replace: bool = False, offset: int = 0, limit: int = 0)",
+        "working_data_export(name: str, folder_path: str, document_name: str = \"\", fields: list[str] = None, offset: int = 0, limit: int = 0)"
+      ],
+      "catalog_file": "WorkingData/skill_catalog.json"
+    }
+  ]
+}

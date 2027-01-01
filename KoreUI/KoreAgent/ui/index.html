@@ -1,10 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-agent-service="koreagent">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KoreAgent</title>
-    <link rel="icon" type="image/svg+xml" href="/ui-elements/assets/icons/dazzle-line/layer-group-svgrepo-com.svg">
     <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
     <link rel="stylesheet" href="/ui-elements/assets/css/typography.css">
     <link rel="stylesheet" href="/ui-elements/assets/css/panels.css">
@@ -72,7 +71,9 @@
             <div class="panel-header kcui-panel-header kcui-panel-header--start">
                 Chat: <span id="chat-panel-title"></span>
                 <span class="kcui-panel-spacer"></span>
+                <!-- V1_ONLY_START -->
                 <button class="kcui-btn kcui-btn-sm kcui-btn-quiet" id="make-persistent" type="button" title="Review an editable task brief using your recent prompts and draft">Make persistent</button>
+                <!-- V1_ONLY_END -->
                 <button class="kcui-tag kcui-tag--dim" id="sandbox-btn" type="button">sandbox</button>
                 <button class="kcui-tag kcui-tag--dim" id="webskills-btn" type="button">web</button>
                 <button class="kcui-tag kcui-tag--dim" id="wrap-btn-chat" type="button">wrap</button>
@@ -110,6 +111,6 @@
 <div id="slash-suggest" hidden></div>
 
 <!-- KORE_AGENT_BOOTSTRAP -->
-<script type="module" src="/static/app.js?v=20261226-log-snapshot"></script>
+<script type="module" src="/static/app.js?v=20270101-agent-version"></script>
 </body>
 </html>

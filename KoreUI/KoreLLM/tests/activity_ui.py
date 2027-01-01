@@ -42,6 +42,7 @@ def run(page):
     paused = cancelled = offline = switching = reject_model = False
     discovery = "row"
     resident = []
+    resident_error = False
 
     def fixture(route):
         nonlocal paused, cancelled
@@ -106,6 +107,10 @@ def run(page):
             return route.fulfill(json={"ok": True})
         if path == "/api/config":
             return route.fulfill(json=config)
+        if path == "/api/models/resident":
+            if resident_error:
+                return route.fulfill(status=502, json={"detail": "Provider offline"})
+            return route.fulfill(json=dict(resident=resident))
         if path == "/api/models":
             lists.append(path)
             return route.fulfill(json=dict(models=["local", "small"], resident=resident))
@@ -207,6 +212,23 @@ def run(page):
     decision.select_option("local")
     page.click("#list")
     expect(page.locator("#inventory")).to_be_visible()
+    # External changes must update both the summary and actions without saving
+    # or discarding the in-progress decision-model selection.
+    expect(page.locator("#resident")).to_have_text("Loaded now: None")
+    resident[:] = ["local", "externally-loaded"]
+    expect(page.locator("#resident")).to_contain_text("externally-loaded")
+    expect(page.locator("#inventory tbody tr:first-child button")).to_have_text("Unload")
+    expect(page.locator("#provider")).to_contain_text("defaults · Chat: small")
+    resident_error = True
+    page.click("#refresh")
+    expect(page.locator("#resident")).to_contain_text("Provider offline")
+    expect(page.locator("#inventory")).to_have_attribute("inert", "")
+    resident_error = False
+    resident.clear()
+    page.click("#refresh")
+    expect(page.locator("#resident")).to_have_text("Loaded now: None")
+    expect(page.locator("#inventory tbody tr:first-child button")).to_have_text("Preload")
+    expect(page.locator("#inventory")).not_to_contain_text("externally-loaded")
     expect(decision).to_have_value("local")
     expect(chat).to_have_value("small")
     page.select_option("[name=concurrency]", "3")

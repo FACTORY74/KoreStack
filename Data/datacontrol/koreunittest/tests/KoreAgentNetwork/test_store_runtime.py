@@ -10,11 +10,31 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from KoreAgentNetwork.app import runtime, store
+from KoreAgentNetwork.app import config, runtime, store
 from KoreAgentNetwork.app.server import app
 
 
 class KoreAgentNetworkTests(unittest.TestCase):
+    def test_service_api_base_retains_proxy_prefix(self):
+        urls = {"koreagent2": "http://host/agent/ui/", "korellm": "http://host/models"}
+        with patch.object(config, "get_suite_urls_map", return_value=urls), patch.object(config, "load_suite_config", return_value={}):
+            self.assertEqual(config.suite_services(), {"koreagent2": "http://host/agent", "korellm": "http://host/models"})
+
+    def test_starter_reads_agent2_models(self):
+        first, last = store.default_network()["nodes"]
+        status = {"model": "writer", "system_one_model": "decision"}
+        def get(service, path):
+            self.assertEqual((service, path), ("koreagent2", "/status"))
+            return status
+
+        outputs = {}
+        summary = {}
+        exec(first["code"], {"api_get": get, "outputs": outputs})
+        exec(last["code"], {"inputs": outputs, "outputs": summary})
+        self.assertEqual(outputs["model"], "writer")
+        self.assertEqual(summary["summary"], {"model": "writer", "system_one": "decision"})
+
+
     def test_live_progress_follows_nested_writer_and_clears_after_failure(self) -> None:
         network = store.validate_network(self._trigger_network())
         client = TestClient(app)

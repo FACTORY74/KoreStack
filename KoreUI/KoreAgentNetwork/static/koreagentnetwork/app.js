@@ -1,3 +1,4 @@
+import { EditHistory, arrange, showChecks, showMatches, showTimeline } from './editor.js';
 import { initServiceShell, kcuiConfirm } from '/ui-elements/assets/js/chrome.js';
 import { initWorkspaceLayouts } from '/ui-elements/assets/js/workspace.js';
 import { stepNumberInput } from '/ui-elements/assets/js/steppers.js';
@@ -11,6 +12,7 @@ const edgeLayer  = $('#edges');
 const TEMPLATE_RE = /\{([A-Za-z0-9_-]+)\}/g;
 const BLOCK_HELP = {
   python: 'Available: inputs, outputs, NoValue (None), top-level return to stop early, api_get, api_post, trigger(exit) (activate a named exit and wait for its linked flow; set outputs before calling it; raises if that flow fails), llm, llm_result, decide, judge, json, math, re. Safe stdlib imports (datetime, time, collections, itertools, csv, random, hashlib, base64, ...). Files (cwd and root = datauser folder): open, read_text, write_text, append_text, read_json, write_json, exists, list_files, delete_file.',
+  agent2: 'Connect a task to the prompt input. Use {prompt} alone or combine it with other {input_name} values. Outputs include response, prompt, session_id, run_id, completion_tokens and elapsed_ms. Slash commands are disabled.',
   llm: 'Use {input_name} placeholders in the prompt. Inputs are merged into the prompt, and this block can output response, prompt, model, prompt_tokens, completion_tokens, and tokens_per_second.',
   judge: 'Use {input_name} placeholders in the question. All inputs are sent to System One as the decision state, and this block can output verdict, probability, threshold, question, and model.',
 };
@@ -45,8 +47,15 @@ function defaultNode(kind = 'python', index = 0) {
     config: {},
     position: { x: 60 + (index % 4) * 280, y: 70 + Math.floor(index / 4) * 230 },
   };
-  if (kind === 'llm') {
-    return { ...base, label: 'Prompt model', inputs: [{ name: 'prompt' }], outputs: [{ name: 'response' }], code: '', config: { prompt_template: '{prompt}', model: '' } };
+  if (kind === 'agent2' || kind === 'llm') {
+    return {
+      ...base,
+      label:   kind === 'agent2' ? 'Agent2 task' : 'Prompt model',
+      inputs:  [{ name: 'prompt' }],
+      outputs: [{ name: 'response' }],
+      code:    '',
+      config:  { prompt_template: '{prompt}', model: '' },
+    };
   }
   if (kind === 'judge') {
     return {
@@ -61,13 +70,13 @@ function defaultNode(kind = 'python', index = 0) {
   return { ...base, label: 'New block', inputs: [{ name: 'value' }], outputs: [{ name: 'result' }], code: "outputs['result'] = inputs['value']" };
 }
 function ensureNodeShape(node) {
-  node.kind = ['python', 'llm', 'judge'].includes(node.kind) ? node.kind : 'python';
+  node.kind = ['python', 'llm', 'judge', 'agent2'].includes(node.kind) ? node.kind : 'python';
   node.config = node.config && typeof node.config === 'object' ? node.config : {};
   if (!Array.isArray(node.inputs)) node.inputs = [];
   if (!Array.isArray(node.outputs)) node.outputs = [];
   if (!Array.isArray(node.exits)) node.exits = [];
   if (typeof node.code !== 'string') node.code = '';
-  if (node.kind === 'llm') {
+  if (node.kind === 'llm' || node.kind === 'agent2') {
     node.config.prompt_template = typeof node.config.prompt_template === 'string' ? node.config.prompt_template : '{prompt}';
     node.config.model = typeof node.config.model === 'string' ? node.config.model : '';
     if (!node.outputs.some((port) => port.name === 'response')) node.outputs.unshift({ name: 'response' });
@@ -89,7 +98,9 @@ function mergeTemplateInputs(node, template, baseNames = []) {
 }
 function showKindFields(kind) {
   $('#field-python').hidden = kind !== 'python';
-  $('#field-llm').hidden = kind !== 'llm';
+  $('#field-llm').hidden = kind !== 'llm' && kind !== 'agent2';
+  $('#agent-note').hidden = kind !== 'agent2';
+  $('#model-override').hidden = kind === 'agent2';
   $('#field-judge').hidden = kind !== 'judge';
   $('#node-help').textContent = BLOCK_HELP[kind] || '';
 }
@@ -154,21 +165,27 @@ const isProtected = () => state.network?.protected === true;
 
 // Protected networks stay runnable but refuse every edit and deletion.
 function applyProtection() {
-  const localRun = Boolean(state.running || state.activeNodeId);
+  updateTools();
+  const localRun = Boolean(checking || state.running || state.activeNodeId);
   const busy = localRun || Boolean(state.liveNodeId);
   const on = isProtected() || busy;
   document.querySelectorAll('#node-form input, #node-form textarea, #node-form select, #node-form button, #add-node, #new-node-kind, #delete-node, #delete-network').forEach((el) => { el.disabled = on; });
   document.querySelectorAll('#run-network, #step-network, #play-selected, .kan-node-play, #new-network, #duplicate-network').forEach((el) => { el.disabled = busy; });
   $('#network-list').inert = localRun;
+  document.querySelectorAll('#data-form [data-default]').forEach(el => { el.disabled = on; });
+  document.querySelectorAll('#data-form textarea').forEach(el => { el.readOnly = busy; });
+  document.querySelectorAll('#data-form [data-reset]').forEach(el => { el.disabled = busy; });
+  nodeLayer.querySelectorAll('.kan-port').forEach((port) => { port.disabled = on; });
   document.querySelectorAll('.kan-lock').forEach((el) => { el.disabled = busy; });
   if (!localRun) $('#run-network').textContent = state.liveNodeId ? 'Running' : 'Run network';
   $('#network-title').readOnly = on;
   document.querySelectorAll('.kan-network-name').forEach((el) => { el.readOnly = on; });
+  $('#protected-note').hidden = !isProtected();
   graphStage.classList.toggle('kan-protected', on);
 }
 
 async function toggleProtection(networkId) {
-  if (networkId !== state.network?.id) await loadNetwork(networkId);
+  if (networkId !== state.network?.id && !await loadNetwork(networkId)) return;
   state.network.protected = !isProtected();
   state.pendingOutput = null;
   await persist({ refreshList: true, force: true });
@@ -182,8 +199,8 @@ async function loadList() {
   const list = $('#network-list');
   list.innerHTML = networks.map((network) => {
     const active = network.id === state.network?.id;
-    const name = active ? `<input class="kan-network-name" aria-label="Network name" value="${escapeHtml(state.network.title)}">` : `<strong>${escapeHtml(network.title)}</strong>`;
-    return `<div class="kan-network-item ${active ? 'active' : ''}" data-id="${escapeHtml(network.id)}" role="button" tabindex="0">${name}<div class="kan-network-meta"><small>${network.node_count} blocks</small><button type="button" class="kan-lock ${network.protected ? 'on' : ''}" data-lock="${escapeHtml(network.id)}" aria-pressed="${network.protected ? 'true' : 'false'}" title="${network.protected ? 'Protected: click to allow editing' : 'Protect from edits and deletion'}">${network.protected ? LOCK_SHUT : LOCK_OPEN}</button></div></div>`;
+    const name = active ? `<input class="kan-network-name" aria-label="Network name" value="${escapeHtml(state.network.title)}">` : `<button type="button" class="kan-open">${escapeHtml(network.title)}</button>`;
+    return `<div class="kan-network-item ${active ? 'active' : ''}" data-id="${escapeHtml(network.id)}">${name}<div class="kan-network-meta"><small>${network.node_count} blocks</small><button type="button" class="kan-lock ${network.protected ? 'on' : ''}" data-lock="${escapeHtml(network.id)}" aria-pressed="${network.protected ? 'true' : 'false'}" title="${network.protected ? 'Protected: click to allow editing' : 'Protect from edits and deletion'}">${network.protected ? LOCK_SHUT : LOCK_OPEN}</button></div></div>`;
   }).join('');
   list.querySelectorAll('[data-id]').forEach((item) => item.addEventListener('click', () => { if (item.dataset.id !== state.network?.id) loadNetwork(item.dataset.id); }));
   list.querySelectorAll('[data-lock]').forEach((button) => button.addEventListener('click', (event) => { event.stopPropagation(); toggleProtection(button.dataset.lock).catch((error) => setStatus(error.message, 'error')); }));
@@ -193,29 +210,41 @@ async function loadList() {
   return networks;
 }
 
+let loadSequence = 0;
 async function loadNetwork(networkId) {
+  const sequence = ++loadSequence;
+  await saveChain;
   const { network } = await request(`/api/networks/${encodeURIComponent(networkId)}`);
+  if (sequence !== loadSequence || state.running || state.activeNodeId) return false;
+  // Keep the old graph and its handlers together until the new view is ready.
+  let saved = {}, progress = {}, loadError;
+  try {
+    [saved, progress] = await Promise.all(['state', 'progress'].map((part) =>
+      request('/api/networks/' + encodeURIComponent(networkId) + '/' + part)));
+  } catch (error) { loadError = error; }
+  if (sequence !== loadSequence || state.running || state.activeNodeId) return false;
   network.nodes.forEach(ensureNodeShape);
   state.network        = network;
   try { localStorage.setItem('kan.lastNetwork', network.id); } catch { /* storage unavailable */ }
   state.selectedNodeId = null;
   state.pendingOutput  = null;
-  state.run            = null;
+  state.run            = saved.run || null;
   state.liveNodeId     = null;
   resetStatus();
-  state.edits          = {};
-  try {
-    const [saved, progress] = await Promise.all(['state', 'progress'].map((part) =>
-      request(`/api/networks/${encodeURIComponent(networkId)}/${part}`)));
-    if (state.network !== network) return;
-    state.run   = saved.run;
-    state.edits = saved.edits || {};
-    if (progress.running) showProgress(progress);
-    else showSavedStatus();
-  } catch (error) { setStatus(error.message, 'error'); }
+  state.edits          = saved.edits || {};
+  if (loadError) setStatus(loadError.message, 'error');
+  else if (progress.running) showProgress(progress);
+  else showSavedStatus();
   $('#network-title').value = network.title;
   recentre({ revealContent: true });
+  history.reset(network);
+  saveError = null;
+  if (!state.liveNodeId) liveEntries = [];
+  $('#block-search').value = '';
+  $('#checks').textContent = 'Choose Validate to check this network.';
+  openView('data');
   await loadList();
+  return sequence === loadSequence;
 }
 
 function render({ inspector = true } = {}) {
@@ -614,32 +643,65 @@ function renderNode(node) {
   element.style.top  = `${node.position.y}px`;
   element.style.minHeight = `${nodeHeight(node)}px`;
   element.innerHTML = `<div class="kan-node-head"><button type="button" class="kcui-icon-button kan-node-play" title="Run this block with its current inputs">${svgIconMask('play-svgrepo-com', { size: 13 })}</button><span class="kan-node-seq" title="Execution order">${seq || '-'}</span><span>${escapeHtml(node.label)}</span></div>${triggerRow(node)}<div class="kan-port-lines"><div class="kan-port-column">${node.inputs.map((port) => `<button type="button" class="kan-port kan-port--input" data-port="${escapeHtml(port.name)}"><i class="kan-port-dot"></i><span class="kan-port-text">${escapeHtml(port.name)}${portValue(inValues[port.name], result)}</span></button>`).join('')}</div><div class="kan-port-column">${node.outputs.map((port) => `<button type="button" class="kan-port kan-port--output ${state.pendingOutput?.nodeId === node.id && state.pendingOutput?.portName === port.name ? 'pending' : ''}" data-port="${escapeHtml(port.name)}"><span class="kan-port-text">${escapeHtml(port.name)}${portValue(outValues[port.name], result)}</span><i class="kan-port-dot"></i></button>`).join('')}</div></div>${result?.error ? `<div class="kan-io-error">${escapeHtml(preview(result.error))}</div>` : ''}`;
+  const label = element.querySelector('.kan-node-head > span:last-child');
+  label.tabIndex = 0;
+  label.setAttribute('role', 'button');
+  label.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    selectNode(node.id);
+    nodeLayer.querySelector('.selected .kan-node-head > span:last-child')?.focus();
+  });
   const play = element.querySelector('.kan-node-play');
+  play.setAttribute('aria-label', 'Run block ' + node.label);
   play.addEventListener('pointerdown', (event) => event.stopPropagation());
   play.addEventListener('click', (event) => { event.stopPropagation(); state.selectedNodeId = node.id; playNode(node.id); });
   element.querySelector('.kan-node-head').addEventListener('pointerdown', (event) => { if (!event.target.closest('.kan-node-play')) beginDrag(event, node); });
   element.addEventListener('pointerdown', (event) => { if (event.button === 0 && !event.target.closest('.kan-port, .kan-node-play') && state.selectedNodeId !== node.id) selectNode(node.id); });
   element.addEventListener('click', (event) => { if (!event.target.closest('.kan-port')) selectNode(node.id); });
-  element.querySelectorAll('.kan-port--output').forEach((port) => port.addEventListener('click', (event) => { event.stopPropagation(); state.pendingOutput = { nodeId: node.id, portName: port.dataset.port }; render(); }));
+  element.querySelectorAll('.kan-port--output').forEach((port) => port.addEventListener('click', (event) => {
+    event.stopPropagation();
+    state.pendingOutput = { nodeId: node.id, portName: port.dataset.port };
+    nodeLayer.querySelector('.kan-port.pending')?.classList.remove('pending');
+    port.classList.add('pending');
+  }));
   element.querySelectorAll('.kan-port--input').forEach((port) => port.addEventListener('click', (event) => { event.stopPropagation(); connectInput(node.id, port.dataset.port); }));
   nodeLayer.append(element);
 }
 
 function showTab(name) {
-  document.querySelectorAll('.kan-tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
+  document.querySelectorAll('.kan-tab').forEach((tab) => {
+    const active = tab.dataset.tab === name;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
   $('#tab-networks').hidden = name !== 'networks';
   $('#tab-nodes').hidden = name !== 'nodes';
   $('#tab-templates').hidden = name !== 'templates';
   if (name === 'templates') loadTemplates();
 }
-document.querySelectorAll('.kan-tab').forEach((tab) => tab.addEventListener('click', () => showTab(tab.dataset.tab)));
+const tabs = [...document.querySelectorAll('.kan-tab')];
+tabs.forEach((tab, index) => {
+  tab.setAttribute('aria-controls', 'tab-' + tab.dataset.tab);
+  tab.addEventListener('click', () => showTab(tab.dataset.tab));
+  tab.addEventListener('keydown', (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: tabs.length - index - 1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const next = tabs[(index + step + tabs.length) % tabs.length];
+    next.focus();
+    showTab(next.dataset.tab);
+  });
+});
+showTab('networks');
 let templates = [];
 async function loadTemplates() {
   try { templates = (await request('/api/templates')).templates; } catch (error) { setStatus(error.message, 'error'); return; }
   $('#template-list').innerHTML = templates.map((item) => `<div class="kan-template-item" data-id="${escapeHtml(item.id)}"><div class="kan-template-text"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.description || '')}</small></div><button type="button" class="btn btn-secondary" data-add title="Add a copy to the current network">Add</button><button type="button" class="kcui-icon-button" data-del title="Remove this template">${svgIconMask('xmark-svgrepo-com', { size: 13 })}</button></div>`).join('') || '<div class="kan-empty-inspector">No templates yet. Select a block and use “Add To Templates”.</div>';
 }
 function addFromTemplate(item) {
-  if (!state.network) return;
+  if (!state.network || isProtected() || checking || state.running || state.activeNodeId || state.liveNodeId) return;
   const node = ensureNodeShape({ ...structuredClone(item.node), id: id() });
   placeInView(node);
   state.network.nodes.push(node);
@@ -663,7 +725,7 @@ $('#add-template').addEventListener('click', async () => {
   if (!node) return;
   try { await request('/api/templates', { method: 'POST', body: JSON.stringify({ node, name: node.label }) }); setStatus(`Saved “${node.label}” to Templates.`, 'ok'); await loadTemplates(); } catch (error) { setStatus(error.message, 'error'); }
 });
-function selectNode(nodeId) { state.selectedNodeId = nodeId; render(); showTab('nodes'); }
+function selectNode(nodeId) { state.selectedNodeId = nodeId; openView('data'); render(); showTab('nodes'); }
 // Drop edges whose ports no longer exist, and keep a single connection per input
 function pruneEdges() {
   const network = state.network;
@@ -726,9 +788,7 @@ function connectInput(targetNode, targetPort) {
 }
 
 let zoom = 1;
-const zoomLabel = document.createElement('div');
-zoomLabel.className = 'kan-zoom-label';
-$('.kan-workspace').append(zoomLabel);
+const zoomLabel = $('#zoom-reset');
 // Size the layers to cover every node (plus a margin) so scrolling always reaches them at any zoom.
 const CANVAS_MARGIN = 1000;
 function fitLayers() {
@@ -779,16 +839,43 @@ applyZoom();
 graphStage.addEventListener('wheel', (event) => {
   if (!event.ctrlKey) return;
   event.preventDefault();
-  const next = Math.min(2, Math.max(0.25, Math.round(zoom * (event.deltaY < 0 ? 1.1 : 1 / 1.1) * 100) / 100));
-  if (next === zoom) return;
   const bounds = graphStage.getBoundingClientRect();
-  const px = event.clientX - bounds.left, py = event.clientY - bounds.top;
+  zoomAt(zoom * (event.deltaY < 0 ? 1.1 : 1 / 1.1), event.clientX - bounds.left, event.clientY - bounds.top);
+}, { passive: false });
+
+function zoomAt(value, px = graphStage.clientWidth / 2, py = graphStage.clientHeight / 2) {
+  const next = Math.min(2, Math.max(0.01, value));
+  if (next === zoom) return;
   const wx = (px + graphStage.scrollLeft) / zoom, wy = (py + graphStage.scrollTop) / zoom;
   zoom = next;
   applyZoom();
   graphStage.scrollLeft = wx * zoom - px;
   graphStage.scrollTop  = wy * zoom - py;
-}, { passive: false });
+}
+
+$('#zoom-out').addEventListener('click', () => zoomAt(zoom / 1.2));
+$('#zoom-in').addEventListener('click', () => zoomAt(zoom * 1.2));
+zoomLabel.addEventListener('click', () => zoomAt(1));
+$('#zoom-fit').addEventListener('click', () => {
+  // Measure the rendered blocks so expanded ports count. Never move or save nodes.
+  const blocks = [...nodeLayer.querySelectorAll('[data-node-id]')];
+  if (!blocks.length) return zoomAt(1);
+  const boxes = blocks.map(el => ({
+    x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight,
+  }));
+  // Return wires can extend beyond both outer blocks.
+  if (edgeLayer.childElementCount) boxes.push(edgeLayer.getBBox());
+  const left   = Math.min(...boxes.map(box => box.x));
+  const top    = Math.min(...boxes.map(box => box.y));
+  const width  = Math.max(...boxes.map(box => box.x + box.width)) - left;
+  const height = Math.max(...boxes.map(box => box.y + box.height)) - top;
+  const viewW  = graphStage.clientWidth;
+  const viewH  = graphStage.clientHeight - 48;
+  zoom = Math.min(1, Math.max(0.01, Math.min((viewW - 48) / width, (viewH - 48) / height)));
+  applyZoom();
+  graphStage.scrollLeft = (left + width / 2) * zoom - viewW / 2;
+  graphStage.scrollTop  = (top + height / 2) * zoom - viewH / 2;
+});
 
 graphStage.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || event.target !== graphStage) return;
@@ -810,9 +897,10 @@ graphStage.addEventListener('pointerdown', (event) => {
 function beginDrag(event, node) {
   if (event.button !== 0 || state.dragging) return;
   event.preventDefault();
-  if (isProtected()) return;
+  if (checking || isProtected() || state.running || state.activeNodeId || state.liveNodeId) return;
   const element = event.currentTarget.closest('.kan-node');
   if (state.selectedNodeId !== node.id) {
+    openView('data');
     nodeLayer.querySelector('.kan-node.selected')?.classList.remove('selected');
     element.classList.add('selected');
     state.selectedNodeId = node.id;
@@ -1020,12 +1108,19 @@ function resolveInputs(node) {
 async function playNode(nodeId, progress = '') {
   const node = state.network?.nodes.find((item) => item.id === nodeId);
   if (!node) return false;
+  if (!state.running && !await validateDraft(false, node)) return false;
   try {
     setStatus(`Running ${progress}${node.label}…`, 'running');
-    state.activeNodeId = node.id; render({ inspector: false });
+    state.activeNodeId = node.id;
+    liveEntries = [{ node_id: node.id, status: 'running', started_ms: Date.now() }];
+    render({ inspector: false });
+    await saveChain;
+    if (saveError) throw new Error(saveError);
     const { result } = await request('/api/run-node', { method: 'POST', body: JSON.stringify({ node, inputs: resolveInputs(node), network_id: state.network.id, outputs: Object.fromEntries(state.network.nodes.map((item) => [item.id, outputValues(item.id)])) }) });
     state.run ||= { nodes: {} };
-    const { triggered, ...record } = result;
+    const { triggered, timeline, ...record } = result;
+    liveEntries = [];
+    (state.run.timeline ||= []).push(...(timeline || []));
     state.run.nodes[node.id] = record;
     Object.entries(triggered || {}).forEach(([id, item]) => { state.run.nodes[id] = item; });
     state.activeNodeId = state.liveNodeId = null;
@@ -1034,7 +1129,7 @@ async function playNode(nodeId, progress = '') {
     render();
     setStatus(result.status === 'completed' ? `${node.label} completed in ${result.elapsed_seconds}s` : `${node.label} failed: ${result.error}`, result.status === 'completed' ? 'ok' : 'error');
     return result.status === 'completed';
-  } catch (error) { state.activeNodeId = state.liveNodeId = null; render({ inspector: false }); setStatus(error.message, 'error'); return false; }
+  } catch (error) { liveEntries = []; state.activeNodeId = state.liveNodeId = null; render({ inspector: false }); setStatus(error.message, 'error'); return false; }
 }
 
 function triggeredBlocks() { return new Set((state.network.triggers || []).map((item) => item.target_node).filter(Boolean)); }
@@ -1076,6 +1171,7 @@ function dataCard(kind, port, value, note, edited) {
 }
 
 function renderData() {
+  refreshView();
   const node = currentNode();
   $('#empty-data').hidden = Boolean(node);
   $('#data-form').hidden  = !node;
@@ -1115,7 +1211,7 @@ $('#data-form').addEventListener('change', (event) => {
   editsFor(node.id)[area.dataset.kind][area.dataset.name] = value;
   persistState();
   setStatus(`${area.dataset.name} edited. Play a block to use the custom value.`, 'ok');
-  setTimeout(renderData, 0);
+  setTimeout(() => { renderData(); applyProtection(); }, 0);
 });
 
 $('#data-form').addEventListener('click', (event) => {
@@ -1123,6 +1219,7 @@ $('#data-form').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-default], button[data-reset]');
   if (!node || !button) return;
   if (button.dataset.default) {
+    if (isProtected() || checking || state.running || state.activeNodeId || state.liveNodeId) return;
     const port = node.inputs.find((item) => item.name === button.dataset.default);
     if (port) { port.default = resolveInputs(node)[port.name]; persist(); setStatus('Saved as the default.', 'ok'); }
   } else {
@@ -1152,6 +1249,8 @@ function showSavedStatus() {
 
 function showProgress(progress) {
   state.liveNodeId = progress.node_id;
+  liveEntries = progress.timeline || [];
+  if (view === 'timeline') refreshView();
   const order = executionOrder();
   const step = order.indexOf(progress.node_id) + 1;
   const seconds = progress.elapsed_seconds;
@@ -1176,6 +1275,7 @@ async function pollProgress() {
       const saved = await request(`${base}/state`);
       if (network !== state.network) return;
       state.liveNodeId = null;
+      liveEntries = [];
       state.run = saved.run;
       state.edits = saved.edits || {};
       render();
@@ -1204,8 +1304,10 @@ function applyNode() {
   node.kind = nextKind;
   node.label = $('#node-label').value.trim() || nextId;
   node.code = $('#node-code').value;
-  if (nextKind === 'llm') {
-    node.config = { prompt_template: $('#node-prompt-template').value, model: $('#node-llm-model').value.trim() };
+  if (nextKind === 'llm' || nextKind === 'agent2') {
+    const template = $('#node-prompt-template');
+    if (nextKind !== originalKind && !template.value.trim()) template.value = '{prompt}';
+    node.config = { prompt_template: template.value, model: $('#node-llm-model').value.trim() };
   } else if (nextKind === 'judge') {
     const threshold = Number.parseFloat($('#node-threshold').value);
     if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) { setStatus('Pass threshold must be between 0 and 1.', 'error'); return; }
@@ -1215,6 +1317,15 @@ function applyNode() {
   }
   node.inputs = Array.from($('#input-ports').querySelectorAll('input')).map((input, index) => { const name = input.value.trim(); const old = node.inputs[index]; return old && 'default' in old ? { name, default: old.default } : { name }; }).filter((port) => port.name);
   node.outputs = Array.from($('#output-ports').querySelectorAll('input')).map((input) => ({ name: input.value.trim() })).filter((port) => port.name);
+  // Drop incompatible output names on type conversion, preserving shared ports.
+  if (nextKind !== originalKind && nextKind !== 'python') {
+    const names = {
+      llm:    ['response', 'prompt', 'model', 'prompt_tokens', 'completion_tokens', 'tokens_per_second'],
+      agent2: ['response', 'prompt', 'session_id', 'run_id', 'completion_tokens', 'elapsed_ms'],
+      judge:  ['verdict', 'probability', 'threshold', 'question', 'model'],
+    };
+    node.outputs = node.outputs.filter(port => names[nextKind].includes(port.name));
+  }
   const oldExits = node.exits || [];
   const rows = Array.from($('#exit-ports').querySelectorAll('input'));
   const exits = [];
@@ -1225,7 +1336,7 @@ function applyNode() {
     if (oldExits[index] && oldExits[index] !== name) (state.network.triggers || []).forEach((item) => { if (item.source_node === node.id && item.name === oldExits[index]) item.name = name; });
   });
   node.exits = exits;
-  if (node.kind === 'llm') {
+  if (node.kind === 'llm' || node.kind === 'agent2') {
     mergeTemplateInputs(node, node.config.prompt_template);
     if (!node.outputs.some((port) => port.name === 'response')) node.outputs.unshift({ name: 'response' });
   } else if (node.kind === 'judge') {
@@ -1264,17 +1375,149 @@ $('#node-order').addEventListener('input', (event) => applyOrder(event, false));
 $('#node-order').addEventListener('change', (event) => applyOrder(event, true));
 document.querySelectorAll('#node-order ~ .stepper-btns button').forEach((button) => button.addEventListener('click', () => stepNumberInput(button, Number(button.dataset.step))));
 $('#node-kind').addEventListener('change', (event) => showKindFields(event.target.value));
-$('#add-input').addEventListener('click', () => { const node = currentNode(); if (node) { node.inputs.push({ name: `input_${node.inputs.length + 1}` }); persist(); render(); } });
-$('#add-output').addEventListener('click', () => { const node = currentNode(); if (node) { node.outputs.push({ name: `output_${node.outputs.length + 1}` }); persist(); render(); } });
+function addPort(kind) {
+  const ports = currentNode()?.[kind + 's'];
+  if (!ports) return;
+  let index = ports.length + 1;
+  while (ports.some(port => port.name === kind + '_' + index)) index++;
+  ports.push({ name: kind + '_' + index });
+  persist();
+  render();
+}
+$('#add-input').addEventListener('click', () => addPort('input'));
+$('#add-output').addEventListener('click', () => addPort('output'));
 $('#add-exit').addEventListener('click', () => { const node = currentNode(); if (node) { ensureNodeShape(node); let n = node.exits.length + 1; while (node.exits.includes(`exit_${n}`)) n++; node.exits.push(`exit_${n}`); persist(); render(); } });
 $('#add-node').addEventListener('click', () => { const node = defaultNode($('#new-node-kind').value, state.network.nodes.length); placeInView(node); state.network.nodes.push(node); recentre(); persist(); selectNode(node.id); });
 $('#network-title').addEventListener('input', (event) => { if (!state.network) return; state.network.title = event.target.value; const name = document.querySelector('.kan-network-name'); if (name) name.value = event.target.value; });
 $('#network-title').addEventListener('change', () => persist({ refreshList: true }));
+const history = new EditHistory();
+let liveEntries = [];
+let saveError = null;
+let checking = false;
+let view = 'data';
+
+function refreshView() {
+  if (!state.network) return;
+  if (view === 'blocks') showMatches($('#matches'), state.network.nodes, $('#block-search').value);
+  if (view === 'timeline') {
+    // A scheduled run replaces the previous run. Local block calls extend it.
+    const external = state.liveNodeId && !state.activeNodeId && !state.running;
+    showTimeline($('#view-timeline'), state.network, external ? null : state.run, liveEntries);
+  }
+}
+function openView(name) {
+  view = name;
+  document.querySelectorAll('[data-view]').forEach(button => {
+    const active = button.dataset.view === name;
+    button.setAttribute('aria-pressed', String(active));
+    $('#view-' + button.dataset.view).hidden = !active;
+  });
+  $('.kan-data').scrollTop = 0;
+  refreshView();
+  if (name === 'blocks') $('#block-search').select();
+}
+document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => openView(button.dataset.view)));
+$('#find-block').addEventListener('click', () => openView('blocks'));
+$('#block-search').addEventListener('input', refreshView);
+$('#block-search').addEventListener('keydown', event => {
+  if (event.key === 'Enter') $('#matches button')?.click();
+});
+$('.kan-data').addEventListener('click', event => {
+  const jump = event.target.closest('[data-jump]');
+  if (!jump) return;
+  selectNode(jump.dataset.jump);
+  openView('data');
+  const block = nodeLayer.querySelector('.selected');
+  if (!block) return;
+  if (zoom < 0.75) zoomAt(1);
+  graphStage.scrollLeft = (block.offsetLeft + block.offsetWidth / 2) * zoom - graphStage.clientWidth / 2;
+  graphStage.scrollTop  = (block.offsetTop + block.offsetHeight / 2) * zoom - graphStage.clientHeight / 2;
+  block.querySelector('.kan-node-head > span:last-child').focus({ preventScroll: true });
+});
+
+function updateTools() {
+  const busy = !state.network || checking || state.running || state.activeNodeId || state.liveNodeId;
+  const locked = busy || isProtected();
+  $('#undo').disabled = locked || !history.past.length;
+  $('#redo').disabled = locked || !history.future.length;
+  $('#arrange').disabled = locked || !state.network?.nodes.length;
+  $('#validate').disabled = Boolean(busy);
+  $('#find-block').disabled = !state.network;
+}
+function restoreEdit(redo) {
+  if (state.dragging || !history.restore(state.network, redo)) return;
+  state.pendingOutput = null;
+  if (!currentNode()) state.selectedNodeId = null;
+  render();
+  persist({ refreshList: true });
+  setStatus(redo ? 'Edit restored.' : 'Edit undone.', 'ok');
+}
+$('#undo').addEventListener('click', () => restoreEdit(false));
+$('#redo').addEventListener('click', () => restoreEdit(true));
+$('#arrange').addEventListener('click', () => {
+  const elements = new Map([...nodeLayer.children].map(el => [el.dataset.nodeId, el]));
+  if (!arrange(state.network, executionOrder(), elements)) {
+    setStatus('Resolve the connection loop before arranging blocks.', 'error');
+    return;
+  }
+  recentre();
+  persist();
+  $('#zoom-fit').click();
+  setStatus('Blocks arranged. Undo restores the previous positions.', 'ok');
+});
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.defaultPrevented) return;
+  const key = event.key.toLowerCase();
+  if (key !== 'k' && event.target.closest('input, textarea, select, [contenteditable]')) return;
+  const action = key === 'k' ? '#find-block' : key === 'z' ? (event.shiftKey ? '#redo' : '#undo') : key === 'y' ? '#redo' : null;
+  if (!action || $(action).disabled) return;
+  event.preventDefault();
+  $(action).click();
+});
+
+// Check a stable draft before clearing the previous run or invoking a tool.
+async function validateDraft(explicit = false, node = null) {
+  if (!state.network || checking || state.activeNodeId || state.running || state.liveNodeId) return false;
+  checking = true;
+  const network = state.network;
+  applyProtection();
+  try {
+    await saveChain;
+    if (network !== state.network) return false;
+    const body = node ? { node, inputs: resolveInputs(node) } : { network };
+    const path = node ? '/api/validate-node' : '/api/validate';
+    const { issues, ok } = await request(path, { method: 'POST', body: JSON.stringify(body) });
+    if (network !== state.network) return false;
+    if (saveError) issues.unshift({ severity: 'error', message: saveError });
+    showChecks($('#checks'), issues, node?.label);
+    if (explicit || !ok || saveError) openView('checks');
+    if (!ok || saveError) {
+      setStatus('Resolve the errors in Checks before running.', 'error');
+      return false;
+    }
+    if (explicit) setStatus(issues.length ? 'Check the warnings before running.' : 'All checks passed.', 'ok');
+    return !state.liveNodeId;
+  } catch (error) {
+    setStatus(error.message, 'error');
+    return false;
+  } finally {
+    checking = false;
+    applyProtection();
+  }
+}
+$('#validate').addEventListener('click', () => validateDraft(true));
+updateTools();
+
 let saveChain = Promise.resolve();
 let queuedSave = null;
 function persist({ refreshList = false, force = false } = {}) {
   if (!state.network || (isProtected() && !force)) return saveChain;
   const snapshot = state.network;
+  if (force) history.reset(snapshot);
+  else history.capture(snapshot);
+  $('#checks').textContent = 'Graph changed. Choose Validate to check again.';
+  updateTools();
+  refreshView();
   const body = JSON.stringify({ network: snapshot });
   const id = snapshot.id;
   // Saves still waiting in the queue are replaced by the newest snapshot instead of piling up.
@@ -1291,21 +1534,28 @@ function persist({ refreshList = false, force = false } = {}) {
       const withBase = `${job.body.slice(0, -1)},"base_updated_at":${JSON.stringify(snapshot.updated_at ?? null)}}`;
       const saved = await request(`/api/networks/${encodeURIComponent(id)}`, { method: 'PUT', body: withBase });
       snapshot.updated_at = saved.network.updated_at;
+      if (state.network === snapshot) saveError = null;
       if (job.refreshList) await loadList();
-    } catch (error) { setStatus(`Auto-save failed: ${error.message}`, 'error'); }
+    } catch (error) {
+      if (snapshot === state.network) {
+        saveError = 'Auto-save failed: ' + error.message;
+        setStatus(saveError, 'error');
+      }
+    }
   });
   return saveChain;
 }
-$('#new-network').addEventListener('click', async () => { try { const { network } = await request('/api/networks', { method: 'POST', body: JSON.stringify({ title: 'Untitled network' }) }); state.network = network; try { localStorage.setItem('kan.lastNetwork', network.id); } catch { /* storage unavailable */ } state.selectedNodeId = null; render(); await loadList(); setStatus('New network created. Rename it in the title field.', 'ok'); } catch (error) { setStatus(error.message, 'error'); } });
-$('#duplicate-network').addEventListener('click', async () => { if (!state.network) return; try { const { network } = await request(`/api/networks/${encodeURIComponent(state.network.id)}/duplicate`, { method: 'POST' }); await loadList(); await loadNetwork(network.id); setStatus(`Duplicated as ${network.title}.`, 'ok'); } catch (error) { setStatus(error.message, 'error'); } });
+$('#new-network').addEventListener('click', async () => { try { const { network } = await request('/api/networks', { method: 'POST', body: JSON.stringify({ title: 'Untitled network' }) }); await loadNetwork(network.id); setStatus('New network created. Rename it in the title field.', 'ok'); } catch (error) { setStatus(error.message, 'error'); } });
+$('#duplicate-network').addEventListener('click', async () => { if (!state.network) return; try { const { network } = await request(`/api/networks/${encodeURIComponent(state.network.id)}/duplicate`, { method: 'POST' }); await loadNetwork(network.id); setStatus(`Duplicated as ${network.title}.`, 'ok'); } catch (error) { setStatus(error.message, 'error'); } });
 $('#delete-network').addEventListener('click', async () => { if (!state.network || !await kcuiConfirm('Delete network', `Delete ${state.network.title}?`, { confirmLabel: 'Delete' })) return; try { await request(`/api/networks/${encodeURIComponent(state.network.id)}`, { method: 'DELETE' }); state.network = null; const networks = await loadList(); if (networks[0]) await loadNetwork(networks[0].id); } catch (error) { setStatus(error.message, 'error'); } });
 $('#run-network').addEventListener('click', async () => {
-  if (!state.network || state.running || state.activeNodeId) return;
+  if (!await validateDraft()) return;
   const order = executionOrder();
   if (!order.length && !state.network.nodes.length) { setStatus('Add a block before running the network.', 'error'); return; }
   if (order.length < state.network.nodes.length) { setStatus('This network contains a connection loop; remove it before running.', 'error'); return; }
   const started = performance.now();
-  state.run = { nodes: {} };
+  state.run = { nodes: {}, timeline: [] };
+  openView('timeline');
   state.edits = {};
   persistState();
   state.running = true;
@@ -1343,9 +1593,19 @@ loadList().then((networks) => {
 }).catch((error) => setStatus(error.message, 'error'));
 
 // Fonts and window size change port positions after the first render
-document.fonts?.ready.then(() => state.network && render());
+function refreshGeometry() {
+  // Replacing the inspector on resize loses uncommitted input and keyboard focus.
+  if (!state.network || state.dragging) return;
+  edgeLayer.replaceChildren();
+  drawEdges();
+  fitLayers();
+}
+document.fonts?.ready.then(refreshGeometry);
 let resizeTimer = null;
-window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => state.network && render(), 120); });
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(refreshGeometry, 120);
+}).observe(graphStage);
 
 $('#delete-node').addEventListener('click', async () => {
   const node = currentNode();
@@ -1354,9 +1614,7 @@ $('#delete-node').addEventListener('click', async () => {
   network.nodes = network.nodes.filter((item) => item.id !== node.id);
   network.triggers = (network.triggers || []).filter((item) => item.source_node !== node.id && item.target_node !== node.id);
   network.edges = network.edges.filter((edge) => edge.source_node !== node.id && edge.target_node !== node.id);
-  if (state.run?.nodes) delete state.run.nodes[node.id];
-  delete state.edits?.[node.id];
-  persistState();
+  // Node IDs are unique. Retain the last run so undo can reveal its values again.
   state.selectedNodeId = null;
   render();
   persist();

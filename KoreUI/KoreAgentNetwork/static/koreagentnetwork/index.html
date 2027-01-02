@@ -6,7 +6,7 @@
   <title>KoreAgentNetwork</title>
   <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css?v=20261105d">
   <link rel="stylesheet" href="/ui-elements/assets/css/workspace.css">
-  <link rel="stylesheet" href="/static/koreagentnetwork/app.css?v=1797775000">
+  <link rel="stylesheet" href="/static/koreagentnetwork/app.css?v=20270102c">
   <script src="/suite-config.js"></script>
 </head>
 <body class="kcui-shell-bg">
@@ -47,6 +47,7 @@
           <select id="node-kind" aria-label="Block type">
             <option value="python">Python</option>
             <option value="llm">LLM</option>
+            <option value="agent2">Agent2</option>
             <option value="judge">Decide</option>
           </select>
         </div>        <div class="kan-ports-head"><span>Inputs</span><button id="add-input" type="button">+ Port</button></div>
@@ -64,7 +65,8 @@
           <label>Prompt template
             <textarea id="node-prompt-template" spellcheck="false" rows="8" placeholder="Summarise this status: {status}"></textarea>
           </label>
-          <label>Model override (optional)<input id="node-llm-model" type="text" placeholder="Leave blank to use the active model"></label>
+          <p id="agent-note" class="kan-code-help" hidden>Agent2 can use tools and change data. Each task creates a fresh KoreChat conversation.</p>
+          <label id="model-override">Model override (optional)<input id="node-llm-model" type="text" placeholder="Leave blank to use the active model"></label>
         </div>
         <div id="field-judge" hidden>
           <label>Decision question
@@ -94,14 +96,29 @@
         <select id="new-node-kind" class="kan-toolbar-select" aria-label="New block type">
           <option value="python">Python</option>
           <option value="llm">LLM</option>
+            <option value="agent2">Agent2</option>
           <option value="judge">Decide</option>
         </select>
         <button id="add-node" class="btn btn-secondary" type="button">+ Block</button>
         <button id="step-network" class="btn btn-secondary" type="button" title="Run the next block that has not completed">Step <span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/play-svgrepo-com.svg)"></span></button>
         <button id="run-network" class="btn" type="button">Run network</button>
       </div>
+      <div class="kan-tools" role="group" aria-label="Graph tools">
+        <button type="button" id="undo" title="Undo edit (Ctrl+Z)" disabled>Undo</button>
+        <button type="button" id="redo" title="Redo edit (Ctrl+Shift+Z)" disabled>Redo</button>
+        <button type="button" id="arrange" title="Arrange blocks by dependencies and fit the graph">Auto layout</button>
+        <button type="button" id="find-block" title="Find a block (Ctrl+K)">Find</button>
+        <button type="button" id="validate" title="Check the graph without running blocks">Validate</button>
+      </div>
       <span id="run-status" class="kan-run-status" aria-live="polite">Ready</span>
-      <div id="graph-stage" class="kan-graph-stage" aria-label="Processing network canvas">
+      <div class="kan-view" role="group" aria-label="Canvas view">
+        <span id="protected-note" hidden title="Use the lock beside the network name to allow editing">Protected</span>
+        <button type="button" id="zoom-out" aria-label="Zoom out">&minus;</button>
+        <button type="button" id="zoom-reset" title="Reset zoom to 100%">100%</button>
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="zoom-fit" title="Fit all blocks in view">Fit</button>
+      </div>
+      <div id="graph-stage" tabindex="0" role="region" class="kan-graph-stage" aria-label="Processing network canvas">
         <svg id="edges" class="kan-edges" aria-hidden="true"></svg>
         <div id="nodes" class="kan-nodes"></div>
         <div id="canvas-hint" class="kan-canvas-hint">Add a block, configure its named ports, then connect its output to another block&rsquo;s input.</div>
@@ -110,7 +127,21 @@
 
     <div class="kcui-workspace__splitter kcui-workspace__splitter--v kan-splitter" data-kcui-splitter data-kcui-axis="columns" data-kcui-before="2" data-kcui-after="4" aria-hidden="true"></div>
     <aside class="kan-data">
-      <div class="kan-section-head">Block data</div>
+      <div class="kan-tools kan-views" role="group" aria-label="Network information">
+        <button type="button" data-view="data" aria-pressed="true">Data</button>
+        <button type="button" data-view="blocks" aria-pressed="false">Blocks</button>
+        <button type="button" data-view="checks" aria-pressed="false">Checks</button>
+        <button type="button" data-view="timeline" aria-pressed="false">Timeline</button>
+      </div>
+      <div id="view-blocks" class="kan-view-body" hidden>
+        <input id="block-search" type="search" aria-label="Search blocks" placeholder="Name, type, port or exit">
+        <div id="matches"></div>
+      </div>
+      <div id="view-checks" class="kan-view-body" hidden>
+        <div id="checks" aria-live="polite">Choose Validate to check this network.</div>
+      </div>
+      <div id="view-timeline" class="kan-view-body" hidden></div>
+      <div id="view-data">
       <div id="empty-data" class="kan-empty-inspector">Select a block to see and edit its values. Run the network to see live inputs and outputs.</div>
       <form id="data-form" hidden>
         <p id="data-status" class="kan-data-status"></p>
@@ -124,8 +155,9 @@
         </section>
         <button id="play-selected" class="btn" type="button"><span class="kcui-icon kcui-icon--asset" aria-hidden="true" style="--kcui-icon-size:1em;--kcui-icon-url:url(/ui-elements/assets/icons/dazzle-line/play-svgrepo-com.svg)"></span> Run this block</button>
       </form>
+      </div>
     </aside>
   </main>
-  <script type="module" src="/static/koreagentnetwork/app.js?v=1798289000"></script>
+  <script type="module" src="/static/koreagentnetwork/app.js?v=20270102c"></script>
 </body>
 </html>

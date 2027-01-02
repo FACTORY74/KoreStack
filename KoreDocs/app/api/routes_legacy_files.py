@@ -73,13 +73,6 @@ def register_legacy_file_routes(app, *, data_dir: Path, allowed_extensions: froz
     def validate_flat_content(name: str, content: str) -> None:
         korefile.validate_serialized_content(name, content)
 
-    def enforce_file_match(request: Request, path: Path) -> None:
-        if not path.exists():
-            return
-        expected = request.headers.get('if-match')
-        if expected and expected != datauser_file_etag(path):
-            raise HTTPException(status_code=409, detail='File changed on disk; reload before writing')
-
     @app.get('/api/legacy/files')
     def list_files(type: str | None = Query(default=None)):
         ext_filter = f'.{type}' if type else None
@@ -108,9 +101,11 @@ def register_legacy_file_routes(app, *, data_dir: Path, allowed_extensions: froz
     @app.put('/api/legacy/files/{name}')
     def write_file(name: str, body: WriteBody, request: Request):
         path = resolve_legacy_name(name)
-        enforce_file_match(request, path)
         validate_flat_content(name, body.content)
-        write_datauser_text_file(path, body.content)
+        try:
+            write_datauser_text_file(path, body.content, expected_etag=request.headers.get('if-match'))
+        except DataUserConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         response = JSONResponse({'ok': True, 'name': name})
         response.headers['etag'] = datauser_file_etag(path)
         return response
@@ -120,8 +115,10 @@ def register_legacy_file_routes(app, *, data_dir: Path, allowed_extensions: froz
         path = resolve_legacy_name(name)
         if not path.exists():
             raise HTTPException(status_code=404, detail='File not found')
-        enforce_file_match(request, path)
-        delete_datauser_file(path)
+        try:
+            delete_datauser_file(path, expected_etag=request.headers.get('if-match'))
+        except DataUserConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {'ok': True}
 
     @app.post('/api/legacy/files')

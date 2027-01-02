@@ -16,9 +16,10 @@ from KoreCommon.service_app import register_suite_shell_routes
 from KoreCommon.suite_paths import get_suite_urls_map
 
 from .config import SERVICE_KEY, SERVICE_LABEL
+from .preflight import check_block, check_graph
 from .runtime import NetworkBusy, fire_trigger, is_locked, report_progress, run_network, run_node, run_progress
 from .templates import add_template, delete_template, list_templates
-from .store import NetworkConflict, count_networks, create_network, delete_network, duplicate_network, list_networks, load_network, load_run_state, save_network, save_run_state, validate_node
+from .store import NetworkConflict, count_networks, create_network, delete_network, duplicate_network, list_networks, load_network, load_run_state, save_network, save_run_state, validate_network, validate_node
 
 
 ROOT        = Path(__file__).resolve().parents[2]
@@ -218,6 +219,27 @@ def api_save_run_state(network_id: str, body: RunStateBody) -> dict:
     except ValueError:
         raise HTTPException(status_code=404, detail="Network not found")
     return {"saved": network_id}
+
+
+@app.post("/api/validate-node")
+def api_validate_node(body: NodeRunBody) -> dict:
+    """Single-block and Step runs respect the values edited in the data panel."""
+    try:
+        available = {key for key, value in body.inputs.items() if value is not None}
+        issues = check_block(validate_node(body.node), available)
+    except ValueError as exc:
+        issues = [{"severity": "error", "message": str(exc)}]
+    return {"issues": issues, "ok": not any(item["severity"] == "error" for item in issues)}
+
+
+@app.post("/api/validate")
+def api_validate(body: NetworkBody) -> dict:
+    """Check the current editor draft without saving or running any blocks."""
+    try:
+        issues = check_graph(validate_network(body.network))
+    except ValueError as exc:
+        issues = [{"severity": "error", "message": str(exc)}]
+    return {"issues": issues, "ok": not any(item["severity"] == "error" for item in issues)}
 
 
 @app.post("/api/networks/{network_id}/run", response_model=NetworkRunResponse)

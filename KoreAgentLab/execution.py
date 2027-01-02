@@ -61,7 +61,7 @@ def dispatch(case, calls, schemas):
     # No process-wide changes to the lab or interactive Agent2 environment.
     with Workspace.temporary() as files:
         root = files.root.parent
-        env  = dict(os.environ, KORE_SUITE_DATAROOT=str(root), KORE_SUITE_DATAUSER=str(root / "datauser"),
+        env  = dict(os.environ, KOREAGENT2_OFFLINE="1", KORE_SUITE_DATAROOT=str(root), KORE_SUITE_DATAUSER=str(root / "datauser"),
                     KORE_SUITE_DATACONTROL=str(root / "datacontrol"), KOREAGENT2_DATA_DIR=str(root / "agent"),
                     PYTHONIOENCODING="utf-8")
         try:

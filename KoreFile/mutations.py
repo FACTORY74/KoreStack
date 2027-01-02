@@ -20,16 +20,20 @@ else:
 _local = threading.local()
 
 
+def lock_path(root: Path) -> Path:
+    key = hashlib.sha256(os.fsencode(os.path.normcase(root.resolve()))).hexdigest()
+    return Path(tempfile.gettempdir()) / "KoreFile-locks" / key
+
+
 @contextmanager
 def mutation(root: Path):
-    key = hashlib.sha256(os.fsencode(os.path.normcase(root.resolve()))).hexdigest()
+    key = lock_path(root)
     held = getattr(_local, "held", set())
     if key in held:
         yield
         return
-    directory = Path(tempfile.gettempdir()) / "KoreFile-locks"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    with (directory / key).open("a+b") as handle:
+    key.parent.mkdir(mode=0o700, exist_ok=True)
+    with key.open("a+b") as handle:
         if os.name == "nt":
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)

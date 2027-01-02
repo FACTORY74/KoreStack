@@ -62,12 +62,13 @@ For a partial stack with agent inference, select `--services korechat,korellm,ko
 | [KoreCron](KoreCron/README.md) | 29615 | Scheduled triggers | Time-based starter for tests and named networks |
 | [KoreTest2](KoreTest2/README.md) | 29616 | System tests: prompts and commands run against the live interfaces | Per-build regression of the whole stack |
 | [KoreUnitTest](KoreUnitTest/README.md) | 29618 | Python unit tests, one file per test | Per-build regression of internal code |
-| [KoreAgentNetwork](KoreAgentNetwork/README.md) | 29617 | Visual, executable networks of Python, LLM, and Decision blocks | Composable automation that calls other services |
+| [KoreAgentNetwork](KoreAgentNetwork/README.md) | 29617 | Visual, executable networks of Python, LLM, Decision and Agent2 blocks | Composable automation that calls other services |
 
 Shared support:
 
 | Folder | Role |
 |---|---|
+| [KoreFile/](KoreFile/README.md) | Shared user files, document history and workspace paths rooted at datauser |
 | [KoreCommon/](KoreCommon/README.md) | Path, config, logging, and service helpers imported by every service |
 | [KoreUI/](KoreUI/README.md) | Service-specific templates and static assets; [UIElements](KoreUI/UIElements/README.md) is the shared shell and top bar |
 | [config/](config/README.md) | Checked-in suite configuration |

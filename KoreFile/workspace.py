@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 from . import filesystem as fs
-from .mutations import mutation
+from .mutations import lock_path, mutation
 
 
 class Workspace:
@@ -27,7 +27,11 @@ class Workspace:
     @contextmanager
     def temporary(cls):
         with tempfile.TemporaryDirectory(prefix="KoreFile-") as directory:
-            yield cls(Path(directory) / "datauser")
+            workspace = cls(Path(directory) / "datauser")
+            try:
+                yield workspace
+            finally:
+                lock_path(workspace.root).unlink(missing_ok=True)
 
     def resolve(self, path: str | Path) -> Path:
         """Return a checked native path for an adapter that needs one."""
@@ -139,7 +143,7 @@ class Workspace:
         target = self.resolve(path)
         if target == self.root:
             raise fs.DataUserPathError("Cannot move or delete the workspace root")
-        if expected_etag is not None and fs.file_etag(target, root_dir=self.root) != expected_etag:
+        if expected_etag is not None and (not target.exists() or fs.file_etag(target, root_dir=self.root) != expected_etag):
             raise fs.DataUserConflictError("File changed on disk")
         return target
 

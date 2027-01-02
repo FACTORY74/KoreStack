@@ -5,20 +5,19 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
-from pathlib import Path
 from KoreFile import Workspace, get_datauser_root
 from KoreCommon import math_text
+from .preflight import PLACEHOLDER, check_block, check_graph, execution_order as _execution_order, require_valid
 from .templates import current_wiki_code
-
-import threading
-import uuid
-
 from .config import NODE_TIMEOUT_SECONDS, RUN_TIMEOUT_SECONDS, service_config, suite_services
 
 
@@ -194,36 +193,6 @@ except Exception as exc:
     print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}))
 '''
 
-_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z0-9_-]+)\}")
-
-
-def _execution_order(network: dict) -> list[str]:
-    node_ids = [node["id"] for node in network["nodes"]]
-    outgoing: dict[str, list[str]] = defaultdict(list)
-    incoming: dict[str, int] = {node_id: 0 for node_id in node_ids}
-    links = [(edge["source_node"], edge["target_node"]) for edge in network["edges"]]
-    links.extend(
-        (trigger["source_node"], trigger["target_node"])
-        for trigger in network.get("triggers", [])
-        if trigger.get("target_node")
-    )
-    for source, target in links:
-        outgoing[source].append(target)
-        incoming[target] += 1
-    rank = {node["id"]: (node["order"] if node.get("order") is not None else float("inf"), index) for index, node in enumerate(network["nodes"])}
-    ready = [node_id for node_id in node_ids if incoming[node_id] == 0]
-    ordered: list[str] = []
-    while ready:
-        ready.sort(key=rank.__getitem__)
-        node_id = ready.pop(0)
-        ordered.append(node_id)
-        for target in outgoing[node_id]:
-            incoming[target] -= 1
-            if incoming[target] == 0:
-                ready.append(target)
-    if len(ordered) != len(node_ids):
-        raise ValueError("Network contains a cycle; execution requires a directed acyclic graph")
-    return ordered
 
 
 def _node_inputs(node: dict, incoming: dict[str, list[dict]], outputs: dict[str, dict]) -> dict:
@@ -251,7 +220,7 @@ def _render_template(template: str, values: dict[str, Any]) -> str:
         if isinstance(value, str):
             return value
         return json.dumps(value, ensure_ascii=False)
-    return _PLACEHOLDER_RE.sub(_replace, str(template or ""))
+    return PLACEHOLDER.sub(_replace, str(template or ""))
 
 
 def _service_url(service: str, path: str) -> str:
@@ -328,6 +297,42 @@ def _execute_llm_node(node: dict, inputs: dict, timeout: float, origin: dict) ->
     }
 
 
+def _execute_agent2_node(node: dict, inputs: dict, timeout: float) -> dict:
+    """One task per session. Never retry a submission that may have fired tools."""
+    prompt = _render_template(node["config"]["prompt_template"], inputs).strip()
+    if not prompt or prompt.startswith("/"):
+        raise ValueError("Agent2 needs a non-empty task. Slash commands are disabled.")
+    deadline = time.monotonic() + timeout
+    session  = "network_" + uuid.uuid4().hex
+    receipt  = _post_service_json("koreagent2", f"/api/sessions/{session}/prompt",
+                                  {"prompt": prompt, "agent_version": 2}, min(timeout, 30))
+    run_id = receipt.get("run_id")
+    if not isinstance(run_id, str) or receipt.get("session_id") != session or not re.fullmatch(r"[\w-]+", str(run_id)):
+        raise ValueError("Agent2 returned an invalid run receipt")
+    url = _service_url("koreagent2", f"/api/runs/{run_id}/stream")
+    reply = None
+    # Read through the terminal event so the Agent2 server releases its stream queue.
+    with urllib.request.urlopen(url, timeout=max(1, min(30, deadline - time.monotonic()))) as stream:
+        for line in stream:
+            if time.monotonic() >= deadline:
+                raise ValueError(f"Timed out waiting for Agent2 run {run_id}. Check its status before retrying.")
+            if not line.startswith(b"data:"):
+                continue
+            event = json.loads(line[5:])
+            if not isinstance(event, dict) or event.get("run_id") != run_id:
+                raise ValueError("Agent2 stream returned a different run")
+            if event.get("type") in ("response", "error"):
+                reply = event
+            if event.get("type") == "done":
+                break
+    if not reply or reply["type"] == "error" or not str(reply.get("response") or "").strip():
+        raise ValueError((reply or {}).get("message") or f"No response from Agent2 run {run_id}")
+    return {"ok": True, "outputs": {
+        "response": reply["response"], "prompt": prompt, "session_id": session, "run_id": run_id,
+        "completion_tokens": reply.get("completion_tokens"), "elapsed_ms": reply.get("elapsed_ms"),
+    }}
+
+
 def _execute_judge_node(node: dict, inputs: dict, timeout: float, origin: dict) -> dict[str, Any]:
     config = node.get("config") or {}
     question = _render_template(str(config.get("question") or ""), inputs)
@@ -358,6 +363,7 @@ def run_progress(network_id: str) -> dict:
             if context["session"]["network"]["id"] == network_id:
                 return {
                     "running": True,
+                    "timeline": [dict(item) for item in context["session"]["timeline"]],
                     "node_id": context["node_id"],
                     "label": context["label"],
                     "message": context["message"],
@@ -409,7 +415,13 @@ def triggered_blocks(network: dict) -> set[str]:
 
 def _new_session(network: dict, outputs: dict | None = None) -> dict:
     timeout = network.get("run_timeout_seconds", RUN_TIMEOUT_SECONDS)
-    return {"network": network, "outputs": dict(outputs or {}), "results": {}, "deadline": time.monotonic() + timeout}
+    return {
+        "network":  network,
+        "outputs":  dict(outputs or {}),
+        "results":  {},
+        "timeline": [],
+        "deadline": time.monotonic() + timeout,
+    }
 
 
 def _flow_timeout(session: dict) -> float:
@@ -443,14 +455,20 @@ def _run_block(session: dict, node: dict, node_inputs: dict, timeout: float) -> 
     """Run one block inside a session, recording its result and outputs. Returns (record, child seconds)."""
     context = _new_context(session, node)
     started = time.monotonic()
+    # Keep each invocation, even when a named exit calls the same block repeatedly.
+    entry = dict(node_id=node["id"], label=node.get("label") or node["id"],
+                 started_ms=time.time_ns() // 1_000_000, status="running")
+    session["timeline"].append(entry)
     if context is not None:
         with _REGISTRY_LOCK:
             _CONTEXTS[context["token"]] = context
     try:
+        if node.get("kind") in ("llm", "judge", "agent2"):
+            require_valid(check_block(node, {k for k, v in node_inputs.items() if v is not None}))
         result = _execute_node(node, node_inputs, timeout, context)
     except subprocess.TimeoutExpired:
         result = {"ok": False, "error": f"Node exceeded its {timeout:.0f}s limit"}
-    except ValueError as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         result = {"ok": False, "error": str(exc)}
     finally:
         if context is not None:
@@ -470,6 +488,9 @@ def _run_block(session: dict, node: dict, node_inputs: dict, timeout: float) -> 
     else:
         record.update(status="completed", outputs=outputs)
         session["outputs"][node["id"]] = outputs
+    entry.update(status=record["status"], elapsed_seconds=record["elapsed_seconds"])
+    if "error" in record:
+        entry["error"] = record["error"][:500]
     session["results"][node["id"]] = record
     return record, _child_seconds(context)
 
@@ -562,13 +583,15 @@ def _execute_node(node: dict, inputs: dict, timeout: float, context: dict | None
     kind = str(node.get("kind") or "python").strip().lower()
     session = context["session"] if context else {}
     title = session.get("network", {}).get("title") or "Network"
-    label = node.get("label") or node["id"]
+    label = node.get("label") or node.get("id") or kind
     origin = {"source": "KoreAgentNetwork", "job": f"{title} / {label}"[:200], "priority": session.get("priority", 2)}
+    if kind == "agent2":
+        return _execute_agent2_node(node, inputs, timeout)
     if kind == "llm":
         return _execute_llm_node(node, inputs, timeout, origin)
     if kind == "judge":
         return _execute_judge_node(node, inputs, timeout, origin)
-    root = Workspace(get_datauser_root()).root
+    root    = Workspace(get_datauser_root()).root
     code    = current_wiki_code(node["code"])
     payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root),
                "library_root": str(Path(__file__).resolve().parents[2]), "origin": origin}
@@ -627,6 +650,7 @@ def run_node(node: dict, inputs: dict, network: dict | None = None, outputs: dic
         if has_triggers:
             _release(network_id)
     triggered = {key: value for key, value in session["results"].items() if key != node["id"]}
+    record["timeline"] = session["timeline"]
     if triggered:
         record["triggered"] = triggered
     return record
@@ -645,6 +669,7 @@ def _run_network(network: dict, *, scheduled: bool = False) -> dict[str, Any]:
     started  = time.monotonic()
     excluded = 0.0
     order    = _execution_order(network)
+    require_valid(check_graph(network, order=order))
     incoming = _incoming(network)
     session  = _new_session(network)
     session["priority"] = 3 if scheduled else 2
@@ -670,4 +695,5 @@ def _run_network(network: dict, *, scheduled: bool = False) -> dict[str, Any]:
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "order":           order,
         "nodes":           results,
+        "timeline":        session["timeline"],
     }

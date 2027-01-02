@@ -20,6 +20,7 @@
 # - get_base_url: Returns base url for this module.
 # ====================================================================================================
 
+import os
 import urllib.request
 
 from utils.workspace_utils import load_runtime_config
@@ -62,6 +63,9 @@ def is_reachable() -> bool:
 def get_base_url() -> str | None:
     """Return the configured KoreChat base URL, reading config on first call."""
     global _base_url
+    # Disposable test workers may maintain a local cwd but never bind a real conversation.
+    if os.environ.get("KOREAGENT2_OFFLINE") == "1":
+        return None
     if _base_url is None:
         try:
             raw = load_runtime_config()

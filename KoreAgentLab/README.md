@@ -8,9 +8,9 @@ and KoreFeed available. Use a single server process per database.
 
 ## Run a batch
 
-**Tool execution** is the default. Run all nine tests or select one tool to
+**Tool execution** is the default. Run all available tests or select one tool to
 preview its exact prompt and run it individually. [execution.py](execution.py)
-defines the prompts and expected outcomes. The selector receives the prompt
+uses the shared [file contracts](../KoreFile/tools.py) for prompts and expected outcomes. The selector receives the prompt
 without the expected tool name. The model must propose a real native call.
 
 Only the advertised target may run. Duplicate calls, invalid arguments,
@@ -18,7 +18,7 @@ unexpected paths and unrelated operations are blocked. The worker runs
 Agent2's local skill executor in a fresh process with temporary data roots,
 an empty service registry and disposable test files. No chat or news records
 are used. The checks cover local time, system information, reading, writing,
-appending, directory creation, existence, listing and working directory.
+appending, directory creation, existence, file and folder searches, listing and working directory changes.
 Inspect the result and arguments in each expanded row. A request, execution
 and verified outcome are separate counts. Extra skills or calls can trigger
 review even when the result was verified. A missing target in the catalogue

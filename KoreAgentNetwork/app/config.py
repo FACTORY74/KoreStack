@@ -1,5 +1,4 @@
 from __future__ import annotations
-from urllib.parse import urljoin
 
 from KoreFile import get_datauser_root
 from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_urls_map, load_suite_config
@@ -33,7 +32,7 @@ def suite_services() -> dict[str, str]:
     services = config.get("services") if isinstance(config.get("services"), dict) else {}
     host     = str(network.get("host") or "127.0.0.1").strip()
     urls     = {
-        name: url.rstrip("/")
+        name: url.rstrip("/").removesuffix("/ui")
         for name, url in get_suite_urls_map().items()
         if name and url and name != SERVICE_KEY
     }
@@ -44,6 +43,4 @@ def suite_services() -> dict[str, str]:
             urls.setdefault(str(name), f"http://{service.get('host') or host}:{int(service['port'])}")
         except (KeyError, TypeError, ValueError):
             continue
-    if "korellm" in urls:
-        urls["korellm"] = urljoin(urls["korellm"], "/").rstrip("/")
     return urls

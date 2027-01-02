@@ -8,11 +8,35 @@ KoreAgentNetwork is the visual automation layer. A network is a persisted JSON d
 - LLM and Decision blocks and Python model helpers use KoreLLM `POST /api/inference`. Each request identifies the network and block. Manual runs use priority 2 and scheduled KoreCron runs use priority 3. Queue waiting (up to 900 seconds) is separate from inference but still counts towards the network and block deadlines.
 - Networks live in the user's data space, so they are portable and editable.
 
+## Working in the editor
+
+Select a network by name. Use the arrow keys, Home or End on the sidebar tabs. Select a block title with Enter or Space to inspect it. The adjacent play button runs that block. Protected networks allow inspection and execution. Use the lock beside a network name to change protection.
+
+**Fit** shows all blocks and their connections. Use the minus and plus buttons to zoom around the centre, the percentage button to restore 100%, or Ctrl and the mouse wheel to zoom around the pointer. These controls change only the view.
+
+### Editing and navigating
+
+- **Undo** and **Redo** restore up to 50 definition edits in the current editor. Use Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y outside text fields. On macOS use Command. History resets on reload, network change or protection change. Undo cannot reverse a tool call, file write or email.
+- **Find** (Ctrl+K) searches block names, IDs, types, ports and exits. Press Enter to centre the first match. The **Blocks** panel lists the same results.
+- **Auto layout** places dependencies in successive columns using both trigger and data links. It saves the new positions and fits the graph. Execution order and code stay unchanged. Undo restores the previous layout.
+- **Validate** checks the current definition without running any blocks. **Checks** lists errors and warnings. Select a block-specific finding to inspect it. Errors prevent a full run before previous results are cleared. Checks cover wiring, cycles, Python syntax, prompt placeholders and supported model outputs. Missing Python inputs and possible trigger payloads can produce warnings. Validation cannot predict tool behaviour, service availability or dynamically computed values.
+- **Step** and individual play buttons check the selected block with its current input values. **Run network** starts from saved defaults and connections, so use **Use as default** for edits that should apply to a full run.
+- **Timeline** shows each invocation on one time scale, including repeated exits, errors and active blocks. Nested calls overlap their parent. The span includes pauses between manual steps. Select a row to inspect that block's latest data. Older results without timestamps use an approximate sequential layout.
+
+## Agent2 integration
+
+The starter network reads `api_get("koreagent2", "/status")`. Agent2 exposes the main and decision model names in the top-level fields `model` and `system_one_model`. Model blocks continue to use the KoreLLM queue directly. Only an explicit **Agent2** block delegates a task to the agent.
+
+Choose **Agent2** and **+ Block**. Connect an upstream output to the `prompt` input. The default template `{prompt}` passes that task directly to Agent2. You can also write a custom template such as "List the files in {folder} and identify the latest report." Connect the folder input or enter a JSON string such as "/reports" in Data and click **Use as default**. Wire the response output to the next block. Additional available ports are prompt, session_id, run_id, completion_tokens and elapsed_ms.
+
+Each invocation creates a fresh session through Agent2's prompt endpoint and reads its event stream. KoreChat retains the conversation. Agent2 can call its enabled tools and make real changes, including on scheduled runs. Slash commands are disabled. A timeout ends the network's wait and the agent may still be working. Check Agent2 before retrying. The network never automatically resubmits a task.
+
 ## Block types
 
 | Block | What it does |
 |---|---|
 | Python | Runs user code with `inputs` and an `outputs` dictionary |
+| Agent2 | Delegates a templated task to KoreAgent2 with tool access and returns its reply |
 | LLM | Renders a prompt template from the inputs and returns the model response |
 | Decision | Asks System One a yes/no question about the inputs; outputs the probability and pass or fail against a threshold |
 
@@ -22,7 +46,7 @@ Each block has a "Label & Type" header, input ports, and output ports. An output
 
 Python blocks may `import` a safe allowlist of stdlib modules (`datetime`, `time`, `collections`, `itertools`, `csv`, `random`, `hashlib`, `base64`, `urllib.parse` and similar); `os`, `sys`, `subprocess`, `pathlib`, `io` and network modules are blocked, and third-party packages cannot be imported. The list is `ALLOWED_IMPORTS` in `app/runtime.py`.
 
-The working directory of a Python block is the `datauser` root, so file operations act on user space.
+Python file helpers use [KoreFile](../KoreFile/README.md). The working directory and / both refer to the datauser root. For compatibility, list_files returns names relative to that root.
 
 | Helper | Use |
 |---|---|
@@ -92,11 +116,13 @@ Native LLM blocks and Python `llm()` / `llm_result()` calls use KoreLLM's genera
 | `GET/PUT/DELETE /api/networks/{id}` | Read, save, delete |
 | `POST /api/networks/{id}/run` | Run a whole network |
 | `GET /api/networks/{id}/progress` | Current block, elapsed seconds and optional progress message, including nested trigger calls. The editor checks every two seconds, including after refresh. |
+| `POST /api/validate` | Check a network draft supplied in the network field |
+| `POST /api/validate-node` | Check a node with its resolved inputs |
 | `POST /api/run-node` | Run one block with given inputs |
 
 ## UI
 
-Tabs per network, pan and zoom, a delete button, and resizable left and right panels with sliders. Per-block outputs, errors, and timings show after a run.
+The left pane contains Networks, Nodes and Templates. The right pane contains Data, Blocks, Checks and Timeline. Drag the splitters to resize the panels.
 
 ## Data
 

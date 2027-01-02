@@ -17,13 +17,13 @@ from KoreCommon.suite_paths import get_suite_root as _get_suite_root_common
 
 
 class DataUserPathError(ValueError):
-    code = "invalid_path"
     """Raised when a caller supplies a path outside the shared datauser tree."""
+    code = "invalid_path"
 
 
 class DataUserConflictError(RuntimeError):
-    code = "conflict"
     """Raised when an optimistic file operation detects a conflict."""
+    code = "conflict"
 
 
 def _read_json_file(path: Path) -> dict:
@@ -311,7 +311,7 @@ def write_text_file(
     resolved = resolve_datauser_path(path, root_dir=root_dir)
     resolved.parent.mkdir(parents=True, exist_ok=True)
 
-    if expected_etag is not None and resolved.exists() and expected_etag != file_etag(resolved, root_dir=root_dir):
+    if expected_etag is not None and (not resolved.exists() or expected_etag != file_etag(resolved, root_dir=root_dir)):
         raise DataUserConflictError("File changed on disk; reload before writing")
 
     text = str(content)
@@ -329,7 +329,7 @@ def write_text_file(
 @serialized(_write_root)
 def delete_file(path: str | Path, *, expected_etag: str | None = None, root_dir: str | Path | None = None) -> None:
     resolved = resolve_datauser_path(path, root_dir=root_dir)
-    if expected_etag is not None and resolved.exists() and expected_etag != file_etag(resolved, root_dir=root_dir):
+    if expected_etag is not None and (not resolved.exists() or expected_etag != file_etag(resolved, root_dir=root_dir)):
         raise DataUserConflictError("File changed on disk; reload before writing")
     resolved.unlink()
 

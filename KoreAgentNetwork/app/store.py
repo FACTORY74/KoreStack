@@ -16,7 +16,7 @@ from .config import NETWORKS_DIR, RUN_STATE_DIR
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
-_NODE_KINDS = {"python", "llm", "judge"}
+_NODE_KINDS = {"python", "llm", "judge", "agent2"}
 _WRITE_LOCK = threading.RLock()
 _log = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ def default_network() -> dict:
                 "position": {"x": 90, "y": 130},
                 "inputs":   [],
                 "outputs":  [{"name": "status"}, {"name": "model"}],
-                "code":     'status = api_get("koreagent2", "/status")\noutputs["status"] = status\noutputs["model"] = status.get("runtime", {}).get("model")',
+                "code":     'status = api_get("koreagent2", "/status")\noutputs["status"] = status\noutputs["model"] = status.get("model")',
             },
             {
                 "id":       "status_summary",
@@ -71,7 +71,7 @@ def default_network() -> dict:
                 "position": {"x": 450, "y": 130},
                 "inputs":   [{"name": "status", "default": {}}],
                 "outputs":  [{"name": "summary"}],
-                "code":     'runtime = inputs["status"].get("runtime", {})\noutputs["summary"] = {"model": runtime.get("model"), "system_one": runtime.get("system_one_model")}',
+                "code":     'status = inputs["status"]\noutputs["summary"] = {"model": status.get("model"), "system_one": status.get("system_one_model")}',
             },
         ],
         "edges": [
@@ -133,6 +133,8 @@ def _validate_node_config(kind: str, config: object, node_id: str) -> dict:
         raise ValueError(f"Node {node_id} config must be an object")
     if kind == "python":
         return {}
+    if kind == "agent2":
+        return {"prompt_template": str(data.get("prompt_template") or "")}
     if kind == "llm":
         return {
             "prompt_template": str(data.get("prompt_template") or ""),

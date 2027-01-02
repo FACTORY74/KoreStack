@@ -708,7 +708,48 @@ function responseMetrics(metrics) {
     return parts.join(" | ") || "Metrics unavailable";
 }
 
-function appendChatMessage(role, text, meta) {
+const replyTags = new Set("p br strong em ol ul li blockquote pre code hr h1 h2 h3 h4 h5 h6 table thead tbody tr th td a".split(" "));
+
+function renderReply(body, markup) {
+    // Responses can also come from local storage. Copy only formatting, never raw elements or attributes.
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    function copy(source, target) {
+        for (const node of source.childNodes) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                target.append(node.data);
+                continue;
+            }
+            const tag = node.localName;
+            if (tag === "img") {
+                target.append(node.getAttribute("alt") || "");
+                continue;
+            }
+            if (!replyTags.has(tag)) continue;
+            const el = document.createElement(tag);
+            if (tag === "a" && /^https?:\/\//i.test(node.getAttribute("href"))) {
+                el.href = node.getAttribute("href");
+                el.target = "_blank";
+                el.rel = "noopener noreferrer";
+            }
+            if (tag === "ol" && /^\d+$/.test(node.getAttribute("start"))) el.start = node.start;
+            copy(node, el);
+            if (tag === "table") {
+                const container = document.createElement("div");
+                container.className = "kcui-table-wrap";
+                el.className = "kcui-table kcui-table--dense";
+                container.append(el);
+                target.append(container);
+            } else {
+                target.append(el);
+            }
+        }
+    }
+    body.classList.add("reply-markdown");
+    copy(template.content, body);
+}
+
+function appendChatMessage(role, text, meta, markup) {
     const el    = dom.chat();
     const wrap  = document.createElement("div");
     wrap.className = "chat-msg " + role;
@@ -719,7 +760,8 @@ function appendChatMessage(role, text, meta) {
 
     const body  = document.createElement("div");
     body.className = "msg-text";
-    body.textContent = text;
+    if (role === "agent" && markup) renderReply(body, markup);
+    else body.textContent = text;
 
     wrap.appendChild(label);
     wrap.appendChild(body);
@@ -777,7 +819,7 @@ function removeThinking(runId) {
 function listenRun(runId, sessionId) {
     // Each run gets its own EventSource so concurrent in-flight requests
     // do not cancel each other.
-    const es = new EventSource(API_BASE + "/runs/" + encodeURIComponent(runId) + "/stream");
+    const es = new EventSource(API_BASE + "/runs/" + encodeURIComponent(runId) + "/stream?render=true");
     let progressWrap = null;
     _liveRuns.add(runId);
 
@@ -817,12 +859,12 @@ function listenRun(runId, sessionId) {
                 const sessionSwitch = ev.session_switch;
                 if (sessionSwitch && typeof sessionSwitch.session_id === "string" && sessionSwitch.session_id.trim()) {
                     _applySessionSwitch(sessionSwitch.session_id, sessionSwitch.name || "").then(() => {
-                        appendChatMessage("agent", ev.response, meta);
+                        appendChatMessage("agent", ev.response, meta, ev.markup);
                     });
                 } else {
-                    appendChatMessage("agent", ev.response, meta);
+                    appendChatMessage("agent", ev.response, meta, ev.markup);
                     // Refresh the history cache silently so the next page load is instant.
-                    apiFetch("/sessions/" + encodeURIComponent(sessionId) + "/history").then(d => {
+                    apiFetch("/sessions/" + encodeURIComponent(sessionId) + "/history?render=true").then(d => {
                         if (!d || sessionId !== _sessionId) return;
                         if (typeof d.title === "string") {
                             _setChatPanelTitle(_resolveSessionTitle(_sessionId, d.title));
@@ -867,7 +909,7 @@ function _renderSessionTurns(turns) {
         if (turn.role === "user") {
             appendChatMessage("user", turn.content);
         } else if (turn.role === "assistant") {
-            appendChatMessage("agent", turn.content, responseMetrics(turn.telemetry));
+            appendChatMessage("agent", turn.content, responseMetrics(turn.telemetry), turn.markup);
         }
     }
 }
@@ -883,11 +925,11 @@ async function _loadSessionHistory(sessionId, refresh = false) {
         _renderSessionTurns(cached);
     }
 
-    const path = "/sessions/" + encodeURIComponent(sessionId) + "/history";
+    const path = "/sessions/" + encodeURIComponent(sessionId) + "/history?render=true";
     const current = () => revision === _historyRevision && sessionId === _sessionId;
     async function load(polling) {
         if (!current()) return;
-        const data = await apiFetch(path + (polling ? "?wait_for_reply=true" : ""));
+        const data = await apiFetch(path + (polling ? "&wait_for_reply=true" : ""));
         if (!current()) return;
         if (!data) {
             if (polling) _replyTimer = setTimeout(() => load(true), POLL_QUEUE_MS);

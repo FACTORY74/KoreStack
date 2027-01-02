@@ -32,6 +32,10 @@ KoreChat owns history. A new Agent2 chat uses `agent_version: 2` and the
 events. Existing Agent1 and unmarked conversations retain their ownership.
 They are not processed by Agent2 while Agent1 is offline.
 
+The chat panel renders Markdown in live and restored replies. Prompts, logs
+and stored messages remain plain text. Only HTTP(S) links are clickable;
+raw HTML is displayed as text and remote images are not loaded.
+
 ## One prompt
 
 1. [Catalogue](catalogue.py) groups permitted functions by registered skill.

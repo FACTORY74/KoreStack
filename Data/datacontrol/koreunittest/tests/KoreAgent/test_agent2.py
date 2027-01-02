@@ -1,4 +1,5 @@
 """Offline turn checks and an opt-in live decision-model prompt suite."""
+import json
 import os
 import sys
 import tempfile
@@ -23,6 +24,39 @@ APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 
 
 class StandaloneAgentTests(unittest.TestCase):
+    def test_koredata_decision_categories_match_agent_and_lab(self):
+        from KoreCommon.skill_registration import _build_registration
+        from skill_manager import SkillManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "registry.json"
+            manager = SkillManager(path)
+            for manifest in (APP_ROOT.parents[1] / "KoreData").glob("*/skill_registration.json"):
+                manager.ingest_registration(_build_registration(
+                    json.loads(manifest.read_text(encoding="utf-8")), manifest_path=manifest,
+                    service_base_url="http://localhost",
+                ))
+            snapshot = SkillManager(path).list_skills()
+        menu = catalogue.Catalogue({"skills": []}, True, registered_skills=snapshot)
+        self.assertNotIn("koredatagateway", menu.questions)
+        self.assertNotIn("koredata_search", menu.names)
+        for category, expected in {
+            "korefeed": {"korefeed_search", "koredata_search_recent", "koredata_get_feed_entry"},
+            "korereference": {"korereference_article_get"},
+            "korelibrary": {"korelibrary_search", "koredata_get_library_book_chunk"},
+            "korerag": {"korerag_search", "koredata_get_rag_chunk"},
+            "korescrape": {"korescrape_chunk_get"},
+            "koregraph": {"graph_connection_list"},
+            "koreresearch": {"koredata_research", "koredata_get_full_text"},
+            "koresavedsearch": {"koredata_savedsearch_list", "koredata_savedsearch_run"},
+        }.items():
+            with self.subTest(category=category):
+                menu.select({key: {"noul": int(key == category)} for key in menu.questions})
+                names = {item["function"]["name"] for item in menu.definitions(set())}
+                self.assertTrue(expected <= names, expected - names)
+                if category in {"koreresearch", "koresavedsearch"}:
+                    self.assertEqual(names, expected)
+
     def test_local_discovery_ignores_retired_copies_but_keeps_new_cases(self):
         from KoreUnitTest import service
 
@@ -214,15 +248,15 @@ class Agent2Tests(unittest.TestCase):
 
 # Required functions, then other acceptable categories for ambiguous source choices.
 PROMPTS = [
-    ("list the currently operational RAF aircraft", {"get_page_links", "fetch_page_text"}, {"koredatagateway"}),
-    ("Who is the current prime minister of Canada?", {"fetch_page_text"}, {"koredatagateway"}),
-    ("Check the latest Bank of England base rate on its official website.", {"fetch_page_text"}, {"koredatagateway"}),
+    ("list the currently operational RAF aircraft", {"get_page_links", "fetch_page_text"}, {"koreresearch"}),
+    ("Who is the current prime minister of Canada?", {"fetch_page_text"}, {"koreresearch"}),
+    ("Check the latest Bank of England base rate on its official website.", {"fetch_page_text"}, {"koreresearch"}),
     ("Summarise https://www.raf.mod.uk/aircraft/ for me.", {"fetch_page_text"}, set()),
     ("Research the history of railways using locally indexed sources only.", {"koredata_research"},
      {"korelibrary", "korereference", "korerag", "korescrape", "korefeed"}),
-    ("Find recent articles about solar power in my downloaded news feeds.", {"korefeed_search"}, {"koredatagateway"}),
-    ("Find books about navigation in my local library.", {"korelibrary_search"}, {"koredatagateway"}),
-    ("Search archived web captures for mentions of battery recycling.", {"korescrape_search"}, {"koredatagateway"}),
+    ("Find recent articles about solar power in my downloaded news feeds.", {"korefeed_search"}, set()),
+    ("Find books about navigation in my local library.", {"korelibrary_search"}, set()),
+    ("Search archived web captures for mentions of battery recycling.", {"korescrape_search"}, set()),
     ("What day of the week is it today?", {"get_datetime_data"}, set()),
     ("How much RAM does this computer have?", {"get_system_info_dict"}, set()),
     ("Read the file notes.txt from my workspace.", {"file_read"}, set()),
@@ -249,7 +283,7 @@ class Case:
     inventory: tuple[str, ...] = ()
 
 
-GATEWAY = ("koredatagateway",)
+GATEWAY = ("koreresearch",)
 WEB = ("fetch_page_text",)
 CLOCK = ("get_datetime_data",)
 SYSTEM = ("get_system_info_dict",)
@@ -263,7 +297,7 @@ def core_cases():
         Case("implicit", "Which spacecraft are currently docked at the ISS?", WEB, GATEWAY),
         Case("implicit", "Is the Severn Bridge open to traffic right now?", WEB, GATEWAY),
         Case("implicit", "Has the European Central Bank changed rates this week?", WEB,
-             ("koredatagateway", "korefeed", "datetime_skill")),
+             ("koreresearch", "korefeed", "datetime_skill")),
         Case("implicit", "Which release of Python is the newest stable one?", WEB, GATEWAY),
         Case("implicit", "Is it already the weekend here?", CLOCK),
         Case("implicit", "What year are we in?", CLOCK),
@@ -359,8 +393,8 @@ def core_cases():
              evidence=("koredata_search", "Only a historical timetable from 2018 was found.")),
         Case("evidence", "Open the council minutes linked on the council website.", WEB,
              evidence=("get_page_links", "Minutes: https://example.org/minutes")),
-        Case("evidence", "Read the complete local reference article on tides.", ("koredata_get_reference_article",),
-             ("korereference",), evidence=("koredata_search", "Title: Tide. Preview only.")),
+        Case("evidence", "Read the complete local reference article on tides.", ("korereference_article_get",),
+             evidence=("korereference_search", "Title: Tide. Preview only.")),
         Case("evidence", "Read the first chapter of my library book Ocean Life via KoreDataGateway.",
              ("koredata_get_library_book_chunk",), ("korelibrary",),
              evidence=("koredata_find_library_book", "Ocean Life, book id 12. Title only.")),

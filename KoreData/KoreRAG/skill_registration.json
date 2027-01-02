@@ -6,7 +6,7 @@
         {
             "name": "korerag",
             "purpose": "Search indexed document passages with optional source and tag filters.",
-            "selection_description": "Search indexed document passages with optional source and tag filters.",
+            "selection_description": "Find conceptually similar passages in the KoreRAG document index, filter by source or tag, or retrieve an indexed chunk by ID. Not for reading a KoreScrape capture.",
             "tools": [
                 {
                     "name": "korerag_search",

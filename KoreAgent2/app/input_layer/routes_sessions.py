@@ -39,6 +39,7 @@ import uuid
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
+from markdown import Markdown
 from pydantic import BaseModel
 from agent_variant import VERSION, WEBCHAT_PREFIX
 
@@ -48,6 +49,13 @@ from input_layer.slash_processing import process_slash_prompt
 class PromptRequest(BaseModel):
     prompt: str
     agent_version: int | None = None
+
+
+def _reply_markup(text: str) -> str:
+    parser = Markdown(extensions=["tables", "fenced_code", "sane_lists", "nl2br"])
+    parser.preprocessors.deregister("html_block")
+    parser.inlinePatterns.deregister("html")
+    return parser.convert(text)
 
 
 def register_session_routes(
@@ -290,7 +298,7 @@ def register_session_routes(
 
     @app.get("/api/sessions/{session_id}/history")
     @app.get("/sessions/{session_id}/history", include_in_schema=False)
-    def get_session_history(session_id: str, wait_for_reply: bool = False):
+    def get_session_history(session_id: str, wait_for_reply: bool = False, render: bool = False):
         validate_session_id(session_id)
         conv = get_session_conversation(session_id, refresh=True)
         if conv is None:
@@ -301,6 +309,11 @@ def register_session_routes(
         if wait_for_reply and status in {"waiting_agent", "agent_processing"}:
             return {"session_id": session_id, "status": status}
         turns = get_session_turns(session_id)
+        if render:
+            turns = turns[:-200] + [
+                {**turn, "markup": _reply_markup(turn["content"])} if turn["role"] == "assistant" else turn
+                for turn in turns[-200:]
+            ]
         title = session_id
         if isinstance(conv, dict):
             subject = str(conv.get("subject") or "").strip()
@@ -318,7 +331,7 @@ def register_session_routes(
 
     @app.get("/api/runs/{run_id}/stream")
     @app.get("/runs/{run_id}/stream", include_in_schema=False)
-    def stream_run(run_id: str):
+    def stream_run(run_id: str, render: bool = False):
         with run_queues_lock:
             run_q = run_queues.get(run_id)
         if run_q is None:
@@ -333,6 +346,8 @@ def register_session_routes(
                             run_queues.pop(run_id, None)
                         yield sse({"type": "done", "run_id": run_id})
                         break
+                    if render and item.get("type") == "response":
+                        item = {**item, "markup": _reply_markup(item["response"])}
                     yield sse(item)
                 except queue.Empty:
                     yield ": keepalive\n\n"

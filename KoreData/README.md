@@ -22,7 +22,10 @@ KoreStack needs local, inspectable data sources for research and retrieval. Kore
 
 ## Role in the suite
 
-KoreDataGateway (port 29603) is the single door to local data. KoreAgent calls it through its `/mcp` tools, and browser UIs use its search page.
+KoreDataGateway (port 29603) manages the services and hosts unified browser search.
+KoreAgent2 selects the six specialist collections individually, KoreResearch for
+compound research, or KoreSavedSearch for stored filters. Execution endpoints
+are independent of the decision categories.
 The gateway manages its child services: feed 29604, library 29605, RAG 29606,
 reference 29607, graph 29608, scrape 29612, and KoreTex 29620.
 KoreTex's initial page previews JSON using KoreAgent's configured, loaded local

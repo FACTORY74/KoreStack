@@ -1,6 +1,6 @@
 # KoreDataGateway
 
-The single point of contact for agents and web UIs to interface with all KoreData services.
+The execution hub for KoreData services, unified browser search and saved searches.
 
 ## Purpose
 Provide a unified API gateway that routes requests to KoreFeed, KoreReference, and KoreLibrary.
@@ -22,7 +22,14 @@ Port 29603. KoreStack starts it with the other KoreData services. KoreAgent call
 
 ## Research and evidence
 
-Use `koredata_search` for a single lookup, `koredata_search_recent` for a precise feed window and `koredata_savedsearch_run` for stored filters. Cross-domain searches combine ranked lists using weighted reciprocal rank fusion. A source's native scores are meaningful within its own index. Repeated sources and domains receive diminishing weight during selection.
+`koredata_search` remains an API operation, not an agent tool. Agent2 and AgentLab
+route individual lookups to the specialist categories. Gateway-hosted helpers
+declare their specialist `category`, including `koredata_search_recent` under
+KoreFeed. KoreResearch offers compound research and full-text retrieval by
+artifact reference. KoreSavedSearch lists and runs existing named searches.
+The browser and scheduled workflows keep their existing endpoints.
+
+Cross-domain searches combine ranked lists using weighted reciprocal rank fusion. A source's native scores are meaningful within its own index. Repeated sources and domains receive diminishing weight during selection.
 
 `koredata_research` takes one to four focused keyword queries. The gateway runs them concurrently, follows up to two leads and reads up to five sources. These budgets apply per invocation. Set `expansion_budget=0` for only the supplied queries. Omitting `domains` allows graph discovery with the default budget. Explicit scopes stay within the supplied domains and require a text source. Use `intent="recent"` for freshness or `intent="background"` to favour attributable passages and reference material.
 

@@ -6,7 +6,7 @@
         {
             "name": "korelibrary",
             "purpose": "Search local books and cited passages by text or metadata. Review collection coverage and editions.",
-            "selection_description": "Search local books and cited passages by text or metadata. Review collection coverage and editions.",
+            "selection_description": "Search the local library for books, editions and publications. Browse its index, find quotations or cited passages, read book text by ID and offset, or review collection coverage.",
             "tools": [
                 {
                     "name": "korelibrary_search",

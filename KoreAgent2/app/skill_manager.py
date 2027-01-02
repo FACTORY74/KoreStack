@@ -81,6 +81,7 @@ class SkillManager:
             "name":       name,
             "service":    service,
             "skill_name": skill_name,
+            "category":   str(raw.get("category") or skill_name).strip(),
             "purpose":    str(raw.get("purpose") or "").strip(),
             "parameters": parameters,
             "invoke_url": invoke_url,

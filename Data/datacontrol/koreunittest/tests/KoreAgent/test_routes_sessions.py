@@ -1,5 +1,7 @@
 """Regression coverage for immediate session slash commands."""
+import json
 import os
+import queue
 import sys
 import threading
 import unittest
@@ -29,6 +31,7 @@ class SessionRoutes(unittest.TestCase):
         self.events = events
         self.finished = finished
         self.submit = kc_submit_prompt
+        self.queues = {}
         register_session_routes(
             app,
             config_getter=lambda: SimpleNamespace(),
@@ -42,9 +45,9 @@ class SessionRoutes(unittest.TestCase):
             create_session_context=lambda **_kwargs: SimpleNamespace(clear=Mock()),
             clear_session_working_data=Mock(),
             push_log_line=Mock(),
-            run_queues={},
+            run_queues=self.queues,
             run_queues_lock=threading.Lock(),
-            sse=lambda value: value,
+            sse=lambda value: f"data: {json.dumps(value)}\n\n",
             delete_session_state=Mock(),
             kc_save_turn=Mock(),
             get_session_turns=self.turns,
@@ -57,6 +60,23 @@ class SessionRoutes(unittest.TestCase):
         )
 
         self.client = TestClient(app)
+
+    def test_live_and_saved_replies_render_only_on_request(self):
+        text = "* **First:** *item*\n* `second`\n\n<b>literal</b>"
+        self.turns.return_value = [{"role": role, "content": text} for role in ("user", "assistant")]
+        path = "/sessions/test-session/history"
+        user, reply = self.client.get(path + "?render=true").json()["turns"]
+        self.assertNotIn("markup", user)
+        self.assertIn("<li><strong>First:</strong> <em>item</em></li>", reply["markup"])
+        self.assertIn("&lt;b&gt;literal&lt;/b&gt;", reply["markup"])
+        self.assertNotIn("markup", self.client.get(path).json()["turns"][1])
+        self.queues["live"] = queue.Queue()
+        self.queues["live"].put({"type": "response", "response": text})
+        self.queues["live"].put(None)
+        stream = self.client.get("/runs/live/stream?render=true")
+        event = json.loads(stream.text.splitlines()[0].removeprefix("data: "))
+        self.assertEqual(event["response"], text)
+        self.assertEqual(event["markup"], reply["markup"])
 
     def test_slash_prompt_executes_without_korechat_queue_or_llm(self):
         response = self.client.post("/sessions/test-session/prompt", json={"prompt": "/version"})

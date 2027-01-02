@@ -6,7 +6,7 @@
         {
             "name": "koregraph",
             "purpose": "Search concept vocabulary and explore relationships by name or ID.",
-            "selection_description": "Search concept vocabulary and explore relationships by name or ID.",
+            "selection_description": "Search the local graph vocabulary and explore recorded relationships between entities or concepts by name or ID.",
             "tools": [
                 {
                     "name": "graph_connection_search_vocab",

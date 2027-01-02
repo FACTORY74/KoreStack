@@ -56,15 +56,16 @@ class ArtifactRefTests(unittest.IsolatedAsyncioTestCase):
             path = SERVICE_ROOT.parent / name / "skill_registration.json"
             for skill in json.loads(path.read_text(encoding="utf-8"))["skills"]:
                 skills[skill["name"]] = {tool["name"]: tool for tool in skill["tools"]}
-        search = skills["koredatagateway"]["koredata_search"]
+        self.assertFalse(any("koredata_search" in tools for tools in skills.values()))
+        search = skills["koreresearch"]["koredata_research"]
         props = search["parameters"]["properties"]
         self.assertEqual(list(server.SEARCH_DOMAINS), props["domains"]["items"]["enum"])
         self.assertTrue(all(prop.get("description") for prop in props.values()))
-        self.assertIn("koredata_get_full_text", skills["koredatagateway"])
+        self.assertIn("koredata_get_full_text", skills["koreresearch"])
         self.assertIn("koredata_update_library_book", skills["korelibrary_edit"])
         self.assertIn("graph_connection_delete", skills["koregraph_edit"])
         self.assertFalse(set(skills["koregraph"]) & set(skills["koregraph_edit"]))
-        self.assertFalse(set(skills["koredatagateway"]) & set(skills["korelibrary_edit"]))
+        self.assertFalse(set(skills["koreresearch"]) & set(skills["korelibrary_edit"]))
 
     def test_search_tools_keep_evidence_and_failure_metadata_without_duplicate_rows(self) -> None:
         rows = [

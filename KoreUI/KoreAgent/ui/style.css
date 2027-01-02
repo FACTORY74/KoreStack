@@ -348,6 +348,30 @@ body.splitter-drag-h { user-select: none; cursor: row-resize; }
     background:    rgba(74, 222, 128, 0.05);
 }
 
+.chat-msg .msg-text.reply-markdown {
+    white-space: normal;
+    min-width: 0;
+}
+.kcui-panel-body--nowrap .msg-text.reply-markdown { white-space: nowrap; }
+.reply-markdown :is(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6, .kcui-table-wrap) {
+    margin: 0.65em 0;
+}
+.reply-markdown :is(ul, ol) { padding-left: 2em; }
+.reply-markdown li + li { margin-top: 0.35em; }
+.reply-markdown > :first-child { margin-top: 0; }
+.reply-markdown > :last-child { margin-bottom: 0; }
+.reply-markdown blockquote {
+    border-left: 2px solid var(--border-2);
+    padding-left: 1em;
+    color: var(--text-2);
+}
+.reply-markdown :is(code, pre) {
+    font-family: var(--kcui-font-code);
+    background: var(--bg);
+}
+.reply-markdown pre { padding: 0.65em; overflow: auto; }
+.reply-markdown a[href] { color: var(--info); }
+
 .chat-msg .msg-meta {
     font-size: 10px;
     font-family: var(--font-mono);

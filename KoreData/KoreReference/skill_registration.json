@@ -6,7 +6,7 @@
         {
             "name": "korereference",
             "purpose": "Find or read full local reference articles by title.",
-            "selection_description": "Find or read full local reference articles by title.",
+            "selection_description": "Find or read encyclopaedic background and named articles in the local reference collection. Use for reference lookups, not live verification or general knowledge that needs no source.",
             "tools": [
                 {
                     "name": "korereference_search",

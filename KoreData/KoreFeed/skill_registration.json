@@ -6,7 +6,7 @@
         {
             "name": "korefeed",
             "purpose": "Search or browse locally collected feed articles, optionally within one feed domain.",
-            "selection_description": "Search or browse locally collected feed articles, optionally within one feed domain.",
+            "selection_description": "Find news and current events in locally collected RSS feeds. Search or browse articles by subject, feed domain or recent time window, or read a complete feed entry. Not for running a named saved search or browsing a live site.",
             "tools": [
                 {
                     "name": "korefeed_search",

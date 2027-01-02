@@ -6,7 +6,7 @@
         {
             "name": "korescrape",
             "purpose": "Find archived web captures and search or retrieve their text chunks.",
-            "selection_description": "Find archived web captures and search or retrieve their text chunks.",
+            "selection_description": "Find previously captured websites, search archived pages and retrieve KoreScrape text chunks by ID. Not for fetching current live pages.",
             "tools": [
                 {
                     "name": "korescrape_captures_list",

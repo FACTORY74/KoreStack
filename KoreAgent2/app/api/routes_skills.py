@@ -223,7 +223,8 @@ def register_skills_routes(
         from web_tools_state import unavailable_web_tools
         hidden = unavailable_web_tools(get_web_skills_enabled())
         for registered in skill_manager.list_tools():
-            if (registered.get("transport") != "http" or registered.get("skill_name") == "Tool Selection"):
+            category = registered.get("category") or registered.get("skill_name")
+            if registered.get("transport") != "http" or category in {"Tool Selection", "koredatagateway"}:
                 continue
             tool_name = str(registered.get("name") or "").strip()
             if tool_name in hidden:
@@ -238,7 +239,7 @@ def register_skills_routes(
                 {
                     "tool_name": tool_name,
                     "function_signature": f"{tool_name}(...)",
-                    "skill_name": str(registered.get("skill_name") or ""),
+                    "skill_name": str(category or ""),
                     "purpose": str(registered.get("purpose") or ""),
                     "description": str(registered.get("purpose") or ""),
                     "origin": "registered",

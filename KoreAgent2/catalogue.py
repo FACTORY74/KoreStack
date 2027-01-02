@@ -32,13 +32,20 @@ class Catalogue:
         # The lab supplies a frozen snapshot from the running agent.
         if registered_skills is None:
             registered_skills = skill_manager.list_skills()
+        # A gateway can host a specialist's operations without becoming another
+        # decision question. Only registered categories supply selection criteria.
+        registered = {}
         for skill in registered_skills:
-            if skill["name"] == "Tool Selection":
+            for tool in skill["tools"]:
+                if tool["transport"] == "http" and tool["name"] not in hidden:
+                    registered.setdefault(tool.get("category") or skill["name"], []).append(tool)
+        for skill in registered_skills:
+            if skill["name"] in {"Tool Selection", "koredatagateway"}:
                 continue
             definitions = [
                 dict(type="function", function=dict(name=t["name"], description=_registered_tool_description(t),
                                                      parameters=t["parameters"]))
-                for t in skill["tools"] if t["transport"] == "http" and t["name"] not in hidden
+                for t in registered.get(skill["name"], [])
             ]
             self.add(skill["name"], skill["selection_description"], definitions)
 

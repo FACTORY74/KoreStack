@@ -61,17 +61,12 @@ COMMONUI_ASSETS = Path(os.environ.get('KORE_UIELEMENTS_ASSETS_DIR', str(BASE_DIR
 if not COMMONUI_ASSETS.exists():
     COMMONUI_ASSETS = STATIC / 'shared'
 DATA_DIR = Path(os.environ.get('KOREDOCS_DATA_DIR', str(get_datauser_root()))).resolve()
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONTROL_DIR = Path(os.environ.get('KOREDOCS_CONTROL_DIR', str(get_suite_datacontrol_dir() / 'koredocs')))
-CONTROL_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = CONTROL_DIR / 'korefile.db'
-LOG_PATH = get_service_log_path('koredocs')
-LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 API_TOKEN = os.environ.get('KOREDOCS_API_TOKEN')
 ALLOWED_EXTENSIONS = frozenset({'.koredoc', '.koresheet', '.korediag'})
 TEXTEDIT_MAX_BYTES = 4 * 1024 * 1024
 
-korefile.configure(DATA_DIR, DB_PATH)
 (STATIC / 'korefile' / 'js').mkdir(parents=True, exist_ok=True)
 
 
@@ -81,6 +76,8 @@ def setup_logging() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Importing a route must not redirect another caller's KoreFile workspace.
+    korefile.configure(DATA_DIR, DB_PATH)
     korefile.init_db()
     from KoreCommon.skill_registration import start_manifest_registration
     start_manifest_registration(
@@ -141,8 +138,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     setup_logging()
-    logging.getLogger(__name__).info('KoreDocs starting data=%s db=%s log=%s', DATA_DIR, DB_PATH, LOG_PATH)
-    korefile.init_db()
+    logging.getLogger(__name__).info('KoreDocs starting data=%s db=%s log=%s', DATA_DIR, DB_PATH, get_service_log_path('koredocs'))
 
     def startup_report(host: str, port: int, stream=None) -> None:
         stream = stream or sys.stdout

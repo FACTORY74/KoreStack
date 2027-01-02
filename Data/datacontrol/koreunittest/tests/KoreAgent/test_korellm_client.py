@@ -15,12 +15,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
+APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 import korellm_client as client
-from agent.tool_runtime.loop import run_tool_loop
 from input_layer.routes_status import register_status_routes
 from utils.runtime_logger import SessionLogger
 
@@ -61,7 +60,7 @@ class HubTests(unittest.TestCase):
         self.assertEqual((data["tools"], data["messages"], data["options"]["num_ctx"]), (tools, [message], 512))
         self.assertEqual((tokens, result.tool_calls, result.prompt_tokens), (["hi"], message["tool_calls"], 12))
 
-    def test_reports_go_to_current_run_only_and_leave_round_notes(self):
+    def test_reports_go_to_current_run_only(self):
         root = Path(f"agent-log-test-{uuid4().hex}")
         service, run = root / "service.txt", root / "run.txt"
         self.addCleanup(root.rmdir)
@@ -75,21 +74,15 @@ class HubTests(unittest.TestCase):
         ]
         with SessionLogger(service) as default:
             client.register_llm_call_logger(default.log_to_current_session)
-            with SessionLogger(run) as logger:
+            with SessionLogger(run):
                 result = Context().run(client.infer, "generate", prompt="test")
                 self.assertEqual(result, {"call_id": 1, "response": "ok"})
-                answer, *_ = run_tool_loop(
-                    config=SimpleNamespace(resolved_model="chat", max_iterations=2, num_ctx=8192, skills_payload={}),
-                    messages=[{"role": "user", "content": "hi"}], context_map=[], user_prompt="hi",
-                    tool_defs=[], catalog_gates={}, active_tool_names=set(), logger=logger, quiet=True,
-                    call_llm_chat=client.call_llm_chat, stop_requested=lambda: False, clear_stop=lambda: None,
-                )
+                answer = client.call_llm_chat([{"role": "user", "content": "hi"}]).response
             client.log_to_session("after run")
         self.assertEqual(answer, "hosted answer")
         self.assertNotIn("timeout", json.loads(self.http.call_args.args[0].data))
         self.assertEqual(service.read_text(encoding="utf-8"), "outside run\nafter run\n")
         text = run.read_text(encoding="utf-8")
-        self.assertIn("TOOL ROUND 1", text)
         self.assertIn(report, text)
         self.assertEqual((text.count("hosted thinking"), text.count("hosted answer")), (1, 1))
 
@@ -118,7 +111,7 @@ class HubTests(unittest.TestCase):
         self.assertEqual(client.generate("generate"), "ok")
         data = json.loads(self.http.call_args.args[0].data)
         self.assertIs(data["include_log"], True)
-        self.assertEqual((data["kind"], data["source"], data["priority"]), ("generate", "KoreAgent", 1))
+        self.assertEqual((data["kind"], data["source"], data["priority"]), ("generate", "KoreAgent2", 1))
         for message, callback in (("offline", None), ("failed", str), ("without a result", str)):
             with self.assertRaisesRegex(RuntimeError, message):
                 client.call_llm_chat([], on_token=callback)

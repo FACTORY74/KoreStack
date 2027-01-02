@@ -1,6 +1,7 @@
 """Offline turn checks and an opt-in live decision-model prompt suite."""
 import os
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from dataclasses import dataclass
@@ -22,6 +23,24 @@ APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 
 
 class StandaloneAgentTests(unittest.TestCase):
+    def test_local_discovery_ignores_retired_copies_but_keeps_new_cases(self):
+        from KoreUnitTest import service
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(service, "TESTS_DIR", Path(directory)):
+            area = service.TESTS_DIR / "KoreAgent"
+            area.mkdir()
+            previous = area / "test_persistent_tasks.py"
+            previous.write_text('sys.path.insert(0, str(ROOT / "KoreAgent" / "app"))', encoding="utf-8")
+            local = area / "test_custom_agent.py"
+            local.write_text('sys.path.insert(0, str(ROOT / "KoreAgent2" / "app"))', encoding="utf-8")
+            (area / "test_agent2.py").touch()
+            paths = {case["path"] for case in service.cases()}
+            self.assertNotIn(previous, paths)
+            self.assertTrue(previous.exists())
+            self.assertIn(local, paths)
+            self.assertIn(Path(__file__).resolve(), paths)
+            self.assertNotIn(area / "test_agent2.py", paths)
+
     def test_local_skills_resolve_inside_agent2(self):
         from skill_executor import execute_tool_call
 

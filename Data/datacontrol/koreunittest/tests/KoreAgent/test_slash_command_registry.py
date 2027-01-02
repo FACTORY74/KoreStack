@@ -18,7 +18,7 @@ import sys
 import os
 from pathlib import Path
 
-sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"))
+sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"))
 
 from input_layer import slash_commands
 

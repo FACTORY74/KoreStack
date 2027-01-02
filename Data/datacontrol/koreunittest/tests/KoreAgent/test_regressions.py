@@ -9,11 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-CODE_DIR = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
+CODE_DIR = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 sys.path.insert(0, str(CODE_DIR))
 
-from agent.tool_runtime import loop as tool_loop_module
-from agent.orchestration.planning import Decisions
 from agent.orchestration.history import ConversationHistory
 from input_layer import koreconv_input
 from sessions.runtime import bind_session, get_active_session_id
@@ -24,7 +22,6 @@ from working_data import (
 )
 from system_skills.FileAccess.file_access_skill import file_read, folder_create
 from system_skills.SystemInfo.system_info_skill import get_system_info_string
-from agent.tool_runtime.loop import _derive_auto_working_data_key
 from agent.tool_runtime.recovery import normalize_tool_request
 from conversation_state import decode_background_context, encode_background_context
 from skill_executor import execute_tool_call
@@ -37,7 +34,6 @@ from system_skills.WorkingData.collections.service import (
     dataset_filter, dataset_get, dataset_inspect, dataset_list, dataset_rename, dataset_save,
     dataset_write_koredoc, get_persisted_collections_payload, restore_persisted_datasets,
 )
-from tool_result import ToolCallResult
 from KoreCommon.skill_registration import _build_registration, register_manifest
 from skill_manager import SkillManager
 from KoreLiveWeb.app.web_fetch import fetch_page_text
@@ -54,157 +50,13 @@ class RegressionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.enterContext(patch.dict(os.environ, KORE_SUITE_DATAUSER=tmp.name))
-        self.enterContext(patch("KoreCommon.datauser_fs.get_datauser_root", return_value=self.root))
+        self.enterContext(patch("KoreFile.filesystem.get_datauser_root", return_value=self.root))
+        self.enterContext(patch("system_skills.FileAccess.file_access_skill.get_file_cwd", return_value=""))
         self.enterContext(patch("KoreDocs.app.documents.korefile.service.list_files", return_value=[]))
         self.enterContext(patch.object(datasets_store, "_DB_PATH", self.root / "datasets.db"))
         self.enterContext(patch.object(datasets_module, "_SESSION_DATASETS", {}))
         datasets_store.init_db()
         self.addCleanup(working_data_clear, "test_session")
-
-    def test_graph_write_guard_forces_tool_call_for_printed_triples(self) -> None:
-        calls: list[tuple[str, dict]] = []
-
-        class _DummyLogger:
-
-            def log(self, _message: str='') -> None:
-                pass
-
-            def log_file_only(self, _message: str='') -> None:
-                pass
-
-            def log_section(self, _title: str) -> None:
-                pass
-
-            def log_section_file_only(self, _title: str) -> None:
-                pass
-
-        class _FakeResult:
-
-            def __init__(self, response: str, tool_calls: list | None=None) -> None:
-                self.response = response
-                self.message = {'content': response}
-                self.finish_reason = 'tool_calls' if tool_calls else 'stop'
-                self.prompt_tokens = 10
-                self.completion_tokens = 5
-                self.tokens_per_second = 1.0
-                self.tool_calls = tool_calls or []
-        responses = [
-            _FakeResult('[["A", "reports_to", "B"]]'),
-            _FakeResult('{"complete":false,"issues":["Only printed"],"next_action":"Submit the edit"}'),
-            _FakeResult('', [{'function': {
-                'name': 'graph_connection_create_many',
-                'arguments': {'connections': [{'start': 'A', 'connection': 'reports_to', 'end': 'B'}]},
-            }}]),
-            _FakeResult('Added to graph.'),
-            _FakeResult('{"complete":true,"issues":[],"next_action":""}'),
-        ]
-
-        def fake_call_llm_chat(**_kwargs):
-            return responses.pop(0)
-
-        def fake_execute_tool_call(func_name, arguments, *_args):
-            calls.append((func_name, arguments))
-            return ToolCallResult(tool=func_name, function=func_name, module='mcp_client', arguments=arguments, result={'accepted': 1, 'errors': []})
-        config = SimpleNamespace(resolved_model='test-model', max_iterations=3, num_ctx=8192, skills_payload={'skills': []})
-        tool_defs = [{'type': 'function', 'function': {'name': 'graph_connection_create_many', 'description': 'Create graph connections', 'parameters': {'type': 'object', 'properties': {}}}}]
-        messages = [{'role': 'system', 'content': 'system'}, {'role': 'user', 'content': 'add these triples to the graph'}]
-        context_map = [{'round': 0, 'role': 'sys', 'label': 'system', 'chars': 6, 'auto_key': None, 'msg_idx': 0}, {'round': 0, 'role': 'user', 'label': 'prompt', 'chars': 32, 'auto_key': None, 'msg_idx': 1}]
-        with patch.object(tool_loop_module, 'execute_tool_call', side_effect=fake_execute_tool_call):
-            final_response, _prompt_tokens, _completion_tokens, run_success, _tps, tool_outputs = tool_loop_module.run_tool_loop(config=config, messages=messages, tool_defs=tool_defs, catalog_gates={}, context_map=context_map, user_prompt='add these triples to the graph', decisions=Decisions(fake_call_llm_chat,config,lambda _:None), logger=_DummyLogger(), quiet=True, call_llm_chat=fake_call_llm_chat, stop_requested=lambda: False, clear_stop=lambda: None)
-        self.assertTrue(run_success)
-        self.assertEqual(final_response, 'Added to graph.')
-        self.assertEqual(len(tool_outputs), 1)
-        self.assertEqual(calls[0][0], 'graph_connection_create_many')
-        self.assertEqual(calls[0][1], {'connections': [{'start': 'A', 'connection': 'reports_to', 'end': 'B'}]})
-
-    def test_tool_limit_synthesis_preserves_requested_json_schema(self) -> None:
-        class _DummyLogger:
-
-            def log(self, _message: str='') -> None:
-                pass
-
-            def log_file_only(self, _message: str='') -> None:
-                pass
-
-            def log_section(self, _title: str) -> None:
-                pass
-
-            def log_section_file_only(self, _title: str) -> None:
-                pass
-
-        class _FakeResult:
-
-            def __init__(self, response: str, tool_calls: list | None=None) -> None:
-                self.response = response
-                self.message = {'content': response}
-                self.finish_reason = 'tool_calls' if tool_calls else 'stop'
-                self.prompt_tokens = 10
-                self.completion_tokens = 5
-                self.tokens_per_second = 1.0
-                self.tool_calls = tool_calls or []
-
-        tool_call = {
-            'id': 'call-1',
-            'type': 'function',
-            'function': {'name': 'probe_tool', 'arguments': '{}'},
-        }
-        responses = [
-            _FakeResult('', [tool_call]),
-            _FakeResult('{"status":"continue","summary":"One step done","next_action":"Continue"}'),
-        ]
-        requests = []
-
-        def fake_call_llm_chat(**kwargs):
-            requests.append([dict(message) for message in kwargs['messages']])
-            return responses.pop(0)
-
-        def fake_execute_tool_call(func_name, arguments, *_args):
-            return ToolCallResult(
-                tool=func_name,
-                function=func_name,
-                module='test',
-                arguments=arguments,
-                result={'ok': True},
-            )
-
-        config = SimpleNamespace(
-            resolved_model='test-model',
-            max_iterations=2,
-            num_ctx=8192,
-            skills_payload={'skills': []},
-        )
-        tool_defs = [{
-            'type': 'function',
-            'function': {'name': 'probe_tool', 'description': 'Probe', 'parameters': {'type': 'object'}},
-        }]
-        messages = [
-            {'role': 'system', 'content': 'system'},
-            {'role': 'user', 'content': 'Return a task checkpoint as JSON.'},
-        ]
-        context_map = [
-            {'round': 0, 'role': 'sys', 'label': 'system', 'chars': 6, 'auto_key': None, 'msg_idx': 0},
-            {'round': 0, 'role': 'user', 'label': 'prompt', 'chars': 38, 'auto_key': None, 'msg_idx': 1},
-        ]
-
-        with patch.object(tool_loop_module, 'execute_tool_call', side_effect=fake_execute_tool_call):
-            final_response, _, _, successful, _, _ = tool_loop_module.run_tool_loop(
-                config=config,
-                messages=messages,
-                tool_defs=tool_defs,
-                catalog_gates={},
-                context_map=context_map,
-                user_prompt='Return a task checkpoint as JSON.',
-                logger=_DummyLogger(),
-                quiet=True,
-                call_llm_chat=fake_call_llm_chat,
-                stop_requested=lambda: False,
-                clear_stop=lambda: None,
-            )
-
-        self.assertTrue(successful)
-        self.assertIn('"status":"continue"', final_response)
-        self.assertIn('Follow the exact output format or schema', requests[1][-1]['content'])
-        self.assertIn('return the required JSON fields', requests[1][-1]['content'])
 
     def test_execute_tool_call_runs_datetime(self) -> None:
         result = execute_tool_call(tool_name='get_datetime_data', arguments={}, skills_payload=self.skills_payload)
@@ -358,15 +210,10 @@ class RegressionTests(unittest.TestCase):
     def test_dataset_write_koredoc_writes_real_dataset_rows(self) -> None:
         session_id = 'dataset_export'
         dataset_save('drone_test_raw_5', [{'id': 4037, 'title': 'Real story alpha', 'source': 'AP', 'snippet': 'Alpha snippet', 'url': 'https://example.com/a'}, {'id': 4463, 'title': 'Real story beta', 'source': 'UKDJ', 'snippet': 'Beta snippet', 'url': 'https://example.com/b'}], source_tool='koredata_search', session_id=session_id)
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            data_dir = tmp_root / 'data'
-            data_dir.mkdir(parents=True, exist_ok=True)
-            with patch("KoreCommon.datauser_fs.get_datauser_root", return_value=data_dir):
-                result = dataset_write_koredoc('drone_test_raw_5', 'feeds2', session_id=session_id)
-            exported = data_dir / 'feeds2' / 'drone_test_raw_5.koredoc'
-            self.assertTrue(exported.exists())
-            content = exported.read_text(encoding='utf-8')
+        result = dataset_write_koredoc('drone_test_raw_5', 'feeds2', session_id=session_id)
+        exported = self.root / 'feeds2' / 'drone_test_raw_5.koredoc'
+        self.assertTrue(exported.exists())
+        content = exported.read_text(encoding='utf-8')
         self.assertIn("Exported dataset 'drone_test_raw_5' records 1-2 of 2", result)
         self.assertIn("KoreDocs document 'drone_test_raw_5.koredoc'", result)
         self.assertIn("at 'feeds2/drone_test_raw_5.koredoc'", result)
@@ -393,32 +240,6 @@ class RegressionTests(unittest.TestCase):
                       '{"ok":false,"error":"missing"}', {"ok":False}):
             self.assertTrue(_is_skill_error(value))
         self.assertFalse(_is_skill_error('{"ok":true,"error":""}'))
-
-    def test_mixed_duplicate_reads_are_paired_and_write_allows_reread(self):
-        def request(i, path, name="file_read"):
-            return {"id": str(i), "function": {"name": name, "arguments": {"path": path}}}
-        rounds = [[request(1, "a")], [request(2, "b")], [request(3, "a"), request(4, "c")],
-                  [request(5, "a", "file_write"), request(6, "a")], []]
-        replies = [SimpleNamespace(response="" if calls else "done", tool_calls=calls, message={},
-                                   finish_reason="tool_calls" if calls else "stop", prompt_tokens=1,
-                                   completion_tokens=1, tokens_per_second=1.) for calls in rounds]
-        messages = [{"role": "user", "content": "test"}]
-        def execute(name, args, *_):
-            return ToolCallResult(name, name, "", args, "ok")
-        config = SimpleNamespace(resolved_model="test", max_iterations=5, num_ctx=8192, skills_payload={"skills": []})
-        with patch.object(tool_loop_module, "execute_tool_call", side_effect=execute) as run:
-            tool_loop_module.run_tool_loop(
-                config=config, messages=messages, tool_defs=[], catalog_gates={}, context_map=[],
-                user_prompt="test", logger=Mock(), quiet=True, call_llm_chat=Mock(side_effect=replies),
-                stop_requested=lambda: False, clear_stop=lambda: None)
-        self.assertEqual([c.args[1]["path"] for c in run.call_args_list], ["a", "b", "c", "a", "a"])
-        results = [m for m in messages if m["role"] == "tool"]
-        self.assertEqual([m["tool_call_id"] for m in results], list("123456"))
-        self.assertIn("Duplicate", results[2]["content"])
-
-    def test_repeated_turns_keep_distinct_result_keys(self):
-        keys = {_derive_auto_working_data_key("fetch_page_text", {}, 1, 1) for _ in range(2)}
-        self.assertEqual(len(keys), 2)
 
     def test_rank_and_expand_preserve_selection_boundaries(self):
         rows = [{"score": i, "artifact_ref": str(i)} for i in range(35)]
@@ -456,24 +277,6 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(expanded_payload['records'][1]['body'], 'Full reference body')
         manifest = json.loads(dataset_inspect('drone_test_fulltext', session_id=session_id))
         self.assertEqual(manifest['source_tool'], 'dataset_expand_full_text')
-
-    def test_document_review_distinguishes_examples_from_incomplete_records(self):
-        from agent.orchestration.planning import document_review
-
-        content = "### Record 1\nThis is a sample snippet."
-        with tempfile.TemporaryDirectory() as tmp, patch("KoreCommon.datauser_fs.get_datauser_root", return_value=Path(tmp)):
-            for issue in ("Missing records", ""):
-                token = document_review.set(lambda path, text: issue)
-                try:
-                    result = file_write("test.koredoc", content)
-                    self.assertEqual(result.startswith("Error:"), bool(issue))
-                    self.assertEqual((Path(tmp) / "test.koredoc").exists(), not issue)
-                finally:
-                    document_review.reset(token)
-
-    def test_dataset_get_uses_deterministic_scratch_key(self) -> None:
-        key = _derive_auto_working_data_key('working_data_get', {'name': 'drone_test_raw_5', 'offset': 20, 'limit': 10, 'fields': ['id', 'title']}, 7, 1)
-        self.assertEqual(key, '_working_data_get_drone_test_raw_5_o20_l10_fid_title')
 
     def test_auto_route_tool_result_saves_record_collections_as_dataset(self) -> None:
         session_id = 'dataset_auto'

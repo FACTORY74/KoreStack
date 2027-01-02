@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +11,30 @@ from KoreTest2 import service
 
 
 class KoreTest2ServiceTests(unittest.TestCase):
+    def test_prompt_stream_and_cleanup_use_agent2(self):
+        urls = {"koreagent": "http://old/", "koreagent2": "http://new:39022/"}
+        replies = [
+            io.BytesIO(b'{"run_id":"abc"}'),
+            io.BytesIO(b'data: {"type":"response","response":"hello"}\ndata: {"type":"done"}\n'),
+            io.BytesIO(b'{"ok":true}'),
+        ]
+        with patch.object(service, "get_suite_urls_map", return_value=urls), patch.object(
+            service.urllib.request, "urlopen", side_effect=replies
+        ) as http:
+            self.assertEqual(service._invoke(["Hi"], 10, [])["response"], "hello")
+        post, stream, delete = [call.args[0] for call in http.call_args_list]
+        self.assertTrue(post.full_url.startswith("http://new:39022/api/sessions/koretest2_"))
+        self.assertEqual(json.loads(post.data), {"prompt": "Hi", "agent_version": 2})
+        self.assertEqual(stream.full_url, "http://new:39022/api/runs/abc/stream")
+        self.assertEqual(delete.get_method(), "DELETE")
+        self.assertEqual(delete.full_url + "/prompt", post.full_url)
+
+    def test_disabled_agent2_does_not_start_or_fall_back(self):
+        with patch.object(service, "get_suite_urls_map", return_value={"koreagent": "http://old/"}):
+            with self.assertRaisesRegex(RuntimeError, "KoreAgent2"):
+                service.start_session()
+            self.assertFalse(service._ACTIVE)
+
     def test_discovers_one_case_per_file(self) -> None:
         with TemporaryDirectory() as temp_dir:
             cases_dir = Path(temp_dir)
@@ -79,7 +105,7 @@ class KoreTest2ServiceTests(unittest.TestCase):
             datauser = Path(temp_dir)
             path = datauser / "report.csv"
             path.write_text("Name,Score\nAlice,10\n", encoding="utf-8")
-            with patch.object(service, "get_suite_datauser_dir", return_value=datauser):
+            with patch("KoreFile.filesystem.get_datauser_root", return_value=datauser):
                 result = service._check_csv_artifact({
                     "path": "report.csv",
                     "header": ["Name", "Score"],

@@ -1,37 +1,33 @@
 # KoreCron
 
-KoreCron is the scheduler of the suite. It sends prompts to KoreAgent at scheduled times and triggers KoreTest2 runs, so recurring work and per-build testing happen without an operator.
+KoreCron schedules KoreUnitTest, KoreTest2 and saved KoreAgentNetwork workflows.
+It dispatches each trigger on a worker thread, so a long test run does not
+delay other schedules. Manual runs do not advance the next scheduled run.
 
-## Role in the suite
+## Results
 
-- **Cron prompts**: named prompts with a schedule. When due, KoreCron opens a fresh KoreChat conversation, hands the prompt to KoreAgent, waits for the reply, and records the outcome.
-- **Test runs**: schedule definitions that `POST` to KoreTest2 `/api/sessions`.
-- It only calls other services; it holds no model or test logic itself.
+- Test jobs start a session with `POST /api/sessions`, then poll the runner's
+  `/status` for the same build every five seconds for up to 75 minutes.
+  Success requires a nonempty build with every test passed. Counts include
+  earlier results for that build, not just cases run in this session.
+  Failed or pending cases, a change of build, or a monitoring error prevent
+  success. KoreTest2 can leave cases pending after its one-hour budget;
+  the next session resumes outstanding work.
+- Network jobs require every returned block to complete.
 
-## Architecture
+Use `GET /api/triggers` to check `run_status` and `last_outcome`. Test
+outcomes include the build and pass, fail and pending counts when available.
+See the corresponding runner dashboard for individual failures.
 
-| Element | Role |
-|---|---|
-| Definition store | `cronprompts.json` in `<dataroot>/datacontrol/korecron` |
-| Scheduler | Computes next run times, persists `scheduler_state.json`, and appends `scheduler_run_history.json` |
-| Dispatcher | Resolves service URLs from the suite config and makes the HTTP calls |
-| Timeline | Last run shows the latest manual or scheduled start, including failed attempts. Manual runs do not change the next scheduled run. |
-
-## API
+## API and storage
 
 | Endpoint | Purpose |
 |---|---|
-| `GET/POST /api/cronprompts` | List and create prompt schedules |
-| `PUT/DELETE /api/cronprompts/{name}` | Update and delete |
-| `POST /api/cronprompts/{name}/clone`, `/run`, `/agent-resume` | Clone, run now, resume an agent run |
-| `GET/POST /api/test-runs`, `DELETE /api/test-runs/{id}` | Scheduled test runs, such as the KoreTest2 full run |
-| `GET /api/timeline` | Schedule timeline |
-| `/status`, `/ui` | Health and browser UI |
+| `GET /api/targets` | Available targets |
+| `GET/POST /api/triggers` | List or create triggers |
+| `PUT/DELETE /api/triggers/{trigger_id}` | Update or remove a trigger |
+| `POST /api/triggers/{trigger_id}/run` | Queue a manual run |
+| `/status`, `/ui` | Service status and browser UI |
 
-## Troubleshooting
-
-| Problem | What to check |
-|---|---|
-| A schedule never fires | The entry is enabled and its schedule text parses; see the timeline |
-| Prompt runs but no reply | KoreAgent and KoreChat are both healthy |
-| Test run does nothing | KoreTest2 is running; its session may find nothing new to run |
+The `datacontrol/korecron` directory under the data root holds `triggers.json`,
+`scheduler_state.json` and `scheduler_run_history.json` (last 50 attempts per trigger).

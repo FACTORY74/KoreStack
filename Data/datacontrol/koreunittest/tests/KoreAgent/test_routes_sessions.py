@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 ROOT = Path(os.environ["KORESTACK_ROOT"])
-APP_DIR = ROOT / "KoreAgent" / "app"
+APP_DIR = ROOT / "KoreAgent2" / "app"
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 

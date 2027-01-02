@@ -97,6 +97,10 @@ class LabTests(unittest.TestCase):
                 call = dict(function=dict(name=name, arguments=args))
                 schemas = cat.groups[case["skill"]]
                 self.assertTrue(execution.dispatch(case, [call], schemas)["verified"])
+                if name == "file_cd":
+                    pwd = execution.fixed_cases(cat, "file_pwd")[0]
+                    check = dict(function=dict(name="file_pwd", arguments={}))
+                    self.assertTrue(execution.dispatch(pwd, [check], cat.groups[pwd["skill"]])["verified"])
                 if name == "file_write":
                     args["content"] = "Wrong"
                     result = execution.dispatch(case, [call], schemas)

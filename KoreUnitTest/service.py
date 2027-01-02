@@ -71,7 +71,12 @@ def cases(*, include_local=True) -> list[dict]:
     suite = ROOT / "Data" / "datacontrol" / "koreunittest" / "tests"
     roots = (TESTS_DIR, suite) if include_local else (suite,)
     paths = {p.relative_to(base): p for base in roots for p in base.rglob("test_*.py")}
-    for _, path in sorted(paths.items()):
+    for relative, path in sorted(paths.items()):
+        # Older installations copied suite tests into local data. Do not revive
+        # retired Agent1 tests, or suppress local replacements targeting Agent2.
+        if (relative.parent == Path("KoreAgent") and not path.is_relative_to(suite)
+                and b'"KoreAgent" / "app"' in path.read_bytes()):
+            continue
         if path.stem in seen:
             raise ValueError(f"Duplicate test file name {path.stem}: {seen[path.stem]} and {path}")
         seen[path.stem] = path
@@ -225,6 +230,8 @@ def grid(page: int = 0) -> dict:
 
 
 def summary(build: str | None = None) -> dict:
+    # A worker finishing during this query must not mark an older snapshot final.
+    active = _ACTIVE
     selected = build or build_id()
     conn = _db()
     try:
@@ -245,7 +252,7 @@ def summary(build: str | None = None) -> dict:
     finished = len(statuses) - statuses.count("pending")
     return {
         "build_id":  selected,
-        "active":    _ACTIVE,
+        "active":    active,
         "total":     len(statuses),
         "passed":    passed,
         "failed":    statuses.count("failed") + statuses.count("error") + statuses.count("timeout"),

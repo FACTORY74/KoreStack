@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
+APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
@@ -31,7 +31,6 @@ class RuntimePolicyTests(unittest.TestCase):
     def tearDown(self) -> None:
         runtime_flags.set_sandbox_enabled(True)
         runtime_flags.set_web_skills_enabled(True)
-        runtime_flags.set_skill_guidance_enabled(False)
 
     def test_policy_snapshot_is_immutable_and_service_scoped(self) -> None:
         runtime_flags.set_sandbox_enabled(False)
@@ -86,7 +85,7 @@ class TaskQueueReliabilityTests(unittest.TestCase):
                 release_slow.wait(5)
 
             with patch.object(execution_queue, "_TIMEOUT_POLL_SECS", 0.01):
-                state_path = control_dir / "koreagent" / "task_queue.json"
+                state_path = control_dir / "koreagent2" / "task_queue.json"
                 queue = execution_queue.TaskQueue(state_path=state_path)
                 try:
                     self.assertTrue(queue.enqueue("slow", "api_chat", slow_task, timeout_seconds=0.02))

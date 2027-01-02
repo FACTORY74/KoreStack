@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
+APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
@@ -24,21 +24,7 @@ class FullTextWorkflowTests(unittest.TestCase):
     def tearDown(self) -> None:
         service.delete_session_datasets(self.session_id)
 
-    def test_local_research_requires_a_read_and_returned_links(self) -> None:
-        from agent.tool_runtime.guards import citation_problem
-        from tool_result import ToolCallResult
-
-        self.assertTrue(citation_problem([], "No tool used"))
-        url = "https://example.org/source"
-        calls = [ToolCallResult("koredata_research", "koredata_research", "", {}, {"results": [{"url": url}]})]
-        self.assertFalse(citation_problem(calls, f"[source]({url})"))
-        self.assertTrue(citation_problem(calls, "https://example.org/invented"))
-        self.assertTrue(citation_problem(calls, "Source name alone"))
-
-    def test_research_evidence_is_readable_and_counted_once(self) -> None:
-        from agent.tool_runtime.research_metrics import summarise_research
-        from tool_result import ToolCallResult
-
+    def test_research_evidence_is_readable(self) -> None:
         row = dict(artifact_ref="ref", title="Example", url="link", passage={"text": "evidence " * 90})
         payload = dict(results=[row], searches=[dict(status="ok", counts={"reference": 1})],
                        assessment=dict(covered=1, queries=2, uncovered=["gap"]))
@@ -47,13 +33,6 @@ class FullTextWorkflowTests(unittest.TestCase):
         self.assertIn("working_data_get", manifest)
         read = service.dataset_get("koredata_research_1", session_id=self.session_id)
         self.assertEqual(row["passage"], json.loads(read)["records"][0]["passage"])
-        calls = [ToolCallResult(name, name, "", {}, result) for name, result in
-                 (("koredata_research", payload), ("working_data_get", read))]
-        counts = summarise_research(calls)
-        self.assertEqual(1, counts["sources"])
-        self.assertEqual(2, counts["tools"])
-        self.assertEqual(1, counts["covered"])
-        self.assertNotIn("evidence", str(counts))
 
     def test_collection_retains_coverage_and_retrieved_evidence(self) -> None:
         rows = [{"domain": "feeds", "id": i, "title": "Story", "artifact_ref": str(i),

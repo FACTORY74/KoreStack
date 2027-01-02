@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"
+APP_ROOT = Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 

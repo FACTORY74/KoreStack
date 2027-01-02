@@ -4,7 +4,7 @@ KoreTest2 is the system-test subsystem. It runs prompts and commands against the
 
 ## Role in the suite
 
-- **Drives KoreAgent** with the prompts in each case through the same API users call.
+- **Drives KoreAgent2** through the `koreagent2` suite URL using version 2 sessions. There is no legacy agent fallback.
 - **Judges answers** with the System One model through KoreLLM's `POST /api/inference`.
 - **Triggered by KoreCron** with `POST /api/sessions`.
 - Companion to **KoreUnitTest**, which covers internal code rather than whole-stack behaviour.
@@ -16,7 +16,7 @@ A session runs only the cases with no result for the current build (`SUITE_VERSI
 ## Cases
 
 Each case is a JSON file in `<dataroot>/datacontrol/koretest2/cases`; the filename is its permanent ID. Cases are user data and can be edited freely.
-The filename prefix identifies the suite surface the case exercises. A plain prompt submitted through KoreAgent is a `KoreAgent_*` case; use a `KoreCode_*` case only when the case drives and verifies a KoreCode API or workflow.
+The filename prefix identifies the suite surface the case exercises. Plain prompts submitted through KoreAgent2 retain their `KoreAgent_*` case IDs; use a `KoreCode_*` case only when the case drives and verifies a KoreCode API or workflow.
 
 ```json
 {
@@ -46,5 +46,5 @@ A custom evaluator may name a Python `module` and `function` taking `(output, ca
 | Problem | What to check |
 |---|---|
 | Nothing runs | Every case already has a result for this build |
-| Judge errors | KoreAgent is up and its System One model is loaded |
+| Judge errors | KoreLLM is running with a decision model configured |
 | Cases missing | JSON files exist in the datacontrol cases folder |

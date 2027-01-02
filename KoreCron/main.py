@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import threading
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -137,13 +138,39 @@ def _finish_status(trigger: dict, *, error: str = "", detail: str = "") -> None:
         })
 
 
-def _record_run(trigger: dict, *, attempted_at: datetime, error: str = "") -> None:
+def _record_run(trigger: dict, *, attempted_at: datetime, error: str = "", detail: str = "") -> None:
     with HISTORY_LOCK:
         history = json.loads(RUN_HISTORY_FILE.read_text(encoding="utf-8")) if RUN_HISTORY_FILE.exists() else {}
         entries = history.get(trigger["id"], [])
-        entries.append({"attempted_at": attempted_at.isoformat(timespec="seconds"), "succeeded": not error, "error": error})
+        entries.append({"attempted_at": attempted_at.isoformat(timespec="seconds"), "succeeded": not error,
+                        "error": error, "detail": error or detail})
         history[trigger["id"]] = entries[-50:]
         _write(RUN_HISTORY_FILE, history)
+
+
+def _run_tests(service: str) -> str:
+    base = _service_url(service)
+    started = _http("POST", f"{base}/api/sessions")
+    if not started or not started.get("started") or not started.get("build_id"):
+        raise RuntimeError((started or {}).get("detail") or f"{service} did not confirm a test session.")
+
+    # KoreTest2 may use its full one-hour session budget before saving the last result.
+    deadline = time.monotonic() + 75 * 60
+    while time.monotonic() < deadline:
+        status = _http("GET", f"{base}/status")
+        if not status or not status.get("ok") or status.get("build_id") != started["build_id"]:
+            raise RuntimeError(f"{service} did not return status for {started['build_id']}.")
+        if status.get("active") is False:
+            total, passed, failed, pending = (status.get(k) for k in ("total", "passed", "failed", "pending"))
+            if not all(type(n) is int and n >= 0 for n in (total, passed, failed, pending)):
+                raise RuntimeError(f"{service} returned invalid result counts.")
+            detail = f"{service} {started['build_id']}: {passed}/{total} passed, {failed} failed, {pending} pending."
+            if not total or failed or pending or passed != total:
+                raise RuntimeError(detail)
+            return detail
+        if status.get("active") is not True or STOP.wait(5):
+            raise RuntimeError(f"Could not continue monitoring {service}.")
+    raise TimeoutError(f"{service} did not finish within 75 minutes.")
 
 
 def _fire(trigger: dict) -> str:
@@ -151,10 +178,7 @@ def _fire(trigger: dict) -> str:
     target = trigger.get("target")
     if target in ("system_test", "unit_test"):
         service = "koretest2" if target == "system_test" else "koreunittest"
-        started = _http("POST", f"{_service_url(service)}/api/sessions")
-        if not (started or {}).get("started"):
-            raise RuntimeError(str((started or {}).get("detail") or "A session is already running."))
-        return "Session started."
+        return _run_tests(service)
     if target == "network":
         network_id = urllib.parse.quote(str(trigger.get("network_id") or ""), safe="")
         run = _http("POST", f"{_service_url('koreagentnetwork')}/api/networks/{network_id}/run?scheduled=true", timeout=3600)
@@ -173,7 +197,7 @@ def _run(trigger: dict) -> None:
     try:
         detail = _fire(trigger)
         _finish_status(trigger, detail=detail)
-        _record_run(trigger, attempted_at=attempted_at)
+        _record_run(trigger, attempted_at=attempted_at, detail=detail)
     except Exception as error:
         _finish_status(trigger, error=str(error))
         _record_run(trigger, attempted_at=attempted_at, error=str(error))

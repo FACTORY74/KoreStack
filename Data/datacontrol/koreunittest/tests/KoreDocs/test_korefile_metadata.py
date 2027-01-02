@@ -51,6 +51,7 @@ class KoreFileMetadataTests(unittest.TestCase):
         import json
         from KoreDocs.app.api.routes_skills import _handlers
         created = _handlers()["koredocs_sheet_table_create"]("/Tables", "Numbers", ["Value"], [[42]])
+        self.assertTrue((self.root / "Tables" / "Numbers.koresheet").is_file())
         cells = json.loads(korefile.get_file(created["id"])["content"])["cells"]
         self.assertEqual(cells["A1"]["value"], "Value")
         self.assertEqual(cells["A2"]["value"], 42)
@@ -59,6 +60,7 @@ class KoreFileMetadataTests(unittest.TestCase):
         import json
         from KoreDocs.app.api.routes_skills import _handlers
         created = _handlers()["koredocs_sheet_compounding_schedule_create"]("/", "Schedule", 100, 0.1, 2)
+        self.assertTrue((self.root / "Schedule.koresheet").is_file())
         cells = json.loads(korefile.get_file(created["id"])["content"])["cells"]
         self.assertEqual(cells["B6"]["formula"], "=D5")
         self.assertAlmostEqual(float(cells["D6"]["computed"]), 121)

@@ -5,6 +5,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from jsonschema import ValidationError, validate
 
@@ -106,7 +107,9 @@ def worker():
     files.write_text("/brief.txt", "Weather station 47")
     files.write_text("/notes.txt", "Original line\n")
     payload = load_skills_payload(agent / "system_skills/skills_catalog.json")
-    output  = execute_tool_call(name, args, payload, PROMPTS[name], active_tool_names={name})
+    # File tools must not read or update the live default conversation's directory.
+    with patch("sessions.korechat_client.get_base_url", return_value=None):
+        output = execute_tool_call(name, args, payload, PROMPTS[name], active_tool_names={name})
     try:
         passed = not output.is_error and verify(name, output.result, files)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):

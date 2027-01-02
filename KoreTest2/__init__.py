@@ -1,1 +1,1 @@
-"""Incremental, build-keyed KoreAgent prompt testing."""
+"""Incremental, build-keyed KoreAgent2 prompt testing."""

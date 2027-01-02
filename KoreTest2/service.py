@@ -17,7 +17,7 @@ from pathlib import Path
 
 from KoreFile import DataUserPathError, Workspace
 from KoreCommon.test_results import result_page
-from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir, get_suite_urls_map
+from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_urls_map
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,8 +123,10 @@ def _bootstrap_legacy_cases() -> None:
 
 
 def _agent_base() -> str:
-    config = json.loads((ROOT / "config" / "korestack_config.json").read_text(encoding="utf-8"))
-    return f"http://{config.get('network', {}).get('host', '127.0.0.1')}:{config['services']['koreagent']['port']}"
+    agent = get_suite_urls_map().get("koreagent2")
+    if not agent:
+        raise RuntimeError("KoreAgent2 is not configured for system tests.")
+    return agent.rstrip("/")
 
 
 def _request(method: str, path: str, payload: dict | None = None, timeout: int = DEFAULT_TIMEOUT_SECONDS) -> dict:
@@ -141,7 +143,8 @@ def _invoke(prompts: list[str], timeout_seconds: int, events: list[dict]) -> dic
     deadline = time.monotonic() + timeout_seconds
     try:
         for prompt in prompts:
-            submitted = _request("POST", f"/api/sessions/{urllib.parse.quote(session_id, safe='')}/prompt", {"prompt": prompt})
+            submitted = _request("POST", f"/api/sessions/{urllib.parse.quote(session_id, safe='')}/prompt",
+                                 {"prompt": prompt, "agent_version": 2})
             run_id = str(submitted["run_id"])
             run_ids.append(run_id)
             request = urllib.request.Request(_agent_base() + f"/api/runs/{urllib.parse.quote(run_id, safe='')}/stream")
@@ -230,7 +233,7 @@ def _check_csv_artifact(spec: object) -> dict:
     expected_rows = spec.get("rows")
     if not relative_path or not isinstance(expected_header, list) or not isinstance(expected_rows, list):
         raise ValueError("artifact_csv requires path, header, and rows")
-    files = Workspace(get_suite_datauser_dir())
+    files = Workspace.production()
     try:
         with files.open(relative_path, newline="") as stream:
             rows = list(csv.reader(stream))
@@ -420,6 +423,7 @@ def start_session() -> dict:
             return {"started": False, "detail": "A KoreTest2 session is already running."}
         _ACTIVE = True
     try:
+        _agent_base()
         build = build_id()
     except Exception:
         with _LOCK:
@@ -489,6 +493,8 @@ def grid(page: int = 0) -> dict:
 
 
 def summary(build: str | None = None) -> dict:
+    # A worker finishing during this query must not mark an older snapshot final.
+    active = _ACTIVE
     selected = build or build_id()
     conn = _db()
     try:
@@ -514,7 +520,7 @@ def summary(build: str | None = None) -> dict:
     finished = len(statuses) - statuses.count("pending")
     return {
         "build_id": selected,
-        "active":   _ACTIVE,
+        "active":   active,
         "total":    len(statuses),
         "passed":   passed,
         "failed":   statuses.count("failed") + statuses.count("error") + statuses.count("timeout"),

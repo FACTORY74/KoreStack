@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"))
+sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"))
 
 from api import startup, state
 from input_layer.routes_status import register_status_routes
@@ -69,8 +69,8 @@ class AgentReadinessTests(unittest.TestCase):
         config = startup.OrchestratorConfig("", 1024, 0, 10, {})
         with patch.object(startup, "korellm_client") as client:
             client.get_active_host.return_value = "http://korellm"
-            client.models.return_value = ["chat"]
-            selections = iter(["missing", ""])
+            client.models.return_value = ["chat", "decision"]
+            selections = iter(["missing", "decision"])
 
             def sync(current):
                 current.resolved_model = "chat"

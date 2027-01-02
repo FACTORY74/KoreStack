@@ -13,7 +13,7 @@ import sys
 import os
 from pathlib import Path
 
-sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent" / "app"))
+sys.path.insert(0, str(Path(os.environ["KORESTACK_ROOT"]) / "KoreAgent2" / "app"))
 
 from agent.orchestration.context_window import choose_context_window
 

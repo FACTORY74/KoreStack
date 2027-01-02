@@ -93,6 +93,35 @@ class KoreCronApiTests(unittest.TestCase):
         self.assertFalse(restored["last_outcome"]["succeeded"])
         self.assertEqual(restored["next_fire"], running["next_fire"])
 
+    def test_test_jobs_wait_for_results_and_persist_build_outcome(self):
+        for target, passed, failed, pending in (
+            ("unit_test", 2, 0, 0), ("system_test", 1, 1, 0), ("system_test", 1, 0, 1)
+        ):
+            with self.subTest(target=target, failed=failed, pending=pending):
+                trigger = {"id": target, "target": target, "name": target}
+                started = {"started": True, "build_id": "build1"}
+                active = {"ok": True, "build_id": "build1", "active": True}
+                done = dict(active, active=False, total=2, passed=passed, failed=failed, pending=pending)
+                with patch.object(cron, "_http", side_effect=[started, active, done]) as http, patch.object(
+                    cron.STOP, "wait", return_value=False
+                ):
+                    self.assertTrue(cron._start_status(trigger))
+                    cron._run(trigger)
+                base = cron._service_url("koreunittest" if target == "unit_test" else "koretest2")
+                self.assertEqual(http.call_args_list[0].args, ("POST", base + "/api/sessions"))
+                self.assertEqual(http.call_args_list[-1].args, ("GET", base + "/status"))
+                outcome = cron._read(cron.RUN_HISTORY_FILE, {})[target][-1]
+                self.assertEqual(outcome["succeeded"], passed == 2)
+                self.assertIn(f"{passed}/2 passed, {failed} failed, {pending} pending", outcome["detail"])
+
+    def test_build_change_cannot_report_success(self):
+        with patch.object(cron, "_http", side_effect=[
+            {"started": True, "build_id": "original"},
+            {"ok": True, "active": False, "build_id": "new", "passed": 1, "total": 1, "failed": 0, "pending": 0},
+        ]):
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                cron._fire({"target": "unit_test"})
+
     def test_delete_removes_trigger_schedule_state(self) -> None:
         created = self.client.post(
             "/api/triggers",

@@ -6,7 +6,7 @@ from pathlib import Path
 from agent_variant import LABEL
 
 from KoreCommon.suite_paths import get_suite_datacontrol_dir as _get_suite_datacontrol_dir_common
-from KoreCommon.suite_paths import get_suite_datauser_dir as _get_suite_datauser_dir_common
+from KoreFile import get_datauser_root
 from KoreCommon.suite_paths import get_suite_root as _get_suite_root_common
 
 
@@ -160,13 +160,7 @@ def get_controldata_dir() -> Path:
 
 @lru_cache(maxsize=1)
 def get_user_data_dir() -> Path:
-    """Return the absolute path to the user-data directory."""
-    overrides = _load_path_overrides()
-    if "UserDataFolder" in overrides:
-        return overrides["UserDataFolder"]
-    if "DataRootFolder" in overrides:
-        return overrides["DataRootFolder"] / "datauser"
-    return _get_suite_datauser_dir_common()
+    return get_datauser_root()
 
 
 def get_agent_data_dir() -> Path:

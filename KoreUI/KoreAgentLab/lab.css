@@ -1,0 +1,43 @@
+body { margin: 0; overflow: auto; }
+main { max-width: 1400px; margin: auto; padding: 16px; display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+main [hidden] { display: none; }
+#controls { display: grid; gap: 10px; padding: 16px; }
+#controls .toolbar, #controls .actions, main header, main header label {
+  display: flex; flex-flow: row wrap; align-items: center; gap: 12px;
+}
+#controls .toolbar { align-items: end; gap: 14px 22px; }
+#controls .actions { margin-left: auto; gap: 8px; }
+#controls label:not([hidden]) { display: grid; gap: 6px; min-width: 0; }
+#controls select { min-width: min(230px, 100%); }
+#controls :is(input, select, button) { box-sizing: border-box; height: 36px; }
+#controls button:disabled { opacity: .45; cursor: default; }
+#preview { color: var(--text-2); font-size: 13px; line-height: 1.5; }
+main header, #cases, .scroll { padding: 14px; }
+main header { border-bottom: 1px solid var(--border); justify-content: space-between; }
+main header label { min-width: 0; gap: 8px; }
+main .batch-header { justify-content: flex-start; }
+#summary { flex: 1 1 320px; font-size: 13px; line-height: 1.7; }
+summary code { margin-right: 12px; color: var(--text-2); }
+main input[type=number], select { background: var(--bg); border: 1px solid var(--border-2); color: inherit; padding: 6px; max-width: 100%; }
+#count { width: 55px; }
+#seed { width: 110px; }
+#summary, .pass { color: var(--accent); }
+#error, .review, .error { color: #ffad88; }
+#error:empty { display: none; }
+details { border-bottom: 1px solid var(--border); padding: 12px 0; overflow-wrap: anywhere; }
+details:last-child { border: 0; }
+summary { cursor: pointer; line-height: 1.6; }
+summary strong { margin-right: 12px; text-transform: uppercase; }
+p { margin: 8px 0; }
+pre { white-space: pre-wrap; color: var(--text-2); }
+.scroll { overflow: auto; }
+table { width: 100%; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px; border-bottom: 1px solid var(--border); }
+th:first-child, td:first-child { text-align: left; }
+@media (max-width: 850px) {
+  #controls .actions { margin-left: 0; }
+  #controls .toolbar > label { flex: 1 1 200px; }
+  #controls .toolbar > .actions { width: 100%; }
+  #controls button { flex: 1; }
+  #summary { flex-basis: 100%; order: 3; }
+}

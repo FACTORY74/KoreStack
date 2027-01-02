@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 
+from KoreFile import Workspace
 from .config import TEMPLATES_FILE
 from .store import validate_node
 
@@ -502,7 +503,7 @@ DEFAULT_TEMPLATES: list[dict] = [
 
 def _read() -> list[dict]:
     try:
-        data = json.loads(TEMPLATES_FILE.read_text(encoding="utf-8"))
+        data = Workspace(TEMPLATES_FILE.parent.parent).read_json(TEMPLATES_FILE)
     except (OSError, json.JSONDecodeError):
         return []
     items = data.get("templates") if isinstance(data, dict) else None
@@ -510,8 +511,7 @@ def _read() -> list[dict]:
 
 
 def _write(templates: list[dict]) -> None:
-    TEMPLATES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TEMPLATES_FILE.write_text(json.dumps({"templates": templates}, indent=2) + "\n", encoding="utf-8")
+    Workspace(TEMPLATES_FILE.parent.parent).write_text(TEMPLATES_FILE, json.dumps({"templates": templates}, indent=2) + "\n")
 
 
 def current_wiki_code(code: str) -> str:
@@ -531,7 +531,7 @@ def current_wiki_code(code: str) -> str:
 
 
 def list_templates() -> list[dict]:
-    if not TEMPLATES_FILE.exists():
+    if not Workspace(TEMPLATES_FILE.parent.parent).exists(TEMPLATES_FILE):
         _write(DEFAULT_TEMPLATES)
     templates = _read()
     for item in templates:

@@ -1,13 +1,14 @@
 from __future__ import annotations
 from urllib.parse import urljoin
 
-from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir, get_suite_urls_map, load_suite_config
+from KoreFile import get_datauser_root
+from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_urls_map, load_suite_config
 
 
 SERVICE_KEY = "koreagentnetwork"
 SERVICE_LABEL = "KoreAgentNetwork"
-NETWORKS_DIR = (get_suite_datauser_dir() / "KoreNetworks").resolve()
-TEMPLATES_FILE = (get_suite_datauser_dir() / "KoreNetworkTemplates" / "templates.json").resolve()
+NETWORKS_DIR = get_datauser_root() / "KoreNetworks"
+TEMPLATES_FILE = get_datauser_root() / "KoreNetworkTemplates" / "templates.json"
 RUN_STATE_DIR = (get_suite_datacontrol_dir() / "koreagentnetwork" / "runstate").resolve()
 RUN_TIMEOUT_SECONDS = 3600
 NODE_TIMEOUT_SECONDS = 1800

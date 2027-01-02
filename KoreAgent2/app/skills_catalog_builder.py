@@ -687,6 +687,8 @@ def build_tool_definitions(skills_payload: dict) -> list[dict]:
             properties: dict = {}
             required:   list = []
             func_param_descs = skill_param_descriptions.get(func_name, {})
+            if skill_module and func_obj:
+                func_param_descs = getattr(func_obj, "tool_parameters", func_param_descs)
             for p in params:
                 param_name = p["name"]
                 raw_desc   = func_param_descs.get(param_name, "").strip()

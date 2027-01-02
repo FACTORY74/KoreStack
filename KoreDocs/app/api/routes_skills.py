@@ -20,7 +20,7 @@ from typing import Any
 from KoreCommon.skill_service import register_skill_invocation_routes
 
 from .. import agent_proposals
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 from ..mcp import tools_common
 from ..mcp import tools_korediag
 from ..mcp import tools_koredoc

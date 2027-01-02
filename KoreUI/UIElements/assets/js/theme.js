@@ -9,6 +9,7 @@ const SERVICE_THEMES = {
     accent: 'var(--kcui-service-koredirect)',
     accent2: 'color-mix(in srgb, var(--kcui-service-koredirect) 65%, white)',
   },
+  koreagentlab: { accent: '#89debd', accent2: '#b7f8de' },
   korellm: {
     accent: 'var(--kcui-service-korellm)',
     accent2: 'color-mix(in srgb, var(--kcui-service-korellm) 65%, white)',

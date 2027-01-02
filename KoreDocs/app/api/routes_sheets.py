@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from fastapi import Query
 from pydantic import BaseModel
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 from ..documents.koresheet import append_sheet_rows
 from ..documents.koresheet import clear_sheet_range
 from ..documents.koresheet import get_sheet

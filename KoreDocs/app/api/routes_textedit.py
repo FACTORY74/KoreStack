@@ -22,13 +22,13 @@ from fastapi import HTTPException
 from fastapi import Query
 from pydantic import BaseModel
 
-from KoreCommon.datauser_fs import DataUserPathError
-from KoreCommon.datauser_fs import datauser_relative_path
-from KoreCommon.datauser_fs import read_binary_file
-from KoreCommon.datauser_fs import resolve_datauser_path
-from KoreCommon.datauser_fs import write_text_file as write_datauser_text_file
+from KoreFile.filesystem import DataUserPathError
+from KoreFile.filesystem import datauser_relative_path
+from KoreFile.filesystem import read_binary_file
+from KoreFile.filesystem import resolve_datauser_path
+from KoreFile.filesystem import write_text_file as write_datauser_text_file
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 
 class TextEditSaveBody(BaseModel):

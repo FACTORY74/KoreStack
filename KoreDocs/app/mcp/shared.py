@@ -50,7 +50,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 
 # ── Constants ──────────────────────────────────────────────────────────────

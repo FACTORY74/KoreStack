@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from KoreCommon.suite_paths import get_suite_datauser_dir
+from KoreFile import Workspace, get_datauser_root
 from KoreCommon.suite_paths import get_suite_root
 from KoreCommon.suite_paths import get_suite_urls_map
 
@@ -43,11 +43,10 @@ def resolve_datauser_script(command: str, *, datauser_dir: Path | None = None) -
     if not tokens:
         raise DataUserScriptError("Usage: /run ./scripts/<script>.py [arguments]")
 
-    datauser  = (datauser_dir or get_suite_datauser_dir()).resolve()
+    datauser  = (datauser_dir or get_datauser_root()).resolve()
     scripts   = (datauser / "scripts").resolve()
-    supplied  = Path(tokens[0].replace("\\", "/"))
-    candidate = (datauser / supplied).resolve() if not supplied.is_absolute() else supplied.resolve()
     try:
+        candidate = Workspace(datauser).resolve(tokens[0])
         candidate.relative_to(scripts)
     except ValueError as exc:
         raise DataUserScriptError("/run may execute only Python files below datauser/scripts.") from exc
@@ -66,7 +65,7 @@ def run_datauser_script(
 ) -> DataUserScriptResult:
     """Run one trusted datauser script in the current Python environment."""
     script, arguments = resolve_datauser_script(command, datauser_dir=datauser_dir)
-    datauser          = (datauser_dir or get_suite_datauser_dir()).resolve()
+    datauser          = (datauser_dir or get_datauser_root()).resolve()
     urls              = get_suite_urls_map()
     environment       = os.environ.copy()
     environment.update({

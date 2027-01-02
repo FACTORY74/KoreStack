@@ -189,8 +189,14 @@ a { color: inherit; }
 }
 
 .service-banner {
+  text-decoration: none;
   background: color-mix(in srgb, var(--service-accent, var(--stack-accent)) 12%, var(--stack-panel));
   border-bottom: 1px solid color-mix(in srgb, var(--service-accent, var(--stack-accent)) 26%, var(--stack-line));
+}
+
+.service-banner:is(:hover, :focus-visible) .kcui-service-banner-title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .service-banner-icon {

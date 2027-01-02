@@ -28,18 +28,36 @@ if str(REPO_ROOT) not in sys.path:
 from KoreCommon.datauser_fs import DataUserConflictError
 from KoreCommon.datauser_fs import DataUserPathError
 from KoreCommon.datauser_fs import delete_file
+from KoreCommon.datauser_fs import display_datauser_path
 from KoreCommon.datauser_fs import file_etag
 from KoreCommon.datauser_fs import list_datauser_files
+from KoreCommon.datauser_fs import read_text_file
+from KoreCommon.datauser_fs import resolve_datauser_directory
 from KoreCommon.datauser_fs import resolve_datauser_path
 from KoreCommon.datauser_fs import write_text_file
 
 
 class DataUserFilesystemTests(unittest.TestCase):
-    def test_resolve_rejects_absolute_and_traversal_paths(self) -> None:
+    def test_virtual_absolute_paths_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "datauser"
+            self.assertEqual(resolve_datauser_directory("/", root_dir=root), root)
+            self.assertEqual(display_datauser_path(root, root_dir=root), "/")
+            target = write_text_file("/inbox/note.txt", "test", root_dir=root)
+            self.assertEqual(target, root / "inbox/note.txt")
+            self.assertEqual(display_datauser_path(target, root_dir=root), "/inbox/note.txt")
+            for alias in (target, "/inbox/note.txt", "datauser/inbox/note.txt", "KoreDocs/inbox/note.txt"):
+                self.assertEqual(read_text_file(alias, root_dir=root), "test")
+            self.assertEqual(resolve_datauser_path("/data/note.txt", root_dir=root), root / "data/note.txt")
+            delete_file("/inbox/note.txt", root_dir=root)
+            self.assertFalse(target.exists())
+
+    def test_resolve_rejects_host_and_traversal_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory) / "datauser"
 
-            for path in ("../secret.txt", "folder/../../secret.txt", Path(temporary_directory) / "secret.txt"):
+            for path in ("../secret.txt", "/../secret.txt", "/folder/../../secret.txt", "folder/../../secret.txt",
+                         "//server/share", "C:/secret.txt", "/C:/secret.txt", Path(temporary_directory) / "secret.txt"):
                 with self.assertRaises(DataUserPathError):
                     resolve_datauser_path(path, root_dir=root)
 

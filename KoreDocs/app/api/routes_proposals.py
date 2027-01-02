@@ -4,7 +4,7 @@ from difflib import unified_diff
 
 from fastapi import HTTPException, Query
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 
 def _not_found_or_unprocessable(error: ValueError) -> HTTPException:

@@ -35,9 +35,9 @@ from KoreCommon.service_app import register_endpoint_manifest
 from KoreCommon.service_logging import configure_service_logging
 from KoreCommon.service_logging import get_service_log_path
 from KoreCommon.suite_paths import get_suite_datacontrol_dir
-from KoreCommon.suite_paths import get_suite_datauser_dir
+from KoreFile import get_datauser_root
 from ..config import cfg as _cfg
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 from ..mcp import FORMAT_INFO
 from .middleware import AuthMiddleware
 from .middleware import NoCacheMiddleware
@@ -60,7 +60,7 @@ STATIC = Path(
 COMMONUI_ASSETS = Path(os.environ.get('KORE_UIELEMENTS_ASSETS_DIR', str(BASE_DIR.parent / 'KoreUI' / 'UIElements' / 'assets')))
 if not COMMONUI_ASSETS.exists():
     COMMONUI_ASSETS = STATIC / 'shared'
-DATA_DIR = Path(os.environ.get('KOREDOCS_DATA_DIR', str(get_suite_datauser_dir()))).resolve()
+DATA_DIR = Path(os.environ.get('KOREDOCS_DATA_DIR', str(get_datauser_root()))).resolve()
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 CONTROL_DIR = Path(os.environ.get('KOREDOCS_CONTROL_DIR', str(get_suite_datacontrol_dir() / 'koredocs')))
 CONTROL_DIR.mkdir(parents=True, exist_ok=True)

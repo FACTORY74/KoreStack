@@ -53,7 +53,7 @@ from __future__ import annotations
 from typing import Any, Optional
 from typing import Annotated, Literal
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 from .shared import (
     ALLOWED_EXTENSIONS,
     _normalise_folder_path,

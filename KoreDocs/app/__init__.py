@@ -7,6 +7,6 @@
 # Function inventory: this module exposes package or declarative configuration only.
 # ====================================================================================================
 
-from .documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 __all__ = ["korefile"]

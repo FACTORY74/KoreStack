@@ -117,6 +117,14 @@ class ServiceSpec:
 
 
 SERVICE_META: dict[str, dict[str, object]] = {
+    "koreagentlab": {
+        "label": "KoreAgentLab",
+        "cwd": SUITE_ROOT / "KoreAgentLab",
+        "script": "main.py",
+        "url_suffix": "/",
+        "health_suffix": "/health/ready",
+        "description": "Test tool selection against news-driven prompts and review missed calls.",
+    },
     "koredirect": {
         "label": "KoreDirect",
         "cwd": SUITE_ROOT / "KoreDirect",
@@ -448,6 +456,7 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
             "koreliveweb",
             "koretest2",
             "koreunittest",
+            "koreagentlab",
             "korecron",
             "koreagentnetwork",
         )
@@ -460,7 +469,7 @@ def resolve_services(raw: str, services: dict[str, ServiceSpec]) -> list[Service
 
     for dependency, consumers in (
         ("korechat", ("koreagent2",)),
-        ("korellm", ("koreagent2", "koredirect")),
+        ("korellm", ("koreagent2", "koredirect", "koreagentlab")),
     ):
         if dependency in selected:
             first = min(selected.index(name) for name in (dependency, *consumers) if name in selected)
@@ -556,12 +565,12 @@ def probe_http_with_retry(url: str, attempts: int = 3, interval: float = 0.8) ->
 
 
 def changed_service_slugs(before, after, roots):
-    """KoreCommon is shared by every service. Include deleted and renamed paths."""
+    """KoreCommon and KoreFile are shared by suite services. Include deleted and renamed paths."""
     changed = set()
     for path in before.keys() | after.keys():
         if before.get(path) == after.get(path):
             continue
-        if path.is_relative_to(SUITE_ROOT / "KoreCommon"):
+        if path.is_relative_to(SUITE_ROOT / "KoreCommon") or path.is_relative_to(SUITE_ROOT / "KoreFile"):
             return set(roots.values())
         changed.update(slug for root, slug in roots.items() if path.is_relative_to(root))
     return changed
@@ -758,7 +767,7 @@ class StackManager:
 
         def _scan() -> dict[Path, float]:
             result: dict[Path, float] = {}
-            for cwd in (*cwd_to_slug, SUITE_ROOT / "KoreCommon"):
+            for cwd in (*cwd_to_slug, SUITE_ROOT / "KoreCommon", SUITE_ROOT / "KoreFile"):
                 for py_file in cwd.rglob("*.py"):
                     if "__pycache__" in py_file.parts:
                         continue

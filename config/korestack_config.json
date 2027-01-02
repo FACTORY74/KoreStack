@@ -34,6 +34,7 @@
     "koreunittest":    { "port": 29618, "enabled": true },
     "korellm":         { "port": 29619, "enabled": true },
     "koredirect":      { "port": 29621, "enabled": true },
-    "koreagent2":      { "port": 29622, "enabled": true }
+    "koreagent2":      { "port": 29622, "enabled": true },
+    "koreagentlab":    { "port": 29623, "enabled": true }
   }
 }

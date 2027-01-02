@@ -28,16 +28,16 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from starlette.requests import Request
 
-from KoreCommon.datauser_fs import DataUserConflictError
-from KoreCommon.datauser_fs import DataUserPathError
-from KoreCommon.datauser_fs import file_etag as datauser_file_etag
-from KoreCommon.datauser_fs import list_datauser_files
-from KoreCommon.datauser_fs import read_text_file as read_datauser_text_file
-from KoreCommon.datauser_fs import resolve_datauser_path
-from KoreCommon.datauser_fs import write_text_file as write_datauser_text_file
-from KoreCommon.datauser_fs import delete_file as delete_datauser_file
+from KoreFile.filesystem import DataUserConflictError
+from KoreFile.filesystem import DataUserPathError
+from KoreFile.filesystem import file_etag as datauser_file_etag
+from KoreFile.filesystem import list_datauser_files
+from KoreFile.filesystem import read_text_file as read_datauser_text_file
+from KoreFile.filesystem import resolve_datauser_path
+from KoreFile.filesystem import write_text_file as write_datauser_text_file
+from KoreFile.filesystem import delete_file as delete_datauser_file
 
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 
 class WriteBody(BaseModel):

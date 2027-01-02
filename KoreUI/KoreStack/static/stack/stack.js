@@ -118,6 +118,8 @@ function updateCard(service) {
     stateBadge.classList.add(`service-badge--${state}`);
   }
 
+  const banner = card.querySelector('a.service-banner');
+  if (banner) banner.href = service.url;
   const urlLink = card.querySelector('[data-field="url"]');
   if (urlLink) {
     urlLink.textContent = service.url;

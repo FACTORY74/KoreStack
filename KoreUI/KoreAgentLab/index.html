@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KoreAgentLab</title>
+  <link rel="stylesheet" href="/ui-elements/assets/css/chrome.css">
+  <link rel="stylesheet" href="/static/lab.css">
+  <script src="/suite-config.js"></script>
+</head>
+<body class="kcui-shell-bg">
+  <div id="topbar"></div>
+  <div id="app-bar"></div>
+  <main>
+    <form class="kcui-panel" id="controls">
+      <div class="toolbar">
+        <label>Test mode
+          <select id="suite">
+            <option value="execution">Tool execution</option>
+            <option value="proposal">News · proposed calls</option>
+            <option value="selection">News · selection only</option>
+          </select>
+        </label>
+        <label id="target-field">Expected tool <select id="target"></select></label>
+        <label hidden>Cases <input type="number" id="count" required min="1" max="50" value="5"></label>
+        <label hidden>Seed <input type="number" id="seed" min="0" max="2147483647" placeholder="Random"></label>
+        <div class="actions">
+          <button class="kcui-btn kcui-btn-primary" id="run" disabled>Run batch</button>
+          <button class="kcui-btn" type="button" id="stop" disabled>Stop after case</button>
+        </div>
+      </div>
+      <div id="preview"></div>
+    </form>
+    <div id="error" role="alert"></div>
+    <section class="kcui-panel">
+      <header class="batch-header">
+        <label>Batch <select id="history"></select></label>
+        <strong id="summary" role="status"></strong>
+        <label><input type="checkbox" id="review"> Needs review only</label>
+      </header>
+      <div id="cases"></div>
+    </section>
+    <section class="kcui-panel">
+      <header><strong>Tool performance</strong><span id="mode"></span></header>
+      <div class="scroll"><table>
+        <thead><tr><th>Tool</th><th>Targeted</th><th>Offered</th><th>Requested</th><th>Executed</th><th>Verified</th><th>Missed</th><th>Unexpected calls</th></tr></thead>
+        <tbody id="tools"></tbody>
+      </table></div>
+    </section>
+  </main>
+  <script type="module" src="/static/lab.js"></script>
+</body>
+</html>

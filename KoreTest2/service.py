@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from KoreFile import DataUserPathError, Workspace
 from KoreCommon.test_results import result_page
 from KoreCommon.suite_paths import get_suite_datacontrol_dir, get_suite_datauser_dir, get_suite_urls_map
 from KoreCommon.sqlite_migrations import SQLiteMigration, apply_sqlite_migrations
@@ -229,12 +230,12 @@ def _check_csv_artifact(spec: object) -> dict:
     expected_rows = spec.get("rows")
     if not relative_path or not isinstance(expected_header, list) or not isinstance(expected_rows, list):
         raise ValueError("artifact_csv requires path, header, and rows")
-    path = (get_suite_datauser_dir() / relative_path).resolve()
-    root = get_suite_datauser_dir().resolve()
-    if root not in path.parents or not path.is_file():
+    files = Workspace(get_suite_datauser_dir())
+    try:
+        with files.open(relative_path, newline="") as stream:
+            rows = list(csv.reader(stream))
+    except (OSError, DataUserPathError):
         return {"passed": False, "error": f"CSV artifact not found: {relative_path}"}
-    with path.open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.reader(stream))
     expected = [list(map(str, expected_header)), *[list(map(str, row)) for row in expected_rows]]
     return {
         "passed": rows == expected,

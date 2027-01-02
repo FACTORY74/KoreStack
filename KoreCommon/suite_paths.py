@@ -227,6 +227,7 @@ def get_suite_urls_map() -> dict[str, str]:
         "korestack":       _port("korestack"),
         "korellm":         _port("korellm"),
         "koredirect":      _port("koredirect"),
+        "koreagentlab":    _port("koreagentlab"),
         "koreagent2":      _port("koreagent2"),
         "korechat":        _port("korechat"),
         "koredata":        _port("koredatagateway"),
@@ -252,7 +253,7 @@ def get_suite_urls_map() -> dict[str, str]:
         if port is None:
             continue
         service_host = host
-        if name in {"korellm", "koredirect", "koreagent2"}:
+        if name in {"korellm", "koredirect", "koreagent2", "koreagentlab"}:
             if services[name].get("enabled") is False:
                 continue
             service_host = str(services[name].get("host") or host).strip()

@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 from difflib import SequenceMatcher
 from typing import Optional, Annotated
-from ..documents.korefile import service as korefile
+from KoreFile import documents as korefile
 from .shared import (
     _file_summary, _koredoc_file, _koredoc_parse, _koredoc_find_heading,
     _koredoc_extract_lines, _koredoc_splice,

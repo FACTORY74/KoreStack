@@ -23,13 +23,13 @@
       "path": "destination path; same resolution rules as `file_write`."
     },
     "folder_create": {
-      "path": "path of the directory to create, resolved under `datauser/`, e.g. `\"webresearch/01-Mine/2026-03-22\"`. Creates all missing parent directories. Safe to call if the folder already exists."
+      "path": "Directory to create. Use /reports for the workspace root or reports for the current directory. Creates all missing parent directories. Safe to call if the folder already exists."
     },
     "folder_exists": {
-      "path": "datauser-relative path to check."
+      "path": "Directory to check. Use /inbox for the inbox at the workspace root, or inbox for the current directory."
     },
     "file_write": {
-      "path": "relative to the current virtual directory. A bare name like `\"x.txt\"` resolves there; explicit `datauser/x.txt` remains rooted at `datauser/`.",
+      "path": "Use /x.txt at the workspace root or x.txt in the current directory.",
       "content": "content to write. Overwrites the file if it exists. Supports `{working_data:key}` token substitution."
     },
     "file_append": {
@@ -40,13 +40,22 @@
       "path": "same path rules as `file_write`.",
       "max_chars": "maximum characters to return; content is truncated with `[truncated]` if exceeded."
     },
+    "file_cd": {
+      "path": "Directory to enter. Use / for the workspace root, /reports for a root folder, or reports for a child."
+    },
+    "file_ls": {
+      "path": "Directory to list. Use / for the workspace root or leave empty for the current directory."
+    },
+    "folder_ls": {
+      "path": "Directory to list. Use / for the workspace root or leave empty for the current directory."
+    },
     "file_find": {
       "keywords": "list of case-insensitive fragments that must ALL appear in the file name, e.g. `[\"pulse\", \"2026\"]`.",
-      "search_root": "datauser-relative directory to restrict the search, e.g. `\"RadarData\"`. Leave empty to search the whole `datauser/` tree. Legacy aliases like `\"KoreDocs/RadarData\"` are accepted."
+      "search_root": "Directory to search. Use / for the workspace root or leave empty for the current directory."
     },
     "folder_find": {
       "keywords": "list of case-insensitive fragments that must ALL appear in the folder name.",
-      "search_root": "datauser-relative directory to restrict the search. Leave empty to search the whole `datauser/` tree. Legacy aliases like `\"KoreDocs/RadarData\"` are accepted."
+      "search_root": "Directory to search. Use / for the workspace root or leave empty for the current directory."
     }
   },
   "is_system_skill": true

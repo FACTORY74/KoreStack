@@ -14,9 +14,12 @@ def permitted_payload(payload):
 
 
 class Catalogue:
-    def __init__(self, payload, web_enabled):
+    threshold = 0.5
+
+    def __init__(self, payload, web_enabled, *, registered_skills=None):
         self.payload = permitted_payload(payload)
         self.groups = {}
+        self.descriptions = {}
         self.questions = {}
         self.names = set()
         self.selected = []
@@ -26,7 +29,10 @@ class Catalogue:
             names = local_tool_names({"skills": [skill]}) - hidden
             definitions = [schemas[name] for name in sorted(names)]
             self.add(skill["skill_name"], skill["purpose"], definitions)
-        for skill in skill_manager.list_skills():
+        # The lab supplies a frozen snapshot from the running agent.
+        if registered_skills is None:
+            registered_skills = skill_manager.list_skills()
+        for skill in registered_skills:
             if skill["name"] == "Tool Selection":
                 continue
             definitions = [
@@ -47,6 +53,7 @@ class Catalogue:
             raise ValueError(f"Conflicting tool names in {skill}")
         self.names.update(names)
         self.groups[key] = definitions
+        self.descriptions[key] = description[:400]
         self.questions[key] = dict(type="noul", instructions=(
             f"Should the assistant use this capability for the user's request? {description[:400]} "
             "Consider implicit needs as well as explicit requests. Exclude completed steps, "
@@ -63,7 +70,7 @@ class Catalogue:
             if type(score) not in (float, int) or not 0 <= score <= 1:
                 raise ValueError(f"Invalid decision probability for {key}")
             scores[key] = score
-        self.selected = [key for key, score in scores.items() if score >= 0.5]
+        self.selected = [key for key, score in scores.items() if score >= self.threshold]
         return scores
 
     def definitions(self, blocked):

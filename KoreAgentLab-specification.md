@@ -1,7 +1,9 @@
 # KoreAgentLab specification
 
-**Status:** Draft proposal, 2027-01-01. No service, scheduled job or model
-training is enabled by this document.
+**Implementation status, 2027-01-01** — [KoreAgentLab](KoreAgentLab/README.md)
+supports on-demand news selection and proposal tests plus predefined
+execution checks against isolated local skills. The broader workflow below
+remains a proposal. No recurring job or training is enabled.
 
 ## Purpose
 

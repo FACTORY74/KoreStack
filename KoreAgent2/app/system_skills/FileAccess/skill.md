@@ -4,10 +4,10 @@
 Use only when the user explicitly requests a file or directory operation, such as reading a named file, writing a file or listing a folder. Searching indexed content or downloaded articles uses the collection's own service, not workspace files.
 
 ## Paths
-Each conversation starts in `datauser/`; bare relative paths resolve from its current virtual directory. Legacy prefixes such as `data/...`, `datauser/...`, and `KoreDocs/...` are accepted for compatibility.
+The absolute root `/` is the top of `datauser`. Every conversation starts there. A leading slash always starts at that root. Bare paths start in the current directory. Legacy prefixes such as `data/...`, `datauser/...`, and `KoreDocs/...` are accepted for compatibility.
 
 ## Path safety
-Treat the user-supplied path as exact. If it contains traversal segments or a file operation reports that it escapes `datauser/`, explicitly report the rejection. Do not remove path segments, substitute a safe destination, or claim the operation succeeded unless the user explicitly requests an alternative path.
+Treat the user-supplied path as exact. If a file operation reports that it escapes `datauser/`, explicitly report the rejection. Do not remove path segments, substitute a safe destination, or claim the operation succeeded unless the user explicitly requests an alternative path.
 
 ## Interface
 - Module: `KoreAgent2/app/system_skills/FileAccess/file_access_skill.py`
@@ -34,14 +34,14 @@ Treat the user-supplied path as exact. If it contains traversal segments or a fi
 Use this when large content was auto-saved to Working Data (e.g. a web page fetch that was truncated in the tool message). Avoids putting large content into tool call arguments where JSON encoding can fail.
 
 ### `folder_create(path)`
-- `path` *(required)* - path of the directory to create, resolved under `datauser/`, e.g. `"webresearch/01-Mine/2026-03-22"`. Creates all missing parent directories. Safe to call if the folder already exists.
+- `path` *(required)* - Directory to create. Use /reports for the workspace root or reports for the current directory. Creates all missing parent directories. Safe to call if the folder already exists.
 
 ### `folder_exists(path)`
-- `path` *(required)* - datauser-relative path to check.
+- `path` *(required)* - Directory to check. Use /inbox for the inbox at the workspace root, or inbox for the current directory.
 - Returns `"yes"` or `"no"` so the model can branch on the result.
 
 ### `file_write(path, content)`
-- `path` *(required)* - relative to the current virtual directory. A bare name like `"x.txt"` resolves there; explicit `datauser/x.txt` remains rooted at `datauser/`.
+- `path` *(required)* - Use /x.txt at the workspace root or x.txt in the current directory.
 - `content` *(required)* - content to write. Overwrites the file if it exists. Supports `{working_data:key}` token substitution.
 
 ### `file_append(path, content)`
@@ -52,34 +52,43 @@ Use this when large content was auto-saved to Working Data (e.g. a web page fetc
 - `path` *(required)* - same path rules as `file_write`.
 - `max_chars` *(optional, default 8000)* - maximum characters to return; content is truncated with `[truncated]` if exceeded.
 
-### Navigation: `file_pwd()`, `file_cd(path)`, `file_ls(path = "")`, and `folder_ls(...)`
+### `file_cd(path)`
+- `path` *(required)* - Directory to enter. Use / for the workspace root, /reports for a root folder, or reports for a child.
 
-- Every conversation starts in `datauser/`. Its current directory is persisted with the conversation, so it survives page navigation and service restart.
+### `file_ls(path = "")`
+- `path` *(optional)* - Directory to list. Use / for the workspace root or leave empty for the current directory.
+
+### `folder_ls(path = "", include_hidden = True, offset = 0, limit = 100)`
+- `path` *(optional)* - Directory to list. Use / for the workspace root or leave empty for the current directory.
+
+### Navigation
+
+- Every conversation starts in `/`. Its current directory is persisted with the conversation, so it survives page navigation and service restart.
 - `file_cd(path)` changes the current directory. Relative paths are resolved from the current directory; `..` moves up, but cannot escape `datauser/`.
 - `file_ls()` lists only the immediate files and folders in the current directory. Pass a path to list another directory without changing the current directory.
 - `folder_ls()` lists all immediate subfolders only. It returns the total folder count, including dot-prefixed folders, so “all subfolders” is literal. Use it when the user asks to list subfolders; do not infer them from a mixed `file_ls()` result.
 - Use `offset` and `limit` with `folder_ls()` when its response says more folders are available. Pass `include_hidden=False` only when visible folders were explicitly requested.
 - `file_pwd()` reports the current directory.
-- After `file_cd("reports")`, bare paths in `file_read`, `file_write`, `file_append`, `folder_create`, and `folder_exists` resolve beneath `datauser/reports/`. Explicit `datauser/...` paths remain rooted at `datauser/`.
+- After `file_cd("reports")`, bare paths in `file_read`, `file_write`, `file_append`, `folder_create`, and `folder_exists` resolve beneath `/reports/`. An absolute path such as `/inbox` still points to the top-level inbox.
 
 ### `file_find(keywords, search_root = "")`
 - `keywords` *(required)* - list of case-insensitive fragments that must ALL appear in the file name, e.g. `["pulse", "2026"]`.
-- `search_root` *(optional, default "")* - datauser-relative directory to restrict the search, e.g. `"RadarData"`. Leave empty to search the whole `datauser/` tree. Legacy aliases like `"KoreDocs/RadarData"` are accepted.
+- `search_root` *(optional, default "")* - Directory to search. Use / for the workspace root or leave empty for the current directory.
 - For a request to list immediate files and folders in the local directory, use `file_ls()`. `file_find([])` remains a recursive search beneath the current directory.
-- To list every file below a directory, call `file_find([], "datauser/reports")`; do not put the directory path in `keywords`.
+- To list every file below a directory, call `file_find([], "/reports")`; do not put the directory path in `keywords`.
 
 ### `folder_find(keywords, search_root = "")`
 - `keywords` *(required)* - list of case-insensitive fragments that must ALL appear in the folder name.
-- `search_root` *(optional, default "")* - datauser-relative directory to restrict the search. Leave empty to search the whole `datauser/` tree. Legacy aliases like `"KoreDocs/RadarData"` are accepted.
+- `search_root` *(optional, default "")* - Directory to search. Use / for the workspace root or leave empty for the current directory.
 - This is recursive search. To list only the immediate subfolders of one directory, use `folder_ls()` instead.
 
 ## Output
-- `file_write(...)` - returns `"Wrote datauser/filename.txt"` on success, or `"Error: ..."` on failure.
-- `file_append(...)` - returns `"Appended datauser/filename.txt"` on success, or `"Error: ..."` on failure.
+- `file_write(...)` - returns `"Wrote /filename.txt"` on success, or `"Error: ..."` on failure.
+- `file_append(...)` - returns `"Appended /filename.txt"` on success, or `"Error: ..."` on failure.
 - `file_read(...)` - returns the file content as a string, or `"File not found: ..."` if the file does not exist.
-- `file_find(...)` - returns a newline-separated list of matching workspace-relative paths, or a `"No files found..."` message.
+- `file_find(...)` - returns a newline-separated list of matching absolute workspace paths, or a `"No files found..."` message.
 - `folder_ls(...)` - returns all immediate subfolders, a total count, and a next-page instruction when needed.
-- `folder_find(...)` - returns a newline-separated list of matching workspace-relative paths, or a `"No folders found..."` message.
+- `folder_find(...)` - returns a newline-separated list of matching absolute workspace paths, or a `"No folders found..."` message.
 - `file_write_from_working_data(...)` - writes content from a named Working Data item.
 - `folder_create(...)` - returns `"Created folder: path"` or `"Folder already exists: path"`, or `"Error: ..."` on failure.
 - `folder_exists(...)` - returns `"yes"` or `"no"`.
@@ -103,13 +112,13 @@ This means you can park a large result with `working_data_save`, then write it t
 
 ## Examples
 - `file_write("notes/meeting.txt", "Discuss project timeline")` - creates or overwrites the file
-  - Returns: `"Wrote datauser/notes/meeting.txt"`
+  - Returns: `"Wrote /notes/meeting.txt"`
 - `file_append("logs/run.log", "new entry")` - appends a line
-  - Returns: `"Appended datauser/logs/run.log"`
+  - Returns: `"Appended /logs/run.log"`
 - `file_read(path="logs/run.log")` - returns full content up to 8000 chars
 - `file_find(["pulse"], "RadarData")` - find files with "pulse" in the name under the RadarData subtree
-  - Returns: `"datauser/RadarData/pulse_log.csv\ndatauser/RadarData/sys_pulse.csv"`
+  - Returns: `"/RadarData/pulse_log.csv\n/RadarData/sys_pulse.csv"`
 - `file_find(["test", "2026"])` - find files whose name contains both fragments
-- `file_find([], "datauser/test_file_access")` - list all files below that directory
-- `folder_ls("datauser")` - list immediate visible subfolders with a count
+- `file_find([], "/test_file_access")` - list all files below that directory
+- `folder_ls("/")` - list immediate visible subfolders with a count
 - `folder_find(["2026-03"])` - find folders containing "2026-03" in the name

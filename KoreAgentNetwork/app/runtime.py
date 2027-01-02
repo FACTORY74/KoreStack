@@ -11,7 +11,8 @@ import urllib.request
 from collections import defaultdict
 from typing import Any
 
-from KoreCommon.datauser_fs import get_datauser_root
+from pathlib import Path
+from KoreFile import Workspace, get_datauser_root
 from KoreCommon import math_text
 from .templates import current_wiki_code
 
@@ -101,58 +102,40 @@ def trigger(name):
     if not result.get("ok"):
         raise RuntimeError("trigger " + str(name) + " failed: " + str(result.get("error") or "linked flow failed"))
 
-import pathlib
-
-ROOT = pathlib.Path(payload["root"]).resolve()
-
-def _path(name):
-    target = (ROOT / str(name)).resolve()
-    if target != ROOT and ROOT not in target.parents:
-        raise ValueError("Path escapes the datauser folder: " + str(name))
-    return target
-
-def safe_open(name, mode="r", encoding="utf-8", **kwargs):
-    target = _path(name)
-    if any(flag in mode for flag in "wax+"):
-        target.parent.mkdir(parents=True, exist_ok=True)
-    if "b" in mode:
-        encoding = None
-    return open(target, mode, encoding=encoding, **kwargs)
+# Isolated Python (-I) cannot see the suite packages by default. Only the
+# parent supplies the library path. The node receives bound file operations.
+sys.path.insert(0, payload["library_root"])
+from KoreFile import Workspace
+sys.path.pop(0)
+files = Workspace(payload["root"])
 
 def read_text(name):
-    return _path(name).read_text(encoding="utf-8-sig")
+    return files.read_text(name, encoding="utf-8-sig")
 
 def write_text(name, text):
-    target = _path(name)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(str(text), encoding="utf-8")
+    files.write_text(name, str(text))
 
 def append_text(name, text):
-    with safe_open(name, "a") as handle:
-        handle.write(str(text))
+    files.append_text(name, str(text))
 
 def read_json(name, default=None):
-    target = _path(name)
-    if not target.exists() and default is not None:
+    if default is not None and not files.exists(name):
         return default
-    return json.loads(target.read_text(encoding="utf-8-sig"))
+    return files.read_json(name)
 
 def write_json(name, value):
-    write_text(name, json.dumps(value, indent=2, ensure_ascii=False))
-
-def exists(name):
-    return _path(name).exists()
+    files.write_json(name, value)
 
 def list_files(pattern="*", folder="."):
-    base = _path(folder)
-    return sorted(str(item.relative_to(ROOT)).replace("\\", "/") for item in base.glob(pattern) if item.is_file())
+    # Network outputs historically use root-relative names.
+    return [name[1:] for name in files.find(pattern, path=folder, recursive=False)]
 
 def delete_file(name):
-    target = _path(name)
-    if target.is_file():
-        target.unlink()
-        return True
-    return False
+    if not files.is_file(name):
+        return False
+    files.delete(name)
+    return True
+
 ALLOWED_IMPORTS = {
     "datetime", "time", "calendar", "zoneinfo", "collections", "itertools", "functools", "operator",
     "statistics", "string", "textwrap", "html", "urllib.parse", "base64", "hashlib", "random", "decimal",
@@ -176,8 +159,8 @@ safe_builtins = {
 namespace = {
     "__builtins__": safe_builtins,
     "api_get": api_get,
-    "open": safe_open, "read_text": read_text, "write_text": write_text, "append_text": append_text,
-    "read_json": read_json, "write_json": write_json, "exists": exists, "list_files": list_files, "delete_file": delete_file,
+    "open": files.open, "read_text": read_text, "write_text": write_text, "append_text": append_text,
+    "read_json": read_json, "write_json": write_json, "exists": files.exists, "list_files": list_files, "delete_file": delete_file,
     "api_post": api_post,
     "trigger": trigger,
     "report_progress": report_progress,
@@ -585,10 +568,10 @@ def _execute_node(node: dict, inputs: dict, timeout: float, context: dict | None
         return _execute_llm_node(node, inputs, timeout, origin)
     if kind == "judge":
         return _execute_judge_node(node, inputs, timeout, origin)
-    root = get_datauser_root()
-    root.mkdir(parents=True, exist_ok=True)
+    root = Workspace(get_datauser_root()).root
     code    = current_wiki_code(node["code"])
-    payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root), "origin": origin}
+    payload = {"code": code, "inputs": inputs, "services": suite_services(), "root": str(root),
+               "library_root": str(Path(__file__).resolve().parents[2]), "origin": origin}
     if "math_html" in code or "math_json" in code:
         payload["math_module"] = math_text.__file__
     if context is not None:

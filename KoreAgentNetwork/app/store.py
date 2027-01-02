@@ -10,6 +10,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
+from KoreFile import Workspace
+from KoreFile.mutations import mutation
 from .config import NETWORKS_DIR, RUN_STATE_DIR
 
 
@@ -84,10 +86,21 @@ def default_network() -> dict:
     }
 
 
+def _files() -> Workspace:
+    return Workspace(NETWORKS_DIR.parent)
+
+
+def _network_paths():
+    files = _files()
+    if not files.is_dir(NETWORKS_DIR):
+        return []
+    return [files.resolve(name) for name in files.find("*.json", path=NETWORKS_DIR, recursive=False)]
+
+
 def _path(network_id: str) -> Path:
     if not _SAFE_ID.fullmatch(network_id):
         raise ValueError("Invalid network id")
-    return (NETWORKS_DIR / f"{network_id}.json").resolve()
+    return _files().resolve(NETWORKS_DIR / f"{network_id}.json")
 
 
 def _validate_port_list(value: object, kind: str, node_id: str) -> list[dict]:
@@ -331,18 +344,19 @@ def validate_network(network: object) -> dict:
 
 
 def count_networks() -> int:
-    return sum(1 for _ in NETWORKS_DIR.glob("*.json")) if NETWORKS_DIR.exists() else 0
+    return len(_network_paths())
 
 
 def list_networks() -> list[dict]:
-    NETWORKS_DIR.mkdir(parents=True, exist_ok=True)
     with _WRITE_LOCK:
-        if not any(NETWORKS_DIR.glob("*.json")):
+        paths = _network_paths()
+        if not paths:
             save_network(default_network())
+            paths = _network_paths()
     networks: list[dict] = []
-    for path in sorted(NETWORKS_DIR.glob("*.json")):
+    for path in paths:
         try:
-            network = json.loads(path.read_text(encoding="utf-8"))
+            network = _files().read_json(path)
             if not isinstance(network, dict) or not isinstance(network.get("id"), str):
                 continue
             networks.append({
@@ -363,14 +377,13 @@ def load_network(network_id: str) -> dict:
     path = _path(network_id)
     if not path.exists():
         raise FileNotFoundError(network_id)
-    return validate_network(json.loads(path.read_text(encoding="utf-8")))
+    return validate_network(_files().read_json(path))
 
 
 def save_network(network: object, base_updated_at: str | None = None) -> dict:
     """Validate and save a network. A given base_updated_at must match the stored copy."""
-    NETWORKS_DIR.mkdir(parents=True, exist_ok=True)
     clean = validate_network(network)
-    with _WRITE_LOCK:
+    with _WRITE_LOCK, mutation(_files().root):
         try:
             stored = load_network(clean["id"])
         except (FileNotFoundError, ValueError, json.JSONDecodeError):
@@ -382,7 +395,7 @@ def save_network(network: object, base_updated_at: str | None = None) -> dict:
             if current is not None and current != base_updated_at:
                 raise NetworkConflict("This network was changed elsewhere. Reload the page to avoid overwriting it.")
         clean["updated_at"] = _utc_now()
-        _atomic_write(_path(clean["id"]), json.dumps(clean, indent=2) + "\n")
+        _files().write_text(_path(clean["id"]), json.dumps(clean, indent=2) + "\n")
     return clean
 
 
@@ -436,11 +449,11 @@ def delete_network(network_id: str) -> None:
     path = _path(network_id)
     if not path.exists():
         raise FileNotFoundError(network_id)
-    with _WRITE_LOCK:
+    with _WRITE_LOCK, mutation(_files().root):
         try:
             if load_network(network_id).get("protected"):
                 raise NetworkConflict("This network is protected. Clear the padlock before deleting it.")
         except (ValueError, json.JSONDecodeError):
             pass
-        path.unlink(missing_ok=True)
+        _files().delete(path)
         _state_path(network_id).unlink(missing_ok=True)

@@ -67,7 +67,7 @@
             </div>
           </section>
         </div>
-        {% set supporting = ('koretest2', 'koreunittest', 'koreliveweb', 'korellm') %}
+        {% set supporting = ('koretest2', 'koreunittest', 'koreliveweb', 'korellm', 'koreagentlab') %}
         {% set panels = [
           ('Core Services',       service_rows | rejectattr('slug', 'in', supporting) | list),
           ('Supporting Services', service_rows | selectattr('slug', 'in', supporting) | list),
@@ -83,13 +83,13 @@
               <section class="services-grid kcui-service-grid kcui-card-grid kcui-card-grid--tiles">
               {% for service in services %}
                 <article class="kcui-service-card kcui-card service-card service-{{ service.slug }} {{ service.css_state }}" data-service-card="{{ service.slug }}">
-                  <div class="kcui-service-banner service-banner">
+                  <a class="kcui-service-banner service-banner" href="{{ service.url }}" aria-label="Open {{ service.label }}">
                     <span class="kcui-service-banner-icon service-banner-icon" aria-hidden="true" data-suite-icon="{{ service.slug }}"></span>
                     <span class="kcui-service-banner-text">
                       <span class="kcui-service-banner-overline">{{ service.slug_upper }}</span>
                       <span class="kcui-service-banner-title">{{ service.label }}</span>
                     </span>
-                  </div>
+                  </a>
 
                   <div class="service-desc">{{ service.description }}</div>
 

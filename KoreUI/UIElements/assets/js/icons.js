@@ -20,6 +20,7 @@ const assets = {
   korestack:         ['layer-group-svgrepo-com'],
   koreagent:         ['circuit-svgrepo-com'],
   koreagent2:        ['atom-svgrepo-com'],
+  koreagentlab:      ['flask-round-potion-svgrepo-com'],
   koredirect:        brain,
   korellm:           ['bolt-svgrepo-com'],
   koreagentnetwork:  ['signs-post-svgrepo-com'],

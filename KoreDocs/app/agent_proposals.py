@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from .documents.korefile import service as korefile
+from KoreFile import documents as korefile
 
 
 def koredocs_proposal_create(

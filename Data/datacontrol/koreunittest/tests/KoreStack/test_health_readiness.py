@@ -140,7 +140,7 @@ class ServiceReadinessTests(unittest.TestCase):
         from unittest.mock import Mock
 
         core       = ("koreagent2", "koredirect", "korechat")
-        supporting = ("korellm", "koreliveweb", "koretest2", "koreunittest")
+        supporting = ("korellm", "koreliveweb", "koretest2", "koreunittest", "koreagentlab")
         slugs      = (supporting[0], *core, *supporting[1:])
         manager    = Mock()
         manager.snapshot.return_value = dict(
@@ -156,6 +156,27 @@ class ServiceReadinessTests(unittest.TestCase):
         for panel, expected in zip(panels, (core, supporting), strict=True):
             cards = [part.split('"', 1)[0] for part in panel.split('data-service-card="')[1:]]
             self.assertEqual(list(expected), cards)
+
+    def test_agent_lab_supporting_card_opens_configured_service(self):
+        from unittest.mock import Mock
+
+        config = load_suite_config()
+        config["services"]["koreagentlab"].update(enabled=True, host="192.0.2.3", port=39023)
+        services = resolve_services("all", build_services(config))
+        lab = next(spec for spec in services if spec.slug == "koreagentlab")
+        manager = Mock()
+        manager.snapshot.return_value = dict(
+            stack=dict(metrics=dict(running=1, selected=1, reachable=1), paths={},
+                       services=[lab.slug], uiElementsMounted=True),
+            services=[dict(slug=lab.slug, label=lab.label, url=lab.url, description=lab.description,
+                           readiness="ready")],
+        )
+        ui = Path(os.environ["KORESTACK_ROOT"]) / "KoreUI"
+        page = html_page(manager, "http://localhost", ui / "KoreStack/static",
+                         ui / "UIElements/assets", SERVICE_URL_ALIASES)
+        self.assertNotIn('aria-label="Core Services"', page)
+        self.assertIn('aria-label="Supporting Services"', page)
+        self.assertIn('href="http://192.0.2.3:39023/" aria-label="Open KoreAgentLab"', page)
 
     def test_llm_launch_and_discovery_use_configured_origin(self):
         config = load_suite_config()

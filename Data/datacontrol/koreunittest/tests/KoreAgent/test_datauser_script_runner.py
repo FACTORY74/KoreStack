@@ -17,6 +17,7 @@ class DataUserScriptRunnerTests(unittest.TestCase):
             script.parent.mkdir()
             script.write_text("import sys\nprint(' '.join(sys.argv[1:]))\n", encoding="utf-8")
 
+            self.assertEqual(resolve_datauser_script("/scripts/echo.py", datauser_dir=datauser)[0], script)
             result = run_datauser_script("./scripts/echo.py alpha beta", datauser_dir=datauser)
 
         self.assertEqual(result.exit_code, 0)

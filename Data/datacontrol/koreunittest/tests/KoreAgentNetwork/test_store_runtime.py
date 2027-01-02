@@ -233,12 +233,12 @@ class KoreAgentNetworkTests(unittest.TestCase):
     def test_python_block_file_helpers_use_datauser_root(self) -> None:
         with TemporaryDirectory() as root:
             code = (
-                "write_json('idx.json', {'i': 2})\n"
+                "write_json('/idx.json', {'i': 2})\n"
                 "outputs['data'] = read_json('idx.json')\n"
                 "outputs['files'] = list_files('*.json')\n"
                 "with open('sub/a.txt', 'w') as handle:\n"
                 "    handle.write('hi')\n"
-                "outputs['text'] = read_text('sub/a.txt')\n"
+                "outputs['text'] = read_text('/sub/a.txt')\n"
                 "outputs['rel'] = exists('sub/a.txt')\n"
             )
             node = {"id": "n", "kind": "python", "code": code, "inputs": [], "outputs": [{"name": n} for n in ("data", "files", "text", "rel")]}
